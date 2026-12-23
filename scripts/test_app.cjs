@@ -1093,6 +1093,44 @@ test('the answer to a scan got lost: it is not sent twice, later notes arrive, a
   assert.deepEqual(await left(), gone);
 });
 
+for (const edited of [false, true]) {
+  test(`the answer to a scan got lost, then notes on another phone, ${edited ? 'and here' : 'none here'}: the ${edited ? 'ones from here' : 'other ones'} stay`, async () => {
+    const { s, p, id } = await lostAnswer();
+    const theirs = { notes: 'Call on Monday', tags: ['fair'], placeName: 'London', eventName: 'Fair' };
+    Object.assign(s.scans.get('r1')[1], theirs);
+    await new Promise(r => { setTimeout(r, 2); }); // nobody edits within a millisecond
+    if (edited) await p.lib('scans').updateScan(id, { notes: 'Met at the fair', tags: [] });
+    await openTab('scanned');
+    const wanted = edited ? { notes: 'Met at the fair', tags: [] } : theirs;
+    const { serverId, ...here } = await p.lib('scans').getScan(id);
+    assert.equal(serverId, 'r1');
+    for (const [k, v] of Object.entries(wanted)) assert.deepEqual([k, here[k], s.scans.get('r1')[1][k]], [k, v, v]);
+  });
+}
+
+/** Signs in, and later the session is refused. */
+async function visit(p, s, account) {
+  s.account = account;
+  await p.lib('auth').signInWithApple();
+  s.gone = true;
+  await p.lib('api').api.scansInbox().catch(() => {});
+  s.gone = false;
+  assert.equal(p.signedIn(), false);
+}
+
+test('scan from the server, edited there before and after, another account in between: this phone does not put its old copy back', async () => {
+  const s = scanServer();
+  const p = await phone({ server: c => (s.gone ? { status: 401 } : s.server(c)) });
+  const there = { ...NEW_SCAN, notes: 'First', createdAt: '2026-01-01T00:00:01Z', updatedAt: '2026-01-01T00:00:02Z' };
+  s.scans.set('r9', ['u1', there]);
+  await visit(p, s, 'u1');
+  there.notes = 'Second';
+  await visit(p, s, 'u2');
+  await visit(p, s, 'u1');
+  assert.equal(there.notes, 'Second');
+  assert.deepEqual((await p.lib('scans').listScans()).map(x => x.notes), ['Second']);
+});
+
 for (const [where, wait] of [['already there', 'hold'], ['still on its way', 'way']]) {
   test(`scan deleted while it is being sent, ${where}, and its answer gets lost: gone on the server too`, async () => {
     const s = scanServer();

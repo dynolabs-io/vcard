@@ -48,7 +48,7 @@ export type ScanRecord = {
   reveal?: boolean;
   scannedAt: string;     // ISO
   createdAt: string;
-  updatedAt: string;
+  updatedAt: string;     // the last edit on this phone; the same as createdAt without one
 };
 
 function freshId(): string {
@@ -111,6 +111,8 @@ const second = (s: Scanned) => Date.parse((s.scannedAt ?? '').replace(/\.\d+/, '
 /** The same scan, where only one side knows the server's id. */
 const same = (a: Scanned, b: Scanned) => a.targetSlug === b.targetSlug && second(a) === second(b);
 
+const edited = (s: ScanRecord) => s.updatedAt !== s.createdAt;
+
 /** Scans on their way to the server: two screens may ask for the same one. */
 const sending = new Set<string>();
 /** What the server has, asked once for all scans of one push. */
@@ -129,14 +131,17 @@ async function send(id: string, again = false): Promise<boolean> {
     const reveal = rec.account === undefined || rec.account === user?.id ? rec.reveal : false;
     const details = { notes: rec.notes, tags: rec.tags, placeName: rec.placeName, eventName: rec.eventName };
     const twin = again ? (await (there ??= api.scansList())).find(r => same(r, rec)) : undefined;
-    if (twin) await api.scansUpdate(twin.id, details); // they may have been edited since
+    if (twin && edited(rec)) await api.scansUpdate(twin.id, details);
     const { id: serverId } = twin ?? await api.scansCreate({
       targetSlug: rec.targetSlug, ...details, lat: rec.lat, lon: rec.lon, reveal, scannedAt: rec.scannedAt,
     });
     const kept = await inTurn(async () => {
       const all = (await readAll()).filter(s => s.serverId !== serverId); // pullServerScans may have been faster
       const now = all.find(s => s.id === id);
-      if (now) await writeAll(all.map(s => (s === now ? { ...s, serverId, account: user?.id, reveal } : s)));
+      // Never edited here, but perhaps on another phone since.
+      const theirs = twin && now && !edited(now)
+        ? { notes: twin.notes ?? '', tags: twin.tags ?? [], placeName: twin.placeName, eventName: twin.eventName } : {};
+      if (now) await writeAll(all.map(s => (s === now ? { ...s, ...theirs, serverId, account: user?.id, reveal } : s)));
       else await queueDeletion({ id, serverId, account: user?.id }); // deleted while it was on its way
       return !!now;
     });
@@ -307,7 +312,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
           eventName: r.eventName,
           scannedAt: r.scannedAt,
           createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
+          updatedAt: r.createdAt,
         });
         added++;
       }
