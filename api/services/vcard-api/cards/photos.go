@@ -50,14 +50,26 @@ func (p picture) stored(address, slug string) string {
 	return fmt.Sprintf(`COALESCE(split_part(%s, '?', 1) LIKE '%%/p/' || %s || '%s', false)`, address, slug, p.path)
 }
 
+// of is stored in Go: address points at this image of the card at slug.
+func (p picture) of(address, slug string) bool {
+	path, _, _ := strings.Cut(address, "?")
+	return strings.HasSuffix(path, "/p/"+slug+p.path)
+}
+
+// deadLogos is where the LinkedIn import used to take logos from. The service no
+// longer exists: a card with such an address has no logo, see Migrate.
+const deadLogos = "https://logo.clearbit.com/"
+
 // set is the SQL assignment of a new address, "" for none. Another phone of the
 // owner may still have the address of an image that is gone, and sends it along
-// with every edit: the card then stays without.
+// with every edit: the card then stays without. An address at deadLogos is old for
+// certain, so the card keeps what it has.
 func (p picture) set(param int) string {
 	address := fmt.Sprintf("$%d::text", param)
-	return fmt.Sprintf(`%s = CASE WHEN %s AND EXISTS (
+	return fmt.Sprintf(`%s = CASE WHEN %s LIKE '%s%%' THEN %s WHEN %s AND EXISTS (
 			SELECT 1 FROM photo_deletions d WHERE d.slug = cards.slug || '%s' AND d.next_try_at = %s)
-		THEN NULL ELSE NULLIF(%s, '') END`, p.column, p.stored(address, "cards.slug"), p.name, noImage, address)
+		THEN NULL ELSE NULLIF(%s, '') END`,
+		p.column, address, deadLogos, p.column, p.stored(address, "cards.slug"), p.name, noImage, address)
 }
 
 // changePictures updates one card and queues the removal of those of the given

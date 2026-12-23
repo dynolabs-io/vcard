@@ -319,6 +319,14 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "empty patch body")
 		return
 	}
+	// App builds of May 2026 send the whole card with every edit. They cannot upload
+	// or import a picture on this server, so what they say about pictures is what
+	// they have known since then, and may be older than what the card has. They are
+	// the ones that do not send DeviceHeader.
+	if r.Header.Get(DeviceHeader) == "" {
+		delete(patch, "photoUrl")
+		delete(patch, "brandLogoUrl")
+	}
 	updated, err := h.Repo.Patch(r.Context(), id, h.caller(r), patch)
 	if err != nil {
 		h.refuseChange(w, r, err)

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
+	"github.com/dynolabs-io/api/shared/assertion"
 )
 
 // later lets time pass for every image that waits for its removal.
@@ -53,6 +57,13 @@ func (p *pictureCard) save(field string, value any) (string, string) {
 	body, _ := json.Marshal(map[string]any{field: value})
 	c := p.card(p.want(200, p.owner, "PATCH", p.path, string(body)))
 	return c.PhotoURL, c.BrandLogoURL
+}
+
+// claim signs the owner in and gives the card to the account.
+func (p *pictureCard) claim() {
+	p.t.Helper()
+	p.owner.token = p.signIn("owner").token
+	p.want(200, p.owner, "POST", "/v1/cards/claim", `{"deviceId":"`+p.owner.device+`"}`)
 }
 
 func TestRemovedPictureLeavesStorage(t *testing.T) {
@@ -234,12 +245,113 @@ func TestRemovalSurvivesAnOutageAndEndsWithTheCard(t *testing.T) {
 // A merge writes the whole card.
 func TestMergeRemovesPictures(t *testing.T) {
 	p := newPictureCard(t)
-	p.owner.token = p.signIn("owner").token
-	p.want(200, p.owner, "POST", "/v1/cards/claim", `{"deviceId":"`+t.Name()+`"}`)
+	p.claim()
+	p.later(2 * time.Hour) // the look after the uploads is over: nothing but the merge asks for a removal
 	p.want(200, p.owner, "POST", "/v1/cards/claim", `{"conflicts":[{"slug":"`+p.slug+`","winner":"local",
 		"local":{"name":"Ada","label":"Work","template":"mono","brandLogoUrl":"`+p.logo+`"}}]}`)
-	p.later(2 * time.Hour)
+	p.later(2 * time.Minute)
 	if got := p.removed(p.slug); got != [3]int{1, 0, 0} {
 		t.Errorf("removed %v, want the photo", got)
 	}
+}
+
+// "Both" makes a second card. A picture of the first one stays with the first one:
+// taken off there, it would be gone here too.
+func TestMergeBothLeavesPicturesWithTheirCard(t *testing.T) {
+	const elsewhere = "https://media.example/p/ada.png"
+	p := newPictureCard(t)
+	p.claim()
+	for _, c := range []struct{ photo, logo, wantPhoto, wantLogo string }{
+		{p.photo, elsewhere, "", elsewhere},
+		{elsewhere, p.logo, elsewhere, ""},
+	} {
+		var out struct{ Resolved []cards.Card }
+		b := p.want(200, p.owner, "POST", "/v1/cards/claim", `{"conflicts":[{"slug":"`+p.slug+`","winner":"both",
+			"local":{"name":"Ada 2","photoUrl":"`+c.photo+`","brandLogoUrl":"`+c.logo+`"}}]}`)
+		if err := json.Unmarshal(b, &out); err != nil || len(out.Resolved) != 1 {
+			t.Fatalf("%v: %s", err, b)
+		}
+		if got := out.Resolved[0]; got.Slug == p.slug || got.PhotoURL != c.wantPhoto || got.BrandLogoURL != c.wantLogo {
+			t.Errorf("second card: %q, photo %q, logo %q", got.Slug, got.PhotoURL, got.BrandLogoURL)
+		}
+	}
+	if got := p.card(p.want(200, p.owner, "GET", p.path, ``)); got.PhotoURL != p.photo || got.BrandLogoURL != p.logo {
+		t.Errorf("first card: photo %q, logo %q", got.PhotoURL, got.BrandLogoURL)
+	}
+}
+
+// App builds of May 2026 send the whole card with every edit, with the pictures it
+// had when they loaded it. They send their session and no device id.
+func TestOldAppKeepsNewerPictures(t *testing.T) {
+	p := newPictureCard(t)
+	p.claim()
+	p.later(2 * time.Hour)
+	for _, body := range []string{
+		`{"name":"Ada","title":"Director","photoUrl":"https://media.example/ada.jpg","brandLogoUrl":"https://logo.clearbit.com/engines.example"}`,
+		`{"name":"Ada","photoUrl":null,"brandLogoUrl":null}`,
+		`{"photoUrl":"https://media.example/ada.jpg"}`,
+	} {
+		c := p.card(p.want(200, who{token: p.owner.token}, "PATCH", p.path, body))
+		if c.Title != "Director" || c.PhotoURL != p.photo || c.BrandLogoURL != p.logo {
+			t.Errorf("%s: title %q, photo %q, logo %q", body, c.Title, c.PhotoURL, c.BrandLogoURL)
+		}
+	}
+	p.later(2 * time.Hour)
+	if got := p.removed(p.slug); got != [3]int{} {
+		t.Errorf("removed %v", got)
+	}
+}
+
+// logo.clearbit.com no longer exists. A card with such a logo has none, and whoever
+// still sends the address does not take a newer logo away.
+func TestDeadLogoAddress(t *testing.T) {
+	const dead = "https://logo.clearbit.com/engines.example"
+	p := newPictureCard(t)
+	p.claim()
+	p.later(2 * time.Hour)
+	if _, got := p.save("brandLogoUrl", dead); got != p.logo {
+		t.Errorf("edit: %q", got)
+	}
+	p.want(200, p.owner, "POST", "/v1/cards/claim", `{"conflicts":[{"slug":"`+p.slug+`","winner":"local",
+		"local":{"name":"Ada","label":"Work","template":"mono","photoUrl":"`+p.photo+`","brandLogoUrl":"`+dead+`"}}]}`)
+	if got := p.card(p.want(200, p.owner, "GET", p.path, ``)); got.BrandLogoURL != p.logo || got.PhotoURL != p.photo {
+		t.Errorf("merge: photo %q, logo %q", got.PhotoURL, got.BrandLogoURL)
+	}
+	p.later(2 * time.Hour)
+	if got := p.removed(p.slug); got != [3]int{} {
+		t.Errorf("removed %v", got)
+	}
+
+	if _, err := p.db.Exec(`UPDATE cards SET brand_logo_url = $1 WHERE slug = $2`, dead, p.slug); err != nil {
+		t.Fatal(err)
+	}
+	if err := cards.Migrate(context.Background(), p.db); err != nil {
+		t.Fatal(err)
+	}
+	made := p.card(p.want(201, p.owner, "POST", "/v1/cards", `{"name":"Ada","brandLogoUrl":"`+dead+`"}`))
+	for what, path := range map[string]string{"stored before": p.path, "new card": "/v1/cards/" + made.ID} {
+		if got := p.card(p.want(200, p.owner, "GET", path, ``)).BrandLogoURL; got != "" {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+	if made.BrandLogoURL != "" {
+		t.Errorf("answer to the new card: %q", made.BrandLogoURL)
+	}
+}
+
+// The signature for one picture counts while its removal is open, and no longer.
+func TestSignatureEndsWithTheRemoval(t *testing.T) {
+	p := newPictureCard(t)
+	tok, err := assertion.SignPhotoDelete(assertion.DerivePhotoKey(testSecret), p.slug+"-photo", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaner, access := who{token: tok}, "/v1/c/"+p.slug+"-photo/access"
+	p.save("photoUrl", nil)
+	p.want(204, cleaner, "GET", access, ``)
+	p.later(2 * time.Minute)
+	if got := p.removed(p.slug); got != [3]int{1, 0, 0} {
+		t.Fatalf("removed %v", got)
+	}
+	p.want(404, cleaner, "GET", access, ``)
 }

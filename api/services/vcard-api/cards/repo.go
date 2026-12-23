@@ -58,6 +58,9 @@ func (r *Repo) Create(ctx context.Context, c *Card) error {
 	if c.Label == "" {
 		c.Label = "Work"
 	}
+	if strings.HasPrefix(c.BrandLogoURL, deadLogos) {
+		c.BrandLogoURL = ""
+	}
 	for range 5 {
 		c.Slug = r.newSlug()
 		if err := r.insert(ctx, c); !errors.Is(err, errSlugTaken) {
@@ -210,7 +213,8 @@ func (r *Repo) attach(ctx context.Context, deviceID, userID string) ([]string, e
 //	"local"   → overwrite the server's card with the local payload.
 //	"remote"  → discard the local (no-op on server, mobile drops its copy).
 //	"both"    → re-slug the local card with a fresh slug and INSERT as a
-//	             new server card owned by user_id.
+//	             new server card owned by user_id, without the images that
+//	             belong to the card at slug: they go when that one drops them.
 //
 // "local" and "remote" need the card at slug to belong to userID: the slug
 // is public, so without that check any account could overwrite any card.
@@ -238,6 +242,12 @@ func (r *Repo) ResolveConflict(ctx context.Context, userID, slug, winner string,
 		local.ID = ""
 		local.DeviceID = ""
 		local.UserID = userID
+		if photo.of(local.PhotoURL, slug) {
+			local.PhotoURL = ""
+		}
+		if brandLogo.of(local.BrandLogoURL, slug) {
+			local.BrandLogoURL = ""
+		}
 		if err := r.Create(ctx, local); err != nil {
 			return nil, err
 		}
