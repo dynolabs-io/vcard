@@ -91,13 +91,15 @@ func TestReplicasMigrateTogether(t *testing.T) {
 	}
 }
 
-// Rows of cards that were deleted before the foreign keys existed go once;
-// everything that has a card stays.
+// An upgrade of a database with data in it. Rows of cards that were deleted
+// before the foreign keys existed go once; everything that has a card stays.
 func TestMigrateRemovesOrphans(t *testing.T) {
 	db := migrated(t)
-	for _, table := range []string{"leads", "scan_events", "wallet_registrations"} {
-		exec(t, db, `ALTER TABLE `+table+` DROP CONSTRAINT `+table+`_card_fk`)
-	}
+	// Back to the schema before the foreign keys.
+	exec(t, db, `ALTER TABLE leads DROP CONSTRAINT leads_card_fk`)
+	exec(t, db, `ALTER TABLE scan_events DROP CONSTRAINT scan_events_card_fk`)
+	exec(t, db, `ALTER TABLE wallet_registrations DROP COLUMN slug`)
+	exec(t, db, `DROP TABLE photo_deletions`)
 	exec(t, db, `INSERT INTO cards (slug, name) VALUES ('kept2345', 'Kept')`)
 	for _, slug := range []string{"kept2345", "gone2345"} {
 		exec(t, db, `INSERT INTO leads (target_slug, from_email) VALUES ($1, 'a@example.com')`, slug)
