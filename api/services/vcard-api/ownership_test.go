@@ -43,6 +43,7 @@ type photoCDN struct {
 	down    bool
 	asked   int
 	deleted map[string]int // slug -> confirmed deletions
+	hold    func()         // runs between the permission and the deletion
 }
 
 func newPhotoCDN(t *testing.T, api func() http.Handler) *photoCDN {
@@ -58,6 +59,9 @@ func newPhotoCDN(t *testing.T, api func() http.Handler) *photoCDN {
 		}
 		rec := httptest.NewRecorder()
 		api().ServeHTTP(rec, check)
+		if p.hold != nil {
+			p.hold()
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.asked++

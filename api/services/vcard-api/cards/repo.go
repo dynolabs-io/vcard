@@ -267,16 +267,15 @@ func (r *Repo) Update(ctx context.Context, c *Card, userID string) error {
 	emails, _ := json.Marshal(orEmpty(c.Emails))
 	phones, _ := json.Marshal(orEmpty(c.Phones))
 	socials, _ := json.Marshal(orEmptySocials(c.Socials))
-	const q = `
-		UPDATE cards SET label=$1, name=$2, title=$3, company=$4,
-		  emails=$5, phones=$6, socials=$7, photo_url=$8, brand_logo_url=$9,
-		  template=$10, custom_color=$11, wallet_style=$12, updated_at=now()
-		WHERE id=$13 AND user_id=$14 RETURNING updated_at`
+	q := changePictures(`label=$1, name=$2, title=$3, company=$4,
+		  emails=$5, phones=$6, socials=$7, `+photo.set(8)+`, `+brandLogo.set(9)+`,
+		  template=$10, custom_color=$11, wallet_style=$12, updated_at=now()`,
+		`id=$13 AND user_id=$14`, photo, brandLogo)
 	row := r.db.QueryRowContext(ctx, q,
 		c.Label, c.Name, nullable(c.Title), nullable(c.Company),
 		emails, phones, socials, nullable(c.PhotoURL), nullable(c.BrandLogoURL),
 		c.Template, nullable(c.CustomColor), nullable(c.WalletStyle), c.ID, userID)
-	if err := row.Scan(&c.UpdatedAt); err != nil {
+	if err := row.Scan(&c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r.missingOrForbidden(ctx, c.ID)
 		}
@@ -315,6 +314,9 @@ var patchColumnMap = map[string]string{
 // fields the caller didn't send. The mobile app's optimistic partial
 // patches were a data-loss vector.
 //
+// A photo or logo the patch takes off the card, by null or by an address
+// elsewhere, is also removed from storage, see PhotoCleaner.
+//
 // Only the owner can patch: ErrForbidden otherwise.
 func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string]json.RawMessage) (*Card, error) {
 	if !uuidRE.MatchString(id) {
@@ -322,11 +324,17 @@ func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string
 	}
 	setClauses := make([]string, 0, len(patch))
 	args := make([]any, 0, len(patch)+1)
+	var changed []picture
 	i := 1
 	for key, raw := range patch {
 		col, ok := patchColumnMap[key]
 		if !ok {
 			continue // unknown / server-managed field — ignore
+		}
+		for _, p := range []picture{photo, brandLogo} {
+			if p.column == col {
+				changed = append(changed, p)
+			}
 		}
 		// JSONB arrays: pass through the raw bytes.
 		if col == "emails" || col == "phones" || col == "socials" {
@@ -355,14 +363,16 @@ func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string
 		if s == "" && (col == "name" || col == "label" || col == "template") {
 			return nil, fmt.Errorf("%w: %q cannot be empty", ErrInvalidPatch, key)
 		}
-		if col == "photo_url" || col == "brand_logo_url" {
+		set := fmt.Sprintf("%s = NULLIF($%d, '')", col, i)
+		if n := len(changed); n > 0 && changed[n-1].column == col {
 			if !validImage(s) {
 				return nil, ErrImageAddress
 			}
+			set = changed[n-1].set(i)
 		} else if utf8.RuneCountInString(s) > maxText {
 			return nil, ErrTooLong
 		}
-		setClauses = append(setClauses, fmt.Sprintf("%s = NULLIF($%d, '')", col, i))
+		setClauses = append(setClauses, set)
 		args = append(args, s)
 		i++
 	}
@@ -376,14 +386,14 @@ func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string
 	}
 	setClauses = append(setClauses, "updated_at = now()")
 	args = append(args, id, by.UserID, by.DeviceID)
-	q := fmt.Sprintf("UPDATE cards SET %s WHERE id = $%d AND %s", strings.Join(setClauses, ", "), i, ownedBy(i+1))
-	res, err := r.db.ExecContext(ctx, q, args...)
+	q := changePictures(strings.Join(setClauses, ", "), fmt.Sprintf("id = $%d AND %s", i, ownedBy(i+1)), changed...)
+	var c Card
+	err := r.db.QueryRowContext(ctx, q, args...).Scan(&c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, r.missingOrForbidden(ctx, id)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("patch card: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return nil, r.missingOrForbidden(ctx, id)
 	}
 	return r.GetByID(ctx, id)
 }

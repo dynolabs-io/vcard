@@ -46,6 +46,9 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/c/{slug}", h.publicBySlug)
 	// Ownership check for photo-cdn: 204 if the caller may change this card.
 	mux.HandleFunc("GET /v1/c/{slug}/access", checkDevice(h.access))
+	// The same before an upload. The slug is the name the image is stored under:
+	// "<slug>" for the photo, "<slug>-brand" for the logo.
+	mux.HandleFunc("POST /v1/c/{slug}/access", checkDevice(h.access))
 	// Mobile crash log sink — writes to slog so we can read in `kubectl logs`.
 	mux.HandleFunc("POST /v1/crash", h.crash)
 	// Anonymous reach analytics — web-profile + pass-signer fire-and-forget
@@ -266,8 +269,8 @@ func (h *Handlers) publicBySlug(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	// PhotoCleaner asks for a card that no longer exists. Its signature
-	// counts for that one slug, for a minute, while the removal is open.
+	// PhotoCleaner asks for images that no card shows any more. Its signature
+	// counts for that one row, for a minute, while the removal is open.
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if assertion.VerifyPhotoDelete(h.PhotoKey, tok, slug, time.Now()) == nil {
 		pending, err := h.Repo.photosPending(r.Context(), slug)
@@ -281,9 +284,16 @@ func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	upload, image := r.Method == http.MethodPost, photo
+	if card, logo := strings.CutSuffix(slug, brandLogo.path); upload && logo {
+		slug, image = card, brandLogo
+	}
 	c, err := h.Repo.GetBySlug(r.Context(), slug)
 	if err == nil && !h.caller(r).CanEdit(c) {
 		err = ErrForbidden
+	}
+	if err == nil && upload {
+		err = h.Repo.expectUpload(r.Context(), slug, image)
 	}
 	if err != nil {
 		respondErr(w, err)
