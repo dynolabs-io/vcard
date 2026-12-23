@@ -10,12 +10,17 @@ import { config } from './config';
 
 type TraceCtx = Record<string, unknown>;
 
+/** iOS puts the address of the file into its error texts, and a shared card is a
+ *  file with the name of the person. */
+const FILE_NAME = /[\w%-]+\.(vcf|png|jpe?g|heic|heif|webp|gif)\b/gi;
+
 export async function postCrash(payload: Record<string, unknown>): Promise<void> {
   try {
     await fetch(`${config.apiBase}/v1/crash`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ts: new Date().toISOString() }),
+      body: JSON.stringify({ ...payload, ts: new Date().toISOString() },
+        (_, v) => (typeof v === 'string' ? v.replace(FILE_NAME, '<file>.$1') : v)),
     });
   } catch { /* don't crash the crash logger */ }
 }
