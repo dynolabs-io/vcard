@@ -140,7 +140,7 @@ function restart() {
 }
 
 /** A phone with these cards, a server that answers through `server`. */
-async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev-1', server = () => ({}) } = {}) {
+async function phone({ cards = [], scans = [], signedIn = false /* or the session */, deviceId = 'dev-1', server = () => ({}) } = {}) {
   restart();
   env = {
     alerts: [], calls: [], params: {}, left: false, logged: '', storage: new Map(), keychain: new Map(),
@@ -150,7 +150,7 @@ async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev
   env.storage.set('cards.v1', JSON.stringify(cards));
   env.storage.set('dynolabs.scans.v1', JSON.stringify(scans));
   if (signedIn) {
-    env.keychain.set('dynolabs.session.token', 'tok');
+    env.keychain.set('dynolabs.session.token', signedIn === true ? 'tok' : signedIn);
     env.keychain.set('dynolabs.session.user', '{"id":"u1","name":"Ada"}');
   }
   globalThis.fetch = async (url, init = {}) => {
@@ -1303,7 +1303,7 @@ async function lostDeletion({ gone }) {
   };
   await press();
   assert.equal(p.signedIn(), true);
-  assert.equal(env.alerts.at(-1).title, 'Account not deleted');
+  assert.equal(env.alerts.at(-1).title, 'Deletion not confirmed');
   return { p, press, state };
 }
 const SCAN = { id: 's1', serverId: 'r1', targetSlug: 'other', cardSnapshot: { name: 'Third Party' }, tags: [] };
@@ -1397,7 +1397,7 @@ for (const [how, lost] of [['answered', false], ['answer lost', true]]) {
     await new Promise(r => { setTimeout(r, 30); });
     assert.equal(p.signedIn(), true); // the deletion is not answered yet
     go();
-    assert.equal(await gone, lost ? 'Network request failed' : undefined);
+    assert.equal(await gone, undefined); // a refused request settles it, also without an answer
     const { notice } = await list;
     assert.deepEqual(s.published, []);
     assert.deepEqual(p.cards(), []);
@@ -1431,9 +1431,9 @@ test('Cards tab open while the deletion ends: its cards leave the screen', async
 const UNSENT = n => ({ ...DRAFT, id: `local-${n}`, name: `Unsent ${n}` });
 /** The Account tab after a tap on "Delete account", on a server that has done it. `s.go()` ends
  *  the request: with the answer 204, or with none. `rest`: other requests, if not refused. */
-async function tapDelete({ lost, rest = () => undefined, ...stored }) {
+async function tapDelete({ lost, token = true, rest = () => undefined, ...stored }) {
   const s = afterDeletion(settle);
-  const p = await phone({ signedIn: true, ...stored, server: async c => {
+  const p = await phone({ signedIn: token, ...stored, server: async c => {
     if (c.method !== 'DELETE') return (await rest(c)) ?? s.server(c);
     await new Promise((r, no) => { s.go = lost ? () => no(new TypeError('Network request failed')) : r; });
     return { status: 204 };
@@ -1554,6 +1554,97 @@ for (const [how, reply] of [['gets no answer', unreachable], ['is answered', () 
     assert.deepEqual(p.cards(), []);
   });
 }
+
+/** A session as the server makes it, with so many days left. */
+const session = days => ['{}', JSON.stringify({ uid: 'u1 ???>>>', exp: Math.floor(Date.now() / 1000 + days * 86_400) }), 'x']
+  .map(part => Buffer.from(part).toString('base64url')).join('.');
+const kept = async (p, names) => {
+  assert.deepEqual(p.cards().map(c => c.name), names);
+  assert.equal((await p.lib('scans').listScans()).length, 1);
+  assert.equal(p.signedIn(), false);
+  assert.equal(env.keychain.size, 0);
+};
+
+for (const [days, over] of [[-40, true], [0.5, true], [40, false]]) { // half a day: the phone's clock may be wrong
+  const left = `the session has ${days} days left`;
+
+  test(`delete account, no answer, a request is refused, ${left}: ${over ? 'nothing is erased' : 'deleted'}, one message`, async () => {
+    const { s, p, end } = await tapDelete({ lost: true, token: session(days), cards: [CARD, UNSENT(1)], scans: [SCAN] });
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await pause(50);
+    await end();
+    await list;
+    await pause(20);
+    if (over) await kept(p, ['Ada', 'Unsent 1']);
+    else await erased(p);
+    assert.deepEqual(env.alerts.slice(1).map(a => a.title), [over ? 'You have been signed out' : 'Account deleted']);
+    assert.deepEqual(s.published, []);
+  });
+
+  test(`delete account, answer lost, app started again, ${left}: ${over ? 'nothing is erased' : 'deleted'}, nothing is published`, async () => {
+    const s = afterDeletion(settle);
+    const p = await phone({ signedIn: session(days), cards: [CARD, UNSENT(1)], scans: [SCAN], server: s.server });
+    env.keychain.set('dynolabs.session.deletion', '1');
+    restart();
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await p.lib('auth').bootAuth();
+    await list;
+    await quiet();
+    if (over) await kept(p, ['Ada', 'Unsent 1']);
+    else await erased(p);
+    assert.equal(env.alerts.length, over ? 0 : 1);
+    assert.deepEqual(s.published, []);
+  });
+
+  test(`delete account a second time, ${left}: ${over ? 'the user reads that the session ended' : 'deleted'}`, async () => {
+    const p = await phone({ signedIn: session(days), cards: [CARD], scans: [SCAN], server: c => (p.calls('DELETE').length === 1 && c.method === 'DELETE' ? unreachable() : { status: 401 }) });
+    const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+    screen();
+    await settle();
+    for (let i = 0; i < 2; i++) {
+      button(screen(), 'Delete account').onPress();
+      await answer('Delete account');
+    }
+    if (over) await kept(p, ['Ada']);
+    else await erased(p);
+    assert.equal(env.alerts.at(-1).title, over ? 'You have been signed out' : 'Account deleted');
+  });
+}
+
+test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
+  const { p, end } = await tapDelete({ lost: true, cards: [CARD] });
+  await end();
+  assert.equal(p.signedIn(), true);
+  await p.lib('api').api.scansInbox().catch(() => {});
+  await pause(20);
+  await erased(p);
+  assert.deepEqual(env.alerts.slice(1).map(a => a.title), ['Deletion not confirmed', 'Account deleted']);
+});
+
+test('app started after a lost deletion, the user asks again before the account has answered: that answer does not count', async () => {
+  let go;
+  const s = afterDeletion(settle);
+  const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], scans: [SCAN], server: async c => {
+    if (c.method === 'DELETE') unreachable();
+    if (go || !c.url.endsWith('/v1/users/me')) return s.server(c);
+    await new Promise(r => { go = r; });
+    return { body: { id: 'u1' } };
+  } });
+  env.keychain.set('dynolabs.session.deletion', '1');
+  restart();
+  await p.lib('auth').bootAuth();
+  await comes('the question', () => go);
+  await p.lib('auth').deleteAccount().catch(() => {});
+  go();
+  await quiet();
+  restart();
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await p.lib('auth').bootAuth();
+  await list;
+  await quiet();
+  await erased(p);
+  assert.deepEqual(s.published, []);
+});
 
 test('a card is saved in the form while the phone is cleaned up after a deletion: not published', async () => {
   for (let at = 0; at < 60; at += 4) {

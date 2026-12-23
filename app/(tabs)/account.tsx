@@ -82,7 +82,8 @@ export default function AccountScreen() {
       if (e instanceof ApiError && e.status === 401) {
         Alert.alert('You have been signed out', 'This session is no longer valid. If the account still exists, sign in again to delete it.');
       } else {
-        Alert.alert('Account not deleted', 'Something went wrong. Check your connection and try again.');
+        // It may have worked: then the app hears so later, and says "Account deleted".
+        Alert.alert('Deletion not confirmed', 'The server did not say whether your account is deleted. Check your connection and try again.');
       }
     } finally {
       setBusy(false);

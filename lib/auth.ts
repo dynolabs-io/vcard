@@ -25,6 +25,8 @@ let cachedUser: User | null = null;
 let deletionOpen = false;
 /** The last request to delete the account, until it is answered and this phone is cleaned up. */
 let deleting: Promise<unknown> = Promise.resolve();
+/** The last session the server refused: what heard it may still wait for `deleting`. */
+let lastRefused: string | undefined;
 /** The session of a deleted account, from the moment this phone is being cleaned up. */
 let forgotten: string | null = null;
 const subscribers = new Set<(s: AuthState) => void>();
@@ -73,6 +75,7 @@ export async function bootAuth(): Promise<void> {
   setAuthTokenProvider(
     async () => cachedToken,
     async rejected => {
+      lastRefused = rejected;
       await deleting; // its answer tells whether the account is gone
       if (rejected === cachedToken) await sessionRefused();
     },
@@ -80,7 +83,9 @@ export async function bootAuth(): Promise<void> {
   notify();
   // Ask now. If the account answers it was not deleted, and the mark must go: a
   // session that expires months later would erase this phone.
-  if (deletionOpen) api.me().then(() => setDeletionOpen(false)).catch(() => {});
+  // It says nothing about a deletion that was asked for after the question.
+  const last = deleting;
+  if (deletionOpen) api.me().then(() => (deleting === last ? setDeletionOpen(false) : undefined)).catch(() => {});
 }
 
 let ending: Promise<void> | undefined;
@@ -91,8 +96,19 @@ function sessionRefused(): Promise<void> {
   return ending ??= endSession().finally(() => { ending = undefined; });
 }
 
+/** The server refuses a session that has ended (`exp`, in seconds) just like that of a deleted
+ *  account. The clock of the phone may be wrong, so the last day counts as over. */
+function hasEnded(session: string | null): boolean {
+  try {
+    const { exp } = JSON.parse(atob(session!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return Date.now() / 1000 > exp - 86_400;
+  } catch {
+    return false;
+  }
+}
+
 async function endSession(): Promise<void> {
-  if (!deletionOpen) {
+  if (!deletionOpen || hasEnded(cachedToken)) {
     // Only the session ends. The cards and scans stay on the phone: the account
     // may well exist, and a 401 is no order to erase anything.
     await scansLeftBy(cachedUser?.id ?? '');
@@ -303,19 +319,22 @@ export function deleteAccount(): Promise<void> {
 }
 
 async function askForDeletion(): Promise<void> {
-  const sentBefore = deletionOpen;
+  const session = cachedToken;
+  if (!session) throw new ApiError(401, null, 'signed out'); // while the user was being asked
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
     await api.deleteAccount();
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) {
-      if (cachedToken) await sessionRefused();
-      if (sentBefore) return; // that one worked
-    } else {
+    const unauthorized = e instanceof ApiError && e.status === 401;
+    if (!unauthorized) {
       await setDeletionOpen(true).catch(() => {});
+      if (lastRefused !== session) throw e;
+      // Another request has heard it meanwhile: that is as good as an answer.
     }
-    throw e;
+    if (cachedToken === session) await sessionRefused();
+    if (accountDeleted(session)) return; // by this request or an earlier one
+    throw unauthorized ? e : new ApiError(401, null, 'the session was refused');
   }
   await forgetAccount();
 }
