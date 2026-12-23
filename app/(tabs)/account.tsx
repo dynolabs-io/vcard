@@ -2,15 +2,15 @@
 //
 // Anonymous use is fully supported — every other tab works without
 // signing in. Sign-in unlocks: (a) cards sync across devices,
-// (b) auto-fill from LinkedIn (Build 128), (c) auto-update of saved
-// contacts in iPhone Contacts (Build 127), (d) Inbox attribution
+// (b) auto-fill from LinkedIn (Build 128), (c) Inbox attribution
 // (Build 130).
 
 import { useEffect, useState } from 'react';
 import {
-  Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View,
+  Alert, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
@@ -23,11 +23,14 @@ import { config } from '@/lib/config';
 const openPage = (url: string) =>
   Linking.openURL(url).catch(() => Alert.alert('Could not open the page', url));
 
+/** As in the App Store and TestFlight: version (build). */
+const version = [Constants.expoConfig?.version, Constants.platform?.ios?.buildNumber && `(${Constants.platform.ios.buildNumber})`]
+  .filter(Boolean).join(' ');
+
 export default function AccountScreen() {
   const [state, setState] = useState<AuthState>(getAuthSnapshot());
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [autoSyncContacts, setAutoSyncContacts] = useState(true);
 
   useEffect(() => {
     const unsub = subscribe(setState);
@@ -106,7 +109,7 @@ export default function AccountScreen() {
             <Text style={styles.sectionTitle}>SIGN IN (OPTIONAL)</Text>
             <Text style={styles.help}>
               Use the app fully without signing in. Sign in to sync across
-              devices, auto-fill from LinkedIn, and keep saved contacts current.
+              devices and auto-fill from LinkedIn.
             </Text>
             <Pressable
               onPress={onSignInLinkedIn}
@@ -152,17 +155,6 @@ export default function AccountScreen() {
         )}
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>SETTINGS</Text>
-          <View style={styles.row}>
-            <Text style={styles.rowLabel}>Auto-sync iPhone Contacts</Text>
-            <Switch value={autoSyncContacts} onValueChange={setAutoSyncContacts} />
-          </View>
-          <Text style={styles.rowHint}>
-            Keep your saved Dynolabs contacts in iPhone Contacts current as people update their cards.
-          </Text>
-        </View>
-
-        <View style={styles.section}>
           <Text style={styles.sectionTitle}>ABOUT</Text>
           <Pressable
             onPress={() => openPage(config.privacyUrl)}
@@ -190,7 +182,7 @@ export default function AccountScreen() {
           </Pressable>
           <View style={styles.row}>
             <Text style={styles.rowLabel}>Version</Text>
-            <Text style={styles.rowValue}>0.2.0</Text>
+            <Text style={styles.rowValue}>{version}</Text>
           </View>
         </View>
 
@@ -237,7 +229,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12 },
   rowLabel: { fontSize: 15 },
   rowValue: { fontSize: 14, opacity: 0.6 },
-  rowHint: { fontSize: 12, opacity: 0.6, lineHeight: 17, marginBottom: 6 },
   linkRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12 },
   linkText: { fontSize: 15, color: '#0A66C2' },
   signOut: { padding: 14, alignItems: 'center', marginTop: 8 },
