@@ -1,0 +1,19 @@
+# Dynolabs vCard
+
+> Dynolabs vCard is a digital business card app. You share your card by QR code or as an Apple Wallet pass; the person you meet opens it in their phone's browser and saves it to their contacts in one tap, with no app to install. Dynolabs is a product of Manassa (https://manassa.om), an Omani technology company.
+
+- Company: Dynolabs is a product of Manassa (Manassa Technologies LLC, Muscat, Oman).
+- Status: the iPhone app is in private beta (TestFlight). Google Wallet support follows.
+- Sharing: QR code from the app, or an Apple Wallet pass with your photo, logo and brand colour.
+- Web card: every card has a page at https://dynolabs.io/c/<name> with a one-tap "Save to Contacts" (.vcf) and a call-back form.
+- Inbox: see when your card is scanned and receive call-back requests from the people you met.
+- Sign-in: Sign in with Apple or with LinkedIn.
+- Offline-first: cards are stored on the phone and render without a connection.
+
+## Pages
+
+- [Home](https://dynolabs.io/): what Dynolabs vCard does and frequently asked questions.
+
+## Related
+
+- [Manassa](https://manassa.om/llms.txt): the parent company and its other products.
