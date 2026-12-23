@@ -10,7 +10,8 @@
 //	the user_id claim.
 //	  ↓
 //	Mobile stores our token in Keychain, sends as Authorization: Bearer.
-//	Per-request: server HMAC-verifies the token (fast, no network).
+//	Per request: Sessions verifies the HMAC, then reads the account from
+//	the database, because a token outlives an account that was deleted.
 //
 // We don't store Apple's identity token — once we've issued our own
 // token, Apple's expiry is irrelevant.
@@ -65,7 +66,15 @@ type Verifier struct {
 	keysMu      sync.RWMutex
 	keys        map[string]*rsa.PublicKey
 	keysFetched time.Time
+
+	unknownMu    sync.Mutex // held during a fetch for an unknown key id
+	unknownAsked time.Time  // when the last one began
 }
+
+// unknownKeyEvery is the time between two fetches for key ids Apple's list did
+// not have. Anyone can send a made-up id, so they must not cost a request each.
+// It is also the longest a key that Apple has just introduced can be refused.
+const unknownKeyEvery = time.Minute
 
 // New constructs a Verifier. bundleID must match the audience claim in
 // Apple identity tokens (the mobile app's bundle identifier). secret is
@@ -202,23 +211,39 @@ func (v *Verifier) VerifySession(tok string) (*SessionClaims, error) {
 // the JWKS from Apple if needed. Apple rotates keys ~yearly so a 24h cache
 // is fine.
 func (v *Verifier) appleKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	v.keysMu.RLock()
-	k, ok := v.keys[kid]
-	fresh := time.Since(v.keysFetched) < 24*time.Hour
-	v.keysMu.RUnlock()
-	if ok && fresh {
+	k, fresh := v.cachedKey(kid)
+	if k != nil && fresh {
 		return k, nil
+	}
+	if k == nil {
+		// Whoever waits here finds the list the one before has fetched.
+		v.unknownMu.Lock()
+		defer v.unknownMu.Unlock()
+		if k, _ = v.cachedKey(kid); k != nil {
+			return k, nil
+		}
+		if time.Since(v.unknownAsked) < unknownKeyEvery {
+			return nil, fmt.Errorf("unknown kid %q", kid)
+		}
+		v.unknownAsked = time.Now()
+		// A stranger who hangs up must not use up the minute.
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := v.refreshJWKS(ctx); err != nil {
 		return nil, err
 	}
-	v.keysMu.RLock()
-	defer v.keysMu.RUnlock()
-	k, ok = v.keys[kid]
-	if !ok {
+	if k, _ = v.cachedKey(kid); k == nil {
 		return nil, fmt.Errorf("unknown kid %q", kid)
 	}
 	return k, nil
+}
+
+// cachedKey returns the key with this id, or nil, and whether the list it was
+// looked up in is recent enough to rely on.
+func (v *Verifier) cachedKey(kid string) (k *rsa.PublicKey, fresh bool) {
+	v.keysMu.RLock()
+	defer v.keysMu.RUnlock()
+	return v.keys[kid], time.Since(v.keysFetched) < 24*time.Hour
 }
 
 func (v *Verifier) refreshJWKS(ctx context.Context) error {
