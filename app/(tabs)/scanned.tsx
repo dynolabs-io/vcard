@@ -10,7 +10,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import { listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
 import {
-  findDynolabsContacts, getContactsPermissionStatus, requestContactsPermission,
+  findDynolabsContacts, getContactsPermissionStatus, needsUpdate, requestContactsPermission,
   updateContactFromCard,
 } from '@/lib/iosContacts';
 import { api } from '@/lib/api';
@@ -46,17 +46,7 @@ export default function ScannedScreen() {
       let stale = 0;
       for (const m of matched) {
         try {
-          const live = await api.publicCard(m.slug);
-          const livePhone = live.phones?.[0];
-          const liveEmail = live.emails?.[0];
-          if (
-            (livePhone && livePhone !== m.phone) ||
-            (liveEmail && liveEmail !== m.email) ||
-            (live.title && live.title !== m.title) ||
-            (live.company && live.company !== m.company)
-          ) {
-            stale++;
-          }
+          if (needsUpdate(m, await api.publicCard(m.slug))) stale++;
         } catch {}
       }
       setContactsBannerCount(stale);
@@ -90,25 +80,7 @@ export default function ScannedScreen() {
     let updated = 0;
     for (const m of matched) {
       try {
-        const live = await api.publicCard(m.slug);
-        const livePhone = live.phones?.[0];
-        const liveEmail = live.emails?.[0];
-        if (
-          (livePhone && livePhone !== m.phone) ||
-          (liveEmail && liveEmail !== m.email) ||
-          (live.title && live.title !== m.title) ||
-          (live.company && live.company !== m.company)
-        ) {
-          const ok = await updateContactFromCard(m.contactId, {
-            name: live.name,
-            title: live.title,
-            company: live.company,
-            phones: live.phones,
-            emails: live.emails,
-            photoUrl: live.photoUrl ?? undefined,
-          });
-          if (ok) updated++;
-        }
+        if (await updateContactFromCard(m.contactId, await api.publicCard(m.slug))) updated++;
       } catch {}
     }
     setContactsBannerCount(0);
