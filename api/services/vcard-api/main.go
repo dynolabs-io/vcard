@@ -18,6 +18,7 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/enrich"
 	"github.com/dynolabs-io/api/services/vcard-api/leads"
 	"github.com/dynolabs-io/api/services/vcard-api/scans"
+	"github.com/dynolabs-io/api/services/vcard-api/selftest"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
 	"github.com/dynolabs-io/api/services/vcard-api/wallet"
 	"github.com/dynolabs-io/api/shared/assertion"
@@ -29,6 +30,9 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "self-test" {
+		os.Exit(selftest.Main(os.Args[2:], os.Stdout))
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
