@@ -97,7 +97,10 @@ func TestWalletFromFiles(t *testing.T) {
 	cert, key := pems(first)
 	put("passcert.pem", cert)
 	put("passkey.pem", key)
-	put("wwdr.pem", cert)
+	// Not one of the two: a signature holds this certificate as well, and we
+	// look in it for the one that signed.
+	wwdr, _ := pems(throwawaySigner(t))
+	put("wwdr.pem", wwdr)
 	off("wallet-updates missing")
 	put("wallet-updates", "one\n")
 	on("all files", first, "one")
@@ -114,7 +117,7 @@ func TestWalletFromFiles(t *testing.T) {
 	off("an empty file")
 
 	t.Setenv("WALLET_ENABLED", "false")
-	put("wwdr.pem", newCert)
+	put("wwdr.pem", wwdr)
 	if s.wallet, err = files.NewFeature("Apple Wallet", "WALLET_ENABLED", walletFiles...); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +128,8 @@ func TestOwnPicturesComeFromInside(t *testing.T) {
 	var asked []string
 	photos := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.Host+r.URL.RequestURI())
-		if r.URL.Path == "/p/moved234" {
-			http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
+		if r.URL.Path == "/p/moved234" { // to a place that would answer
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 			return
 		}
 		_, _ = w.Write([]byte("picture"))
@@ -163,8 +166,9 @@ func TestOwnPicturesComeFromInside(t *testing.T) {
 			t.Errorf("%s: %q %v, photo-cdn was asked for %q", address, b, err, asked)
 		}
 	}
-	if _, err := fetchThumbnail(context.Background(), "https://photos.example/p/moved234"); err == nil {
-		t.Error("followed photo-cdn somewhere else")
+	asked = nil
+	if b, err := fetchThumbnail(context.Background(), "https://photos.example/p/moved234"); err == nil || len(asked) != 1 {
+		t.Errorf("followed photo-cdn somewhere else: %q, asked for %q", b, asked)
 	}
 }
 
