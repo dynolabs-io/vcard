@@ -93,7 +93,7 @@ CI fires on push to `main` when `api/**` changes:
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` |
+| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest` |
 
 ### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
 
