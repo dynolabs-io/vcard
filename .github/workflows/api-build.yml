@@ -49,7 +49,6 @@ jobs:
           push: true
           tags: |
             ghcr.io/dynolabs-io/vcard/api/${{ matrix.service }}:${{ steps.sha.outputs.short }}
-            ghcr.io/dynolabs-io/vcard/api/${{ matrix.service }}:latest
           build-args: |
             VERSION=${{ steps.sha.outputs.short }}
           cache-from: type=gha,scope=${{ matrix.service }}
