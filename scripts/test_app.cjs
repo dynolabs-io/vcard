@@ -793,9 +793,14 @@ for (const [location, asked, shown] of [[false, ['place', 'calendar'], []], [und
 }
 
 const NEW_SCAN = { targetSlug: 'other', cardSnapshot: { name: 'Third Party' }, notes: '', tags: [], scannedAt: '2026-01-01T00:00:00Z' };
-/** The scans of one or more accounts on a server: `scans` is id -> [account, what was sent]. */
+/** A time as the server writes it: no zeros at the end of the fraction. */
+const asGo = t => new Date(t).toISOString().replace(/\.?0+Z$/, 'Z');
+/** The scans of one or more accounts on a server: `scans` is id -> [account, what was sent].
+ *  `lose`: it stores a scan, the answer never arrives. `refuse`: its answer to a deletion.
+ *  `way` and `hold`: what a request waits for before it arrives, and before it is answered. */
 function scanServer() {
-  const s = { online: true, scans: new Map(), hold: undefined };
+  let last = 0;
+  const s = { online: true, scans: new Map(), way: undefined, hold: undefined, refuse: undefined, lose: false };
   s.server = async c => {
     if (!s.online) unreachable();
     if (c.url.endsWith('/v1/auth/apple')) return { body: { token: s.account, user: { id: s.account } } };
@@ -803,11 +808,17 @@ function scanServer() {
     if (!c.url.includes('/v1/scans')) return { body: {} };
     const account = c.headers.Authorization === 'Bearer tok' ? 'u1' : c.headers.Authorization?.slice(7);
     const id = c.url.split('/v1/scans/')[1];
-    if (c.method === 'POST') s.scans.set(`r${s.scans.size + 1}`, [account, c.body]);
-    const answer = c.method === 'POST' ? { status: 201, body: { id: `r${s.scans.size}` } }
-      : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b })) }
-        : { status: s.scans.get(id)?.[0] === account && s.scans.delete(id) ? 204 : 404 };
+    await s.way?.(c);
+    if (c.method === 'DELETE' && s.refuse) return { status: s.refuse };
+    if (c.method === 'POST') s.scans.set(`r${++last}`, [account, c.body]);
+    const mine = s.scans.get(id)?.[0] === account;
+    if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], c.body);
+    const answer = c.method === 'POST' ? { status: 201, body: { id: `r${last}` } }
+      : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b, scannedAt: asGo(b.scannedAt) })) }
+        : c.method === 'PATCH' ? { status: mine ? 200 : 404, body: { id } }
+          : { status: mine && s.scans.delete(id) ? 204 : 404 };
     await s.hold?.(c);
+    if (c.method === 'POST' && s.lose) unreachable();
     return answer;
   };
   return s;
@@ -887,6 +898,164 @@ test('scan deleted after signing out: gone on the server when that account signs
   }
   assert.equal(s.scans.size, 0);
   assert.deepEqual(await p.lib('scans').listScans(), []);
+});
+
+test('scan of an older version, unsent and revealed: after a plain sign-out it does not go out under the next name', async () => {
+  const s = scanServer();
+  s.online = false;
+  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', reveal: true }], server: s.server });
+  await p.lib('auth').signOut();
+  s.online = true;
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([...s.scans.values()].map(([a, b]) => [a, b.reveal]), [['u2', false]]);
+});
+
+for (const how of ['a plain sign-out', 'a refused session']) {
+  test(`scan made after ${how}, signed out, with "Reveal me": the name of the next account is shown`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: true, server: c => (c.headers.Authorization === 'Bearer tok' ? { status: 401 } : s.server(c)) });
+    if (how === 'a plain sign-out') await p.lib('auth').signOut();
+    else await p.lib('api').api.scansInbox().catch(() => {});
+    assert.equal(p.signedIn(), false);
+    await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+    s.account = 'u2';
+    await p.lib('auth').signInWithApple();
+    assert.deepEqual([...s.scans.values()].map(([a, b]) => [a, b.reveal]), [['u2', true]]);
+  });
+}
+
+for (const status of [500, 401, 403]) {
+  test(`deletion of a scan answered with ${status}: it is repeated until the server has done it`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: true, server: s.server });
+    const { id } = await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+    s.refuse = status;
+    await p.lib('scans').deleteScan(id);
+    assert.equal(p.signedIn(), status !== 401);
+    assert.equal(s.scans.size, 1);
+    s.refuse = undefined;
+    s.account = 'u1';
+    if (status === 401) await p.lib('auth').signInWithApple();
+    await openTab('index');
+    assert.equal(s.scans.size, 0);
+  });
+}
+
+test('another account deletes itself on this phone: the waiting deletion of the first one is still done', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  const { id } = await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+  await p.lib('auth').signOut();
+  await p.lib('scans').deleteScan(id);
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  await p.lib('auth').deleteAccount();
+  assert.equal(s.scans.size, 1);
+  s.account = 'u1';
+  await p.lib('auth').signInWithApple();
+  assert.equal(s.scans.size, 0);
+});
+
+/** A revealed scan at 12 hundredths of a second that the server has and this phone does not know of, another one
+ *  of the same card two seconds later, and one of another card in the same second. */
+async function lostAnswer() {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  s.lose = true;
+  const { id } = await p.lib('scans').createScan({ ...NEW_SCAN, scannedAt: '2026-01-01T00:00:03.120Z', reveal: true });
+  s.lose = false;
+  const later = await p.lib('scans').createScan({ ...NEW_SCAN, scannedAt: '2026-01-01T00:00:05.120Z' });
+  const other = await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: 'another', scannedAt: '2026-01-01T00:00:03.900Z' });
+  assert.equal(s.scans.size, 3);
+  const left = async () => [[...s.scans.values()].map(([a, b]) => `${a} ${b.targetSlug} ${b.scannedAt}`), (await p.lib('scans').listScans()).map(x => x.id).sort()];
+  const gone = [['u1 other 2026-01-01T00:00:05.120Z', 'u1 another 2026-01-01T00:00:03.900Z'], [later.id, other.id].sort()];
+  return { s, p, id, left, gone };
+}
+
+for (const tab of ['scanned', 'index']) {
+  test(`the answer to a scan got lost, the scan is deleted, tab "${tab}": gone on the server, only this one, and not back`, async () => {
+    const { p, id, left, gone } = await lostAnswer();
+    await p.lib('scans').deleteScan(id);
+    await openTab(tab);
+    await openTab('scanned');
+    assert.deepEqual(await left(), gone);
+    const before = env.calls.length;
+    await openTab('scanned');
+    assert.equal(env.calls.length, before + 1); // the list alone: nothing waits any more
+  });
+}
+
+test('the answer to a scan got lost, the scan is deleted without a connection: gone on the server after a restart', async () => {
+  const { s, p, id, left, gone } = await lostAnswer();
+  s.online = false;
+  await p.lib('scans').deleteScan(id);
+  restart();
+  s.online = true;
+  await p.lib('auth').bootAuth();
+  await p.lib('scans').pullServerScans(); // the list alone does not bring it back
+  assert.deepEqual((await left())[1], gone[1]);
+  await openTab('index');
+  assert.deepEqual(await left(), gone);
+});
+
+test('the answer to a scan got lost, the scan is deleted after signing out: gone when that account is back, another one does not end it', async () => {
+  const { s, p, id, left, gone } = await lostAnswer();
+  await p.lib('auth').signOut();
+  await p.lib('scans').deleteScan(id);
+  for (const account of ['u2', 'u1']) {
+    s.account = account;
+    await p.lib('auth').signInWithApple();
+    if (account === 'u2') await p.lib('auth').signOut();
+  }
+  assert.deepEqual((await left())[0], gone[0]);
+});
+
+test('the answer to a scan got lost: it is not sent twice, later notes arrive, and deleting it leaves nothing', async () => {
+  const { s, p, id, left, gone } = await lostAnswer();
+  await p.lib('scans').updateScan(id, { notes: 'Met at the fair' });
+  await openTab('scanned');
+  await openTab('index');
+  assert.deepEqual([...s.scans.values()].map(([, b]) => [b.notes, b.reveal ?? false]), [['Met at the fair', true], ['', false], ['', false]]);
+  assert.equal((await p.lib('scans').listScans()).length, 3);
+  await p.lib('scans').deleteScan(id);
+  assert.deepEqual(await left(), gone);
+});
+
+for (const [where, wait] of [['already there', 'hold'], ['still on its way', 'way']]) {
+  test(`scan deleted while it is being sent, ${where}, and its answer gets lost: gone on the server too`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: true, server: s.server });
+    let go;
+    s[wait] = c => c.method === 'POST' && new Promise(r => { go = r; });
+    s.lose = true;
+    const saved = p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+    await quiet();
+    await p.lib('scans').deleteScan((await p.lib('scans').listScans())[0].id);
+    go();
+    await saved;
+    await openTab('index');
+    assert.equal(s.scans.size, 0);
+    assert.deepEqual(await p.lib('scans').listScans(), []);
+  });
+}
+
+test('many scans made without a connection: the server is asked once for what it has', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  s.online = false;
+  for (const n of [1, 2, 3]) await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: `card${n}` });
+  s.online = true;
+  env.calls = [];
+  await p.lib('scans').pushLocalScans();
+  assert.deepEqual([p.calls('GET').length, p.calls('POST').length], [1, 3]);
+});
+
+test('scan made and deleted while nobody is signed in: nothing of it stays on the phone', async () => {
+  const p = await phone();
+  const { id } = await p.lib('scans').createScan(NEW_SCAN);
+  await p.lib('scans').deleteScan(id);
+  assert.doesNotMatch(JSON.stringify([...env.storage]), /other/);
 });
 
 test('scan deleted while it is being sent: neither here nor on the server', async () => {

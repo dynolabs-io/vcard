@@ -10,7 +10,7 @@ import { Alert } from 'react-native';
 import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
-import { clearScans, pullServerScans, pushLocalScans, scansLeftBy } from './scans';
+import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
 import { deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
@@ -263,6 +263,8 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
 }
 
 export async function signOut(): Promise<void> {
+  // First, while it is known who that was: the next one to sign in is somebody else.
+  if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
