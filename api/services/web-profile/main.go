@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -42,8 +43,27 @@ func main() {
 	slog.SetDefault(logger)
 
 	apiBase := getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")
-	tmpl := template.Must(template.New("profile").Parse(profileHTML))
+	addr := getenv("LISTEN_ADDR", ":8080")
+	srv := &http.Server{Addr: addr, Handler: newMux(apiBase), ReadHeaderTimeout: 10 * time.Second}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		slog.Info("web-profile listening", "addr", addr, "version", version, "apiBase", apiBase)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("listen failed", "err", err)
+			os.Exit(1)
+		}
+	}()
+	<-ctx.Done()
+	slog.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutCtx)
+}
+
+func newMux(apiBase string) *http.ServeMux {
+	tmpl := template.Must(template.New("profile").Parse(profileHTML))
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("web-profile", version))
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -66,8 +86,7 @@ func main() {
 		defer cancel()
 		card, err := fetchCard(ctx, apiBase, slug)
 		if err != nil {
-			slog.Warn("fetch card failed", "slug", slug, "err", err)
-			http.Error(w, "not found", http.StatusNotFound)
+			cardError(w, slug, err)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -101,11 +120,24 @@ func main() {
 		req, _ := http.NewRequestWithContext(ctx, "POST", apiBase+"/v1/leads", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
 		res, err := http.DefaultClient.Do(req)
-		if err != nil || res.StatusCode >= 300 {
+		if err != nil {
+			slog.Error("send lead failed", "slug", slug, "err", err)
 			http.Error(w, "submit failed", http.StatusBadGateway)
 			return
 		}
 		defer res.Body.Close()
+		switch {
+		case res.StatusCode == http.StatusNotFound:
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		case res.StatusCode == http.StatusBadRequest:
+			http.Error(w, "please give an email or a phone number, and keep the message short", http.StatusBadRequest)
+			return
+		case res.StatusCode >= 300:
+			slog.Error("send lead failed", "slug", slug, "status", res.StatusCode)
+			http.Error(w, "submit failed", http.StatusBadGateway)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(thanksHTML))
 	})
@@ -123,7 +155,7 @@ func main() {
 		defer cancel()
 		card, err := fetchCard(ctx, apiBase, slug)
 		if err != nil {
-			http.Error(w, "not found", http.StatusNotFound)
+			cardError(w, slug, err)
 			return
 		}
 		// Fire-and-forget reach-analytics emission for .vcf downloads.
@@ -132,24 +164,22 @@ func main() {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+slug+`.vcf"`)
 		_, _ = w.Write([]byte(buildVCard(card)))
 	})
+	return mux
+}
 
-	addr := getenv("LISTEN_ADDR", ":8080")
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+// errNoCard means vcard-api answered and has no such card.
+var errNoCard = errors.New("no such card")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		slog.Info("web-profile listening", "addr", addr, "version", version, "apiBase", apiBase)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("listen failed", "err", err)
-			os.Exit(1)
-		}
-	}()
-	<-ctx.Done()
-	slog.Info("shutting down")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutCtx)
+// cardError answers when a card could not be read. "Not found" is said only
+// when vcard-api said so: a reader who sees it throws the link away, and a
+// search engine drops the page.
+func cardError(w http.ResponseWriter, slug string, err error) {
+	if errors.Is(err, errNoCard) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	slog.Error("fetch card failed", "slug", slug, "err", err)
+	http.Error(w, "temporarily unavailable, please try again", http.StatusBadGateway)
 }
 
 // emitScanEvent fires a fire-and-forget POST to vcard-api's internal
@@ -265,6 +295,9 @@ func fetchCard(ctx context.Context, apiBase, slug string) (*Card, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return nil, errNoCard
+	}
 	if res.StatusCode != 200 {
 		body, _ := io.ReadAll(res.Body)
 		return nil, fmt.Errorf("upstream %d: %s", res.StatusCode, body)
@@ -389,10 +422,10 @@ const profileHTML = `<!doctype html>
       <details class="lead">
         <summary>Want them to call you back?</summary>
         <form method="post" action="/c/{{ .Slug }}/lead" class="leadForm">
-          <input type="text" name="name" placeholder="Your name" autocomplete="name">
-          <input type="email" name="email" placeholder="Your email" autocomplete="email">
-          <input type="tel" name="phone" placeholder="Your phone (optional)" autocomplete="tel">
-          <textarea name="message" placeholder="Quick message" rows="3"></textarea>
+          <input type="text" name="name" maxlength="200" placeholder="Your name" autocomplete="name">
+          <input type="email" name="email" maxlength="200" placeholder="Your email" autocomplete="email">
+          <input type="tel" name="phone" maxlength="200" placeholder="Your phone (optional)" autocomplete="tel">
+          <textarea name="message" maxlength="2000" placeholder="Quick message" rows="3"></textarea>
           <button type="submit">Send</button>
         </form>
       </details>
