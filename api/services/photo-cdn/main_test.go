@@ -8,7 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 var png = []byte("\x89PNG\r\n\x1a\n0000")
@@ -20,6 +26,7 @@ type memStore struct {
 
 func (s memStore) Put(_ context.Context, k, _ string, b []byte) error { s.m[k] = b; return s.err }
 func (s memStore) Delete(_ context.Context, k string) error           { delete(s.m, k); return s.err }
+func (s memStore) Ready(context.Context) error                        { return s.err }
 func (s memStore) Get(_ context.Context, k string) (io.ReadCloser, string, int64, error) {
 	if s.err != nil {
 		return nil, "", 0, s.err
@@ -38,6 +45,8 @@ func fakeAPI(t *testing.T) *httptest.Server {
 		switch {
 		case r.PathValue("slug") == "broken22":
 			w.WriteHeader(http.StatusInternalServerError)
+		case len(r.Header.Get("X-Device-Id")) > 200:
+			w.WriteHeader(http.StatusBadRequest)
 		case r.PathValue("slug") == "gone2345" && r.Header.Get("Authorization") == "Bearer cleanup":
 			w.WriteHeader(http.StatusNoContent) // vcard-api knows its own signature
 		case r.PathValue("slug") != "abcd2345":
@@ -74,6 +83,8 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 		{"stranger upload", "POST", "/p/abcd2345", "X-Device-Id", "theirs", png, 403},
 		{"stranger logo", "POST", "/p/abcd2345-brand", "X-Device-Id", "theirs", png, 403},
 		{"stranger delete", "DELETE", "/p/abcd2345", "Authorization", "Bearer theirs", nil, 403},
+		{"impossible device", "POST", "/p/abcd2345", "X-Device-Id", strings.Repeat("a", 201), png, 400},
+		{"impossible device deletes", "DELETE", "/p/abcd2345", "X-Device-Id", strings.Repeat("a", 201), nil, 400},
 		{"no such card", "POST", "/p/zzzz2345", "X-Device-Id", "mine", png, 404},
 		{"check unavailable", "POST", "/p/broken22", "X-Device-Id", "mine", png, 502},
 		{"owner upload by device", "POST", "/p/abcd2345", "X-Device-Id", "mine", png, 201},
@@ -107,10 +118,18 @@ func TestStorageFailureIsNotNotFound(t *testing.T) {
 }
 
 // The card is deleted while its photo is being uploaded: the clean-up of the
-// images has already run when this one is stored.
+// images has already run when this one is stored. Storage may keep the photo
+// and still report an error, when only its answer gets lost.
 func TestUploadOutlivedByTheCard(t *testing.T) {
-	for name, hangsUp := range map[string]bool{"caller waits": false, "caller hangs up": true} {
-		photos := memStore{m: map[string][]byte{}}
+	lost := errors.New("connection cut")
+	for name, c := range map[string]struct {
+		hangsUp bool
+		store   error
+	}{
+		"caller waits": {}, "caller hangs up": {hangsUp: true},
+		"storage reports an error": {store: lost}, "both": {hangsUp: true, store: lost},
+	} {
+		photos := memStore{m: map[string][]byte{}, err: c.store}
 		ctx, hangUp := context.WithCancel(context.Background())
 		defer hangUp()
 		var asked int
@@ -122,7 +141,7 @@ func TestUploadOutlivedByTheCard(t *testing.T) {
 			if asked == 1 {
 				return http.StatusNoContent
 			}
-			if hangsUp {
+			if c.hangsUp {
 				hangUp()
 			}
 			if r.Context().Err() != nil {
@@ -137,6 +156,109 @@ func TestUploadOutlivedByTheCard(t *testing.T) {
 		if rec.Code != 404 || len(photos.m) != 0 {
 			t.Errorf("%s: %d, %d photos left", name, rec.Code, len(photos.m))
 		}
+	}
+}
+
+// A store that fails for a card that lives is a failure, and nothing is taken
+// away: the photo there may be the one the reader sees.
+func TestFailedUploadIsReported(t *testing.T) {
+	for _, second := range []int{http.StatusNoContent, http.StatusForbidden, http.StatusBadGateway} {
+		photos := memStore{m: map[string][]byte{}, err: errors.New("disk full")}
+		answers := []int{http.StatusNoContent, second}
+		owner := func(*http.Request, string) int { a := answers[0]; answers = answers[1:]; return a }
+		rec := httptest.NewRecorder()
+		newMux(photos, owner, "").ServeHTTP(rec, httptest.NewRequest("POST", "/p/abcd2345", bytes.NewReader(png)))
+		if rec.Code != 502 || len(photos.m) != 1 {
+			t.Errorf("second answer %d: %d, %d photos", second, rec.Code, len(photos.m))
+		}
+	}
+}
+
+type probedStore struct {
+	memStore
+	asked int
+	ready func(context.Context) error
+}
+
+func (s *probedStore) Ready(ctx context.Context) error { s.asked++; return s.ready(ctx) }
+
+func TestReadyMeansStorageAnswers(t *testing.T) {
+	yes := func(ctx context.Context) error { return ctx.Err() }
+	down := func(context.Context) error { return errors.New("dial tcp 192.0.2.1: refused") }
+	hangs := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	synctest.Test(t, func(t *testing.T) {
+		photos := &probedStore{ready: yes}
+		mux := newMux(photos, nil, "")
+		probe := func(ctx context.Context, path string, want int) {
+			t.Helper()
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil).WithContext(ctx))
+			if rec.Code != want || strings.Contains(rec.Body.String(), "192.0.2.1") {
+				t.Errorf("%s: %d %s, want %d", path, rec.Code, rec.Body, want)
+			}
+			if took := time.Since(start); took >= time.Second {
+				t.Errorf("%s took %v; a kubelet waits one second", path, took)
+			}
+		}
+		ctx := context.Background()
+		gone, hangUp := context.WithCancel(ctx)
+		hangUp()
+		probe(gone, "/readyz", 200) // a caller who hangs up says nothing about storage
+		for range 10 {
+			probe(ctx, "/readyz", 200)
+		}
+		if photos.asked != 1 {
+			t.Errorf("storage was asked %d times by 11 probes", photos.asked)
+		}
+		for _, state := range []struct {
+			ready func(context.Context) error
+			want  int
+		}{{down, 503}, {hangs, 503}, {yes, 200}} {
+			photos.ready = state.ready
+			time.Sleep(10 * time.Second) // the next probe of a kubelet
+			before := photos.asked
+			for range 10 {
+				probe(ctx, "/readyz", state.want)
+			}
+			if n := photos.asked - before; n != 1 {
+				t.Errorf("storage was asked %d times by 10 probes", n)
+			}
+			// Restarting the process does not repair storage.
+			probe(ctx, "/healthz", 200)
+		}
+	})
+}
+
+// What the client library makes of the answers a store gives.
+func TestReadyAsksForTheBucket(t *testing.T) {
+	var status atomic.Int32
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // where is the bucket?
+			_, _ = w.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>`))
+			return
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer s3.Close()
+	mc, err := minio.New(strings.TrimPrefix(s3.URL, "http://"), &minio.Options{Creds: credentials.NewStaticV4("a", "b", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	photos := minioStore{mc, "vcard-photos"}
+	for code, ready := range map[int]bool{200: true, 403: false, 404: false, 503: false} {
+		status.Store(int32(code))
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		if err := photos.Ready(ctx); (err == nil) != ready {
+			t.Errorf("HTTP %d: %v", code, err)
+		}
+		cancel()
+	}
+	s3.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if photos.Ready(ctx) == nil {
+		t.Error("ready without a store")
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -95,6 +96,7 @@ type store interface {
 	Put(ctx context.Context, key, contentType string, body []byte) error
 	Get(ctx context.Context, key string) (body io.ReadCloser, contentType string, size int64, err error)
 	Delete(ctx context.Context, key string) error
+	Ready(ctx context.Context) error
 }
 
 type minioStore struct {
@@ -129,6 +131,50 @@ func (s minioStore) Delete(ctx context.Context, key string) error {
 	return s.mc.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 }
 
+// Ready asks for the bucket: the store answers, knows us and has it.
+func (s minioStore) Ready(ctx context.Context) error {
+	ok, err := s.mc.BucketExists(ctx, s.bucket)
+	if err == nil && !ok {
+		err = fmt.Errorf("no bucket %q", s.bucket)
+	}
+	return err
+}
+
+const (
+	readyFor     = 5 * time.Second
+	readyTimeout = 800 * time.Millisecond // a kubelet waits one second
+)
+
+// readiness reports whether the store answers. Everything we serve needs it, so
+// an unready pod only takes requests away that would fail. vcard-api does not
+// depend on us: a card is deleted all the same, and its images stay queued
+// until we confirm. The route is public, so an answer counts for readyFor.
+func readiness(photos store) http.HandlerFunc {
+	var mu sync.Mutex
+	var asked time.Time
+	var down error
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if time.Since(asked) >= readyFor {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyTimeout)
+			down = photos.Ready(ctx)
+			cancel()
+			asked = time.Now()
+			if down != nil {
+				slog.Error("storage does not answer", "err", down)
+			}
+		}
+		ready := down == nil
+		mu.Unlock()
+		if !ready {
+			http.Error(w, `{"ready":false,"store":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}
+}
+
 // ownerCheck asks vcard-api whether the caller may change the card. It
 // returns the HTTP status to answer with; anything but 204 means no.
 func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
@@ -150,7 +196,7 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 		}
 		res.Body.Close()
 		switch res.StatusCode {
-		case http.StatusNoContent, http.StatusForbidden, http.StatusNotFound:
+		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
 			return res.StatusCode
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
@@ -163,10 +209,7 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 	publicBase = strings.TrimRight(publicBase, "/")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ready":true}`))
-	})
+	mux.HandleFunc("GET /readyz", readiness(photos))
 
 	mux.HandleFunc("POST /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		slug := r.PathValue("slug")
@@ -195,14 +238,14 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		if err := photos.Put(ctx, objectKey(slug), ctype, body); err != nil {
-			slog.Error("minio put failed", "slug", slug, "err", err)
-			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
-			return
+		putErr := photos.Put(ctx, objectKey(slug), ctype, body)
+		if putErr != nil {
+			slog.Error("minio put failed", "slug", slug, "err", putErr)
 		}
 		// The card may have been deleted while the photo was on its way, and
 		// its images with it: then nobody would ever remove this one. Asked
-		// even when the caller has hung up, because the photo is stored.
+		// even when the caller has hung up or storage reports an error,
+		// because the photo may be stored all the same.
 		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancelAfter()
 		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
@@ -210,6 +253,10 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
 			}
 			denied(w, http.StatusNotFound)
+			return
+		}
+		if putErr != nil {
+			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
 			return
 		}
 		// Public URL for the saved object.
@@ -272,8 +319,9 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 
 func denied(w http.ResponseWriter, code int) {
 	msg := map[int]string{
-		http.StatusForbidden: "card not owned by caller",
-		http.StatusNotFound:  "no such card",
+		http.StatusBadRequest: "request not accepted",
+		http.StatusForbidden:  "card not owned by caller",
+		http.StatusNotFound:   "no such card",
 	}[code]
 	if msg == "" {
 		msg = "owner check unavailable"
