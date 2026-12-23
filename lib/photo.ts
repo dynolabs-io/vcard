@@ -130,7 +130,22 @@ export async function normalize(
   return out.uri;
 }
 
-export async function uploadPhoto(slug: string, localUri: string): Promise<string> {
+/** The latest upload per slug. The next one waits for it, so that an older
+ *  picture never lands on top of a newer one; the same picture goes up once. */
+const uploads = new Map<string, { localUri: string; url: Promise<string> }>();
+
+export function uploadPhoto(slug: string, localUri: string): Promise<string> {
+  const latest = uploads.get(slug);
+  if (latest?.localUri === localUri) return latest.url;
+  const next = () => put(slug, localUri);
+  const url = latest ? latest.url.then(next, next) : next();
+  const over = () => { if (uploads.get(slug)?.url === url) uploads.delete(slug); };
+  uploads.set(slug, { localUri, url });
+  url.then(over, over);
+  return url;
+}
+
+async function put(slug: string, localUri: string): Promise<string> {
   const res = await fetch(localUri);
   const blob = await res.blob();
   const ctrl = new AbortController();

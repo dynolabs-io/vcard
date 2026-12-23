@@ -5,8 +5,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, View } from 'react-native';
 import { CardForm } from '@/components/CardForm';
-import { getCard } from '@/lib/storage';
-import { deleteCardSynced, updateCardSynced } from '@/lib/sync';
+import { deleteCardSynced, findCard, updateCardSynced } from '@/lib/sync';
 import type { Card } from '@/lib/types';
 
 export default function EditCard() {
@@ -18,7 +17,7 @@ export default function EditCard() {
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
-    getCard(id).then(c => { if (!cancelled) setInitial(c ?? null); });
+    findCard(id).then(c => { if (!cancelled) setInitial(c ?? null); });
     return () => { cancelled = true; };
   }, [id]);
 

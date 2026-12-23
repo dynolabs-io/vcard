@@ -97,8 +97,8 @@ export function CardView({
   // additional chooser at tap time (per founder feedback).
   actions.push({
     id: 'wallet', symbol: 'wallet.pass.fill',
-    label: card.slug ? 'wallet' : 'syncing',
-    a11y: card.slug ? 'Wallet' : 'Syncing',
+    label: card.slug ? 'wallet' : card.refused ? 'not sent' : 'syncing',
+    a11y: card.slug ? 'Wallet' : card.refused ? 'Not sent' : 'Syncing',
     disabled: !card.slug,
     onPress: () => {
       if (!card.slug) return;

@@ -26,9 +26,12 @@ export class TimeoutError extends Error {
   constructor() { super('request timed out'); }
 }
 
-// Auth token provider — set once at app boot. Anonymous callers leave
-// this as the no-op default and the Authorization header is omitted.
-let authTokenProvider: () => Promise<string | null> = async () => null;
+// Auth token provider — set once at app boot, when the stored session has been
+// read. A request made before that waits: the Cards tab is on the screen first,
+// and without the session the server would show it an anonymous phone's cards.
+let booted!: () => void;
+const boot = new Promise<void>(done => { booted = done; });
+let authTokenProvider: () => Promise<string | null> = () => boot.then(() => authTokenProvider());
 let onTokenRejected: (token: string) => Promise<void> = async () => {};
 /** `rejected` hears about a token the server no longer accepts (401): it has
  *  expired, or its account was deleted. */
@@ -38,6 +41,7 @@ export function setAuthTokenProvider(
 ): void {
   authTokenProvider = fn;
   onTokenRejected = rejected;
+  booted();
 }
 
 /** A card as the server takes it. A picture needs an https address; one that is

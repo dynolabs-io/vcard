@@ -15,7 +15,7 @@ export default function NewCard() {
     const saved = await createCardSynced(next);
     if (!saved?.id) throw new Error('save returned empty');
 
-    const notice = saved.slug ? await sendPictures(saved, next) : undefined;
+    const notice = saved.slug ? await sendPictures(saved.id) : undefined;
     if (notice) {
       Alert.alert('Card saved', notice, [{ text: 'OK', onPress: () => router.back() }]);
       return;

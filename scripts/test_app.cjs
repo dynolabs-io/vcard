@@ -41,6 +41,7 @@ const stubs = {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
     useRef: init => hook(() => ({ current: init }))[0],
     useEffect: fn => { hook(() => { queueMicrotask(fn); }); },
+    useCallback: fn => fn,
   },
   'react/jsx-runtime': { jsx: element, jsxs: element, Fragment: 'Fragment' },
   'react-native': named({
@@ -49,6 +50,7 @@ const stubs = {
     Platform: { OS: 'ios' },
     StyleSheet: { create: s => s, hairlineWidth: 1 },
     useColorScheme: () => 'light',
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
   }),
   'react-native-safe-area-context': named({}),
   'expo-linking': named({}),
@@ -56,10 +58,13 @@ const stubs = {
   'expo-router': {
     useLocalSearchParams: () => env.params,
     useRouter: () => ({ back: () => { env.left = true; }, dismissAll() {} }),
+    useFocusEffect: fn => { hook(() => { queueMicrotask(fn); }); },
   },
   'expo-constants': { __esModule: true, default: { expoConfig: { extra: { apiBase: API, cdnBase: CDN, webBase: 'https://web.test' } } } },
   'expo-modules-core': { uuid: { v4: () => NATIVE_ID } },
-  'expo-apple-authentication': { isAvailableAsync: async () => true },
+  'expo-apple-authentication': {
+    isAvailableAsync: async () => true, signInAsync: async () => ({ identityToken: 'apple' }), AppleAuthenticationScope: {},
+  },
   'expo-web-browser': {},
   'expo-secure-store': {
     getItemAsync: async k => env.keychain.get(k) ?? null,
@@ -74,6 +79,7 @@ const stubs = {
   'expo-file-system': { Paths: { cache: 'cache' }, File: class { constructor(dir, name) { this.uri = `file:///${dir}/${name}`; } create() {} write() {} } },
   'expo-sharing': { shareAsync: async () => {} },
   '@/components/CropScreen': named({}),
+  '@/components/CardView': named({}),
 };
 const load = Module._load;
 Module._load = function (request, ...rest) {
@@ -81,11 +87,16 @@ Module._load = function (request, ...rest) {
   return load.call(this, request.startsWith('@/') ? path.join(ROOT, request.slice(2)) : request, ...rest);
 };
 
-/** A phone with these cards, a server that answers through `server`. */
-async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev-1', server = () => ({}) } = {}) {
+/** The app is started again: nothing is left but what the phone has stored. */
+function restart() {
   for (const f of Object.keys(require.cache)) {
     if (f.startsWith(ROOT) && !f.includes('node_modules') && f !== __filename) delete require.cache[f];
   }
+}
+
+/** A phone with these cards, a server that answers through `server`. */
+async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev-1', server = () => ({}) } = {}) {
+  restart();
   env = { alerts: [], calls: [], params: {}, left: false, logged: '', storage: new Map(), keychain: new Map() };
   if (deviceId) env.storage.set('device.id', deviceId);
   env.storage.set('cards.v1', JSON.stringify(cards));
@@ -115,6 +126,8 @@ async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev
 }
 
 const settle = () => new Promise(r => { setImmediate(r); });
+/** Long enough for everything that does not wait for a server. */
+const quiet = async () => { for (let i = 0; i < 20; i++) await settle(); };
 const nodes = n => (Array.isArray(n) ? n.flatMap(nodes) : n?.props ? [n, ...nodes(n.props.children)] : []);
 const text = n => (Array.isArray(n) ? n.map(text).join('') : n?.props ? text(n.props.children) : typeof n === 'string' ? n : '');
 const mount = Component => {
@@ -293,6 +306,7 @@ test('card made offline: sent once when the Cards tab opens, with its picture', 
   online = true;
   await Promise.all([sync.listCardsRemoteOrLocal(), sync.listCardsRemoteOrLocal()]);
   await sync.listCardsRemoteOrLocal();
+  await quiet();
   assert.equal(cards.length, 1);
   assert.deepEqual(p.cards().map(c => [c.id, c.slug, c.photoUrl.split('?')[0]]), [['r1', 's1', `${CDN}/p/s1`]]);
 });
@@ -319,6 +333,161 @@ test('a card that is sent while its edit screen is open: the edit reaches the se
   assert.deepEqual(cards.map(c => c.name), ['Eve']);
   assert.deepEqual(p.cards().map(c => [c.id, c.name]), [['r1', 'Eve']]);
 });
+
+test('the unsent copy and its twin are both on the phone: no second card, the picture is kept', async () => {
+  const { cards, server } = memory();
+  const twin = { ...DRAFT, id: 'r1', slug: 's1' };
+  cards.push({ ...twin });
+  const p = await phone({ cards: [{ ...DRAFT, id: 'local-1', photoUrl: 'file:///p.jpg' }, twin], server });
+  await p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  assert.equal(cards.length, 1);
+  assert.deepEqual(p.cards().map(c => [c.id, c.photoUrl.split('?')[0]]), [['r1', `${CDN}/p/s1`]]);
+});
+
+test('a card that differs in its look only is no twin', async () => {
+  const { cards, server } = memory();
+  const other = { ...DRAFT, id: 'r1', slug: 's1' };
+  cards.push({ ...other });
+  const p = await phone({ cards: [{ ...DRAFT, id: 'local-1', template: 'glass' }, other], server });
+  await p.lib('sync').listCardsRemoteOrLocal();
+  assert.deepEqual(cards.map(c => c.template), ['mono', 'glass']);
+});
+
+test('the first request after an app start waits for the stored session', async () => {
+  const p = await phone({ signedIn: true, server: () => ({ body: [] }) });
+  restart();
+  const list = p.lib('sync').listCardsRemoteOrLocal(); // the Cards tab is there before the root layout has booted
+  await quiet();
+  await p.lib('auth').bootAuth();
+  await list;
+  assert.deepEqual(env.calls.map(c => c.headers.Authorization), ['Bearer tok']);
+});
+
+/** A card made offline with a photo, then a connection: storage answers once `open` is called. */
+async function uploading() {
+  const { cards, server } = memory();
+  let online = false, open;
+  const gate = new Promise(r => { open = r; });
+  const p = await phone({ server: async c => {
+    if (!online) unreachable();
+    if (c.url.startsWith(CDN)) await gate;
+    return server(c);
+  } });
+  const { id } = await p.lib('sync').createCardSynced({ ...DRAFT, photoUrl: 'file:///p.jpg' });
+  online = true;
+  return { p, cards, id, open: async () => { open(); await quiet(); } };
+}
+
+test('the list of cards does not wait for a picture; it goes up afterwards, alone', async () => {
+  const { p, cards, open } = await uploading();
+  const { cards: shown } = await p.lib('sync').listCardsRemoteOrLocal();
+  assert.deepEqual(shown.map(c => [c.slug, c.photoUrl]), [['s1', 'file:///p.jpg']]);
+  await open();
+  assert.deepEqual(p.calls('PATCH').map(c => Object.keys(c.body)), [['photoUrl']]);
+  assert.equal(cards[0].photoUrl, p.cards()[0].photoUrl);
+  assert.match(cards[0].photoUrl, /^https:/);
+});
+
+test('a picture that did not go up is tried again when the Cards tab opens', async () => {
+  let down = true;
+  const { cards, server } = memory();
+  const p = await phone({ server: c => (down && c.url.startsWith(CDN) ? { status: 502 } : server(c)) });
+  await p.lib('sync').createCardSynced({ ...DRAFT, photoUrl: 'file:///p.jpg' });
+  await p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  assert.equal(p.cards()[0].photoUrl, 'file:///p.jpg');
+  down = false;
+  restart();
+  await p.lib('auth').bootAuth();
+  await p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  assert.match(cards[0].photoUrl, /^https:/);
+});
+
+test('Edit opens a card that got its server id in the meantime', async () => {
+  const { p, cards, id, open } = await uploading();
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  const form = await edit(id);
+  await open();
+  await list;
+  await rename(form, 'Ada', 'Eve');
+  assert.deepEqual(cards.map(c => c.name), ['Eve']);
+});
+
+test('photo removed and card renamed while the photo goes up: both stand', async () => {
+  const { p, cards, id, open } = await uploading();
+  const form = await edit(id);
+  await p.lib('sync').listCardsRemoteOrLocal();
+  button(form(), 'Change photo').onPress();
+  await answer('Remove photo');
+  await rename(form, 'Ada', 'Eve');
+  await open();
+  assert.deepEqual(cards.map(c => [c.name, c.photoUrl]), [['Eve', null]]);
+  assert.deepEqual(p.cards().map(c => [c.name, c.photoUrl]), [['Eve', null]]);
+});
+
+test('an older picture never lands on top of a newer one', async () => {
+  const open = [];
+  const p = await phone({ server: () => new Promise(r => { open.push(() => r({ body: { url: `${CDN}/p/s1` } })); }) });
+  const { uploadPhoto } = p.lib('photo');
+  const all = [uploadPhoto('s1', 'file:///old.jpg'), uploadPhoto('s1', 'file:///old.jpg'), uploadPhoto('s1', 'file:///new.jpg')];
+  await quiet();
+  assert.equal(open.length, 1);
+  open[0]();
+  await quiet();
+  assert.equal(open.length, 2);
+  open[1]();
+  await Promise.all(all);
+});
+
+test('new card refused with 400: told in the form, not kept, not sent again', async () => {
+  const p = await phone({ server: c => (c.method === 'GET' ? { body: [] } : { status: 400 }) });
+  const form = mount(() => { const el = require(path.join(ROOT, 'app/card/new.tsx')).default(); return el.type(el.props); });
+  await assert.doesNotReject(async () => {
+    nodes(form()).find(n => n.type === 'TextInput' && n.props.placeholder === 'Your name').props.onChangeText('Ada');
+    await button(form(), 'Save card').onPress();
+  });
+  assert.equal(env.alerts.at(-1)?.title, 'Could not save card');
+  assert.match(env.alerts.at(-1).text, /did not accept/);
+  assert.equal(env.left, false);
+  await p.lib('sync').listCardsRemoteOrLocal();
+  assert.equal(p.calls('POST').length, 1);
+  assert.equal(p.cards().length, 0);
+});
+
+test('offline card refused later: told once, kept, sent again only after an edit', async () => {
+  const { cards, server } = memory();
+  let online = false;
+  const p = await phone({ server: c => (!online ? unreachable() : c.method === 'POST' && c.body.name === 'Ada' ? { status: 400 } : server(c)) });
+  const { id } = await p.lib('sync').createCardSynced(DRAFT);
+  online = true;
+  const open = async () => { mount(require(path.join(ROOT, 'app/(tabs)/index.tsx')).default)(); await quiet(); };
+  await open();
+  await open();
+  assert.equal(p.calls('POST').length, 2); // one without a connection, one refused
+  assert.equal(env.alerts.length, 1);
+  assert.match(env.alerts[0].text, /Ada.*did not accept/s);
+  assert.equal(p.cards().length, 1);
+  await rename(await edit(id), 'Ada', 'Eve');
+  await open();
+  assert.deepEqual(cards.map(c => c.name), ['Eve']);
+  assert.equal(p.cards()[0].slug, 's1');
+  assert.equal(p.cards()[0].refused, undefined);
+});
+
+for (const status of [408, 429, 500]) {
+  test(`new card, ${status}: kept and sent again later`, async () => {
+    const { cards, server } = memory();
+    let busy = true;
+    const p = await phone({ server: c => (busy && c.method === 'POST' ? { status } : server(c)) });
+    await p.lib('sync').createCardSynced(DRAFT);
+    busy = false;
+    await p.lib('sync').listCardsRemoteOrLocal();
+    assert.equal(cards.length, 1);
+  });
+}
 
 // ── What the server log gets ─────────────────────────────────────────
 
