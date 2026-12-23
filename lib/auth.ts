@@ -6,18 +6,23 @@
 
 import * as SecureStore from 'expo-secure-store';
 import * as AppleAuthentication from 'expo-apple-authentication';
-import { api, setAuthTokenProvider, type ConflictResolution, type User } from './api';
+import { Alert } from 'react-native';
+import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
-import { pullServerScans, pushLocalScans } from './scans';
+import { clearScans, pullServerScans, pushLocalScans, scansLeftBy } from './scans';
 import { deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
 const USER_KEY  = 'dynolabs.session.user';
+const DELETION_KEY = 'dynolabs.session.deletion';
 
 let cachedToken: string | null = null;
 let cachedUser: User | null = null;
+/** The deletion of this account was sent and the answer never came. It may have
+ *  happened: then the server answers the next request with 401. */
+let deletionOpen = false;
 const subscribers = new Set<(s: AuthState) => void>();
 
 export type AuthState = {
@@ -53,12 +58,38 @@ export async function bootAuth(): Promise<void> {
     cachedToken = await SecureStore.getItemAsync(TOKEN_KEY);
     const u = await SecureStore.getItemAsync(USER_KEY);
     cachedUser = u ? JSON.parse(u) : null;
+    deletionOpen = !!cachedToken && !!(await SecureStore.getItemAsync(DELETION_KEY));
   } catch {
     cachedToken = null;
     cachedUser = null;
   }
-  setAuthTokenProvider(async () => cachedToken);
+  setAuthTokenProvider(
+    async () => cachedToken,
+    async rejected => { if (rejected === cachedToken) await sessionRefused(); },
+  );
   notify();
+  // Ask now. If the account answers it was not deleted, and the mark must go: a
+  // session that expires months later would erase this phone.
+  if (deletionOpen) api.me().then(() => setDeletionOpen(false)).catch(() => {});
+}
+
+/** The server no longer accepts the session. */
+async function sessionRefused(): Promise<void> {
+  if (!deletionOpen) {
+    // Only the session ends. The cards and scans stay on the phone: the account
+    // may well exist, and a 401 is no order to erase anything.
+    await scansLeftBy(cachedUser?.id ?? '');
+    return signOut();
+  }
+  deletionOpen = false; // a second 401 at the same moment must not tell it twice
+  await forgetAccount();
+  Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned are now gone from this phone too.');
+}
+
+async function setDeletionOpen(open: boolean): Promise<void> {
+  deletionOpen = open;
+  if (open) await SecureStore.setItemAsync(DELETION_KEY, '1');
+  else await SecureStore.deleteItemAsync(DELETION_KEY);
 }
 
 export async function isAppleSignInAvailable(): Promise<boolean> {
@@ -227,19 +258,41 @@ export async function signOut(): Promise<void> {
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
+    await SecureStore.deleteItemAsync(DELETION_KEY);
   } catch { /* ignore */ }
   cachedToken = null;
   cachedUser = null;
+  deletionOpen = false;
   notify();
 }
 
-/** Delete the account on the server, then its cards on this device. Throws
- *  if the server call fails, leaving the user signed in so they can retry. */
+/** Delete the account on the server, then its cards and all scanned contacts
+ *  on this device. Throws if the server call fails, leaving the user signed in
+ *  so they can retry (unless the session itself was refused). */
 export async function deleteAccount(): Promise<void> {
-  await api.deleteAccount();
-  for (const c of await listLocal()) {
-    if (c.userId) await deleteLocal(c.id);
+  const sentBefore = deletionOpen;
+  // Stored before the request: the app may be closed before the answer.
+  await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
+  try {
+    await api.deleteAccount();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      if (sentBefore) return; // that one worked; sessionRefused has done the rest
+    } else {
+      await setDeletionOpen(true).catch(() => {});
+    }
+    throw e;
   }
+  await forgetAccount();
+}
+
+/** The account is gone: so are its session, its cards and all scans on this phone. */
+async function forgetAccount(): Promise<void> {
+  for (const c of await listLocal()) {
+    // No slug: made in this account but never sent. Kept, it would be sent later.
+    if (c.userId || !c.slug) await deleteLocal(c.id);
+  }
+  await clearScans();
   await signOut();
 }
 

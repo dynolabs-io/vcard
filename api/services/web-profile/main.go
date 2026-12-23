@@ -71,9 +71,16 @@ func newMux(apiBase string) *http.ServeMux {
 		_, _ = w.Write([]byte(`{"ready":true}`))
 	})
 
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	// "/{$}" matches the root only, so unknown paths get a real 404 instead
+	// of the landing page with a 200.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(landingHTML))
+	})
+	registerSEO(mux)
+	mux.HandleFunc("GET /favicon.svg", static("image/svg+xml", faviconSVG))
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/favicon.svg", http.StatusMovedPermanently)
 	})
 
 	mux.HandleFunc("GET /c/{slug}", func(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +367,15 @@ func escapeVCard(s string) string {
 	return r.Replace(s)
 }
 
+// static serves a fixed body with a fixed content type.
+func static(contentType, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write([]byte(body))
+	}
+}
+
 func getenv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -367,27 +383,79 @@ func getenv(k, def string) string {
 	return def
 }
 
+const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0B0B0F"/><rect x="6" y="9" width="20" height="14" rx="3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="15" r="2.2" fill="#fff"/><path d="M8.6 20c.6-1.7 1.9-2.5 3.4-2.5s2.8.8 3.4 2.5M18 14h5M18 18h4" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>`
+
 const landingHTML = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Dynolabs vCard</title>
+  <title>Dynolabs vCard — digital business cards with QR and Apple Wallet</title>
+  <meta name="description" content="Dynolabs vCard is a digital business card app: share your card by QR code or Apple Wallet pass, the other person saves it to their contacts in one tap with no app to install, and you see who scanned it. A product of Manassa.">
+  <link rel="canonical" href="https://dynolabs.io/">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="Dynolabs for AI assistants">
+  <meta name="theme-color" content="#0B0B0F">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dynolabs">
+  <meta property="og:title" content="Dynolabs vCard — your business card, always with you">
+  <meta property="og:description" content="Share your card by QR code or Apple Wallet. They save it to their contacts in one tap, with no app to install.">
+  <meta property="og:url" content="https://dynolabs.io/">
+  <meta property="og:image" content="https://dynolabs.io/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://dynolabs.io/og.png">
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://dynolabs.io/#organization","name":"Dynolabs","url":"https://dynolabs.io","logo":{"@type":"ImageObject","url":"https://dynolabs.io/logo.png","width":512,"height":512},"sameAs":["https://github.com/dynolabs-io"],"parentOrganization":{"@type":"Organization","@id":"https://manassa.om/#organization","name":"Manassa","legalName":"Manassa Technologies LLC","url":"https://manassa.om"}},{"@type":"WebSite","@id":"https://dynolabs.io/#website","url":"https://dynolabs.io","name":"Dynolabs","inLanguage":"en","publisher":{"@id":"https://dynolabs.io/#organization"}},{"@type":"MobileApplication","@id":"https://dynolabs.io/#app","name":"Dynolabs vCard","applicationCategory":"BusinessApplication","operatingSystem":"iOS","url":"https://dynolabs.io/","description":"Digital business cards shared by QR code or Apple Wallet pass, saved to contacts in one tap, with a scan inbox.","featureList":["QR code sharing","Apple Wallet pass","Save to Contacts web card","Scan and call-back inbox","Sign in with Apple or LinkedIn","Works offline"],"publisher":{"@id":"https://dynolabs.io/#organization"}},{"@type":"FAQPage","@id":"https://dynolabs.io/#faq","mainEntity":[{"@type":"Question","name":"What is Dynolabs vCard?","acceptedAnswer":{"@type":"Answer","text":"A digital business card app for iPhone. You share your card by QR code or as an Apple Wallet pass, and the person you meet saves it to their contacts in one tap."}},{"@type":"Question","name":"Does the person I meet need the app?","acceptedAnswer":{"@type":"Answer","text":"No. They scan your QR code with their phone camera, your card opens in the browser, and Save to Contacts adds it to their address book."}},{"@type":"Question","name":"Who makes Dynolabs?","acceptedAnswer":{"@type":"Answer","text":"Dynolabs is a product of Manassa, an Omani technology company based in Muscat."}},{"@type":"Question","name":"Can I use it today?","acceptedAnswer":{"@type":"Answer","text":"The iPhone app is in private beta on TestFlight. Google Wallet support follows."}}]}]}</script>
   <style>
     *{box-sizing:border-box}
     html,body{margin:0;padding:0;background:#0B0B0F;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
-    .wrap{max-width:560px;margin:0 auto;padding:6rem 2rem;text-align:center}
-    h1{font-size:2.5rem;font-weight:700;letter-spacing:-0.02em;margin:0 0 1rem}
-    p{color:rgba(255,255,255,0.65);font-size:1.05rem;line-height:1.5;margin:0 0 2rem}
-    .ghost{color:rgba(255,255,255,0.35);font-size:0.85rem;letter-spacing:0.08em;text-transform:uppercase}
+    .wrap{max-width:760px;margin:0 auto;padding:6rem 1.5rem 3rem}
+    .hero{text-align:center}
+    h1{font-size:clamp(2.2rem,6vw,3.2rem);font-weight:700;letter-spacing:-0.02em;line-height:1.1;margin:0 0 1rem}
+    h2{font-size:1.5rem;font-weight:700;letter-spacing:-0.01em;margin:4rem 0 1.25rem}
+    h3{font-size:1.05rem;margin:0 0 .4rem}
+    p{color:rgba(255,255,255,0.65);font-size:1.05rem;line-height:1.55;margin:0 0 1rem}
+    .ghost{color:rgba(255,255,255,0.4);font-size:0.85rem;letter-spacing:0.08em;text-transform:uppercase}
+    .badge{display:inline-block;margin-top:1rem;padding:.45rem .9rem;border:1px solid rgba(255,255,255,0.15);border-radius:999px;font-size:.85rem;color:rgba(255,255,255,0.75)}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
+    .f{padding:1.25rem;border-radius:18px;background:linear-gradient(180deg,#16161e,#0f0f15);border:1px solid rgba(255,255,255,0.08)}
+    .f p{font-size:.95rem;margin:0}
+    details{border-top:1px solid rgba(255,255,255,0.1);padding:1rem 0}
+    details:last-child{border-bottom:1px solid rgba(255,255,255,0.1)}
+    summary{cursor:pointer;font-weight:600}
+    details p{margin:.6rem 0 0}
+    footer{padding:2rem 1.5rem 3rem;text-align:center;color:rgba(255,255,255,0.55);font-size:0.85rem;line-height:1.6}
+    footer a{color:#fff}
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <p class="ghost">Dynolabs</p>
-    <h1>vCard</h1>
-    <p>Mobile-first contact cards with QR + wallet integration. Mobile app coming soon.</p>
-  </div>
+  <main class="wrap">
+    <div class="hero">
+      <p class="ghost">Dynolabs vCard</p>
+      <h1>Your business card, always with you.</h1>
+      <p>Dynolabs vCard puts your contact card on your iPhone and in Apple Wallet. Share it by QR code; the person you meet saves it to their contacts in one tap, with no app to install.</p>
+      <span class="badge">iPhone app in private beta</span>
+    </div>
+
+    <h2>What it does</h2>
+    <div class="grid">
+      <div class="f"><h3>QR sharing</h3><p>Show a QR code. Anyone with a phone camera opens your card.</p></div>
+      <div class="f"><h3>Apple Wallet pass</h3><p>Your card in Apple Wallet, with your photo, logo and brand colour.</p></div>
+      <div class="f"><h3>Save to Contacts</h3><p>Every card has a web page at dynolabs.io/c/your-name with one-tap Save to Contacts.</p></div>
+      <div class="f"><h3>Scan inbox</h3><p>See when your card is scanned, and get call-back requests from the people you met.</p></div>
+      <div class="f"><h3>Apple or LinkedIn sign-in</h3><p>Sign in with Apple or with your LinkedIn account.</p></div>
+      <div class="f"><h3>Works offline</h3><p>Cards are stored on the phone and show without a connection.</p></div>
+    </div>
+
+    <h2>Questions</h2>
+    <details><summary>What is Dynolabs vCard?</summary><p>A digital business card app for iPhone. You share your card by QR code or as an Apple Wallet pass, and the person you meet saves it to their contacts in one tap.</p></details>
+    <details><summary>Does the person I meet need the app?</summary><p>No. They scan your QR code with their phone camera, your card opens in the browser, and Save to Contacts adds it to their address book.</p></details>
+    <details><summary>Who makes Dynolabs?</summary><p>Dynolabs is a product of <a href="https://manassa.om" style="color:#fff">Manassa</a>, an Omani technology company based in Muscat.</p></details>
+    <details><summary>Can I use it today?</summary><p>The iPhone app is in private beta on TestFlight. Google Wallet support follows.</p></details>
+  </main>
+  <footer>Dynolabs is a product of <a href="https://manassa.om">Manassa</a><br>© 2026 Manassa Technologies</footer>
 </body>
 </html>`
 
@@ -397,6 +465,7 @@ const profileHTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ .Name }} — Dynolabs vCard</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     *{box-sizing:border-box}
     html,body{margin:0;padding:0;background:#0B0B0F;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
@@ -434,7 +503,7 @@ const profileHTML = `<!doctype html>
         </form>
       </details>
     </div>
-    <p class="ghost">Powered by Dynolabs</p>
+    <p class="ghost">Powered by Dynolabs<br>a product of <a href="https://manassa.om" style="color:inherit">Manassa</a></p>
   </div>
 </body>
 </html>`
@@ -445,6 +514,7 @@ const thanksHTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sent — Dynolabs vCard</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     *{box-sizing:border-box}
     html,body{margin:0;padding:0;background:#0B0B0F;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}

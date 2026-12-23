@@ -12,7 +12,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
-  FlatList, Pressable, StyleSheet, Text, View,
+  Alert, FlatList, Pressable, StyleSheet, Text, View,
   type NativeScrollEvent, type NativeSyntheticEvent, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -37,7 +37,10 @@ export default function CardsScreen() {
 
   useFocusEffect(useCallback(() => {
     let cancelled = false;
-    listCardsRemoteOrLocal().then(r => { if (!cancelled) setCards(r.cards); });
+    listCardsRemoteOrLocal().then(r => {
+      if (!cancelled) setCards(r.cards);
+      if (r.notice) Alert.alert('Card not published', r.notice); // told once, on whatever tab
+    });
     return () => { cancelled = true; };
   }, []));
 

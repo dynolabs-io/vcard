@@ -105,7 +105,7 @@ export default function ScannedScreen() {
             company: live.company,
             phones: live.phones,
             emails: live.emails,
-            photoUrl: live.photoUrl,
+            photoUrl: live.photoUrl ?? undefined,
           });
           if (ok) updated++;
         }

@@ -2,7 +2,7 @@
 
 ## What we tried
 
-The founder's iogrid session output (a previous Claude session in `~/repos/iogrid`) dictated a wiring recipe to integrate vcard-api with the iogrid residential proxy:
+The founder's iogrid session output (a previous Claude session in the iogrid repository) dictated a wiring recipe to integrate vcard-api with the iogrid residential proxy:
 
 ```sql
 INSERT INTO workspaces (id, slug, display_name, owner_user_id, plan, created_at)
@@ -21,7 +21,7 @@ dialer, _ := proxy.FromURL(proxyURL, proxy.Direct)
 
 ## What we observed
 
-Reading the actual iogrid source (`~/repos/iogrid`) before executing showed four divergences from the session's recipe. Had we executed it as-given, the proxy would never have authenticated us.
+Reading the actual iogrid source (`iogrid/iogrid`) before executing showed four divergences from the session's recipe. Had we executed it as-given, the proxy would never have authenticated us.
 
 | # | Session said | Reality | Source |
 |---|---|---|---|
