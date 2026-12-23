@@ -188,7 +188,7 @@ func main() {
 	}
 
 	addr := getenv("LISTEN_ADDR", ":8080")
-	srv := &http.Server{Addr: addr, Handler: s.mux(), ReadHeaderTimeout: 10 * time.Second}
+	srv := newServer(addr, s.mux())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -346,7 +346,7 @@ func (s *server) mux() *http.ServeMux {
 		done()
 		w.Header().Set("Content-Type", "application/vnd.apple.pkpass")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pkpass"`, c.Slug))
-		_, _ = w.Write(out)
+		sending.send(w, r, out)
 	}
 	mux.HandleFunc("GET /pass/apple", applePass)
 	mux.HandleFunc("POST /pass/apple", applePass)
@@ -408,7 +408,7 @@ func (s *server) mux() *http.ServeMux {
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))
 		w.Header().Set("Cache-Control", "private, max-age=60")
-		_, _ = w.Write([]byte(body))
+		sending.send(w, r, []byte(body))
 		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", len(photoEmbed) > 0, "bytes", len(body))
 	})
 
