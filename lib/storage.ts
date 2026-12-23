@@ -20,7 +20,8 @@ export async function listCards(): Promise<Card[]> {
 }
 
 /** The LinkedIn import used to take logos from logo.clearbit.com, which no longer
- *  exists. A card that still has such an address has no logo. */
+ *  exists. A card that still has such an address has no logo. The server clears
+ *  its own copy: this phone's may be older, and a newer logo would go with it. */
 const withoutDeadLogo = (c: Card): Card =>
   (c.brandLogoUrl?.startsWith('https://logo.clearbit.com/') ? { ...c, brandLogoUrl: null } : c);
 

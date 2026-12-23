@@ -150,22 +150,37 @@ export async function sendPictures(id: string): Promise<string | undefined> {
 
 /** Save an edit here and on the server. Throws, with words for the user, when
  *  the server refuses it: then nothing has changed on this phone either.
- *  Returns a notice when the card is saved but others do not see all of it. */
-export async function updateCardSynced(edited: Card): Promise<string | undefined> {
-  const next = await current(edited);
+ *  Returns a notice when the card is saved but others do not see all of it.
+ *
+ *  `opened` is the card as the form got it. This phone's copy may be older than the
+ *  one on the server, so a picture goes along only if the user changed it here: the
+ *  server removes the picture it replaces, and that may be a newer one. */
+export async function updateCardSynced(edited: Card, opened: Card): Promise<string | undefined> {
+  const next = { ...(await current(edited)) };
   // Not on the server yet: it goes there when the Cards tab opens.
   if (!next.slug) { await saveLocal({ ...next, refused: undefined }); return undefined; }
 
-  const { id, deviceId, ...patch } = next;
-  void deviceId;
+  const stored = await getCard(next.id);
+  const changed: typeof PICTURES[number][0][] = [];
   const files: Partial<Card> = {}; // pictures to upload once the edit is saved
-  for (const [field] of PICTURES) if (next[field]?.startsWith('file:')) files[field] = next[field];
+  for (const [field] of PICTURES) {
+    const here = edited[field] !== opened[field];
+    if (!here && stored) next[field] = stored[field]; // it may have gone up since the form was opened
+    if (here || stored?.unsent?.includes(field)) changed.push(field);
+    if (next[field]?.startsWith('file:')) files[field] = next[field];
+  }
+  const { id, deviceId, unsent, ...patch } = next;
+  void deviceId; void unsent;
+  for (const [field] of PICTURES) if (!changed.includes(field)) delete patch[field];
   try {
-    await saveLocal({ ...(await api.updateCard(id, patch)), ...files });
+    const saved = await api.updateCard(id, patch);
+    await changeCard(id, () => ({ ...saved, ...files })); // unless it has left the phone since, with its account
   } catch (e) {
     void postCrash({ where: 'edit-card-patch', error: String(e), cardId: id });
     if (e instanceof ApiError && e.status < 500) throw new Error(refusal(e));
-    await saveLocal(next);
+    // A file needs no mark: sendPictures sees that it has not gone up yet.
+    const kept = await changeCard(id, () => ({ ...next, unsent: changed.filter(field => !files[field]) }));
+    if (!kept) throw new Error(refusal(e));
     return 'The server did not answer, so others still see the old card. Your change is on this phone: save the card again later.';
   }
   return sendPictures(id);

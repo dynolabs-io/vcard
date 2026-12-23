@@ -274,12 +274,15 @@ for (const status of [400, 401, 403, 404]) {
   });
 }
 
-test('edit without a connection: kept on the phone, and the user is told', async () => {
-  const p = await phone({ cards: [CARD], server: unreachable });
-  await rename(await edit('c1'), 'Ada', 'Eve');
-  assert.equal(p.cards()[0].name, 'Eve');
-  assert.equal(env.alerts.length, 1);
-});
+for (const [why, server] of [['without a connection', unreachable], ['answered with 503', refuses(503)]]) {
+  test(`edit ${why}: kept on the phone, and the user is told to save it again`, async () => {
+    const p = await phone({ cards: [CARD], server });
+    await rename(await edit('c1'), 'Ada', 'Eve');
+    assert.equal(p.cards()[0].name, 'Eve');
+    assert.equal(env.alerts.length, 1);
+    assert.match(env.alerts[0].text, /save the card again/);
+  });
+}
 
 test('edit that works: saved, no message', async () => {
   const p = await phone({ cards: [CARD], server: patched });
@@ -336,15 +339,79 @@ test('a logo address at the service that no longer exists: no picture on the scr
   assert.doesNotMatch(JSON.stringify(nodes(cardView(card)).map(n => n.props.source ?? '')), /clearbit/);
   const form = await edit('c1');
   assert.doesNotMatch(JSON.stringify(nodes(form()).map(n => n.props.source ?? '')), /clearbit/);
-  await button(form(), 'Save changes').onPress();
-  assert.equal(p.calls('PATCH')[0].body.brandLogoUrl, null);
+});
+
+const PICTURES = ['photoUrl', 'brandLogoUrl'];
+const sent = call => Object.fromEntries(PICTURES.filter(f => f in call.body).map(f => [f, call.body[f]]));
+
+for (const [what, old] of [
+  ['the pictures of the LinkedIn import', { photoUrl: 'https://media.example/ada.jpg', brandLogoUrl: DEAD }],
+  ['no pictures', { photoUrl: null, brandLogoUrl: undefined }],
+]) {
+  test(`this phone has an older copy with ${what}: an edit of the name sends no picture and brings the newer ones here`, async () => {
+    const p = await phone({ cards: [{ ...CARD, ...old }], server: patched });
+    await rename(await edit('c1'), 'Ada', 'Eve');
+    assert.deepEqual(p.calls('PATCH').map(sent), [{}]);
+    assert.deepEqual(p.cards().map(c => [c.name, c.photoUrl, c.brandLogoUrl]), [['Eve', CARD.photoUrl, CARD.brandLogoUrl]]);
+  });
+}
+
+test('the card gets a newer photo while its form is open: Save does not send the old one', async () => {
+  const p = await phone({ cards: [{ ...CARD, photoUrl: 'https://media.example/ada.jpg' }], server: unreachable });
+  const form = await edit('c1');
+  await p.lib('storage').saveCard(CARD); // as a sign-in does
+  await rename(form, 'Ada', 'Eve');
+  assert.deepEqual(p.calls('PATCH').map(sent), [{}]);
+  assert.equal(p.cards()[0].photoUrl, CARD.photoUrl);
+});
+
+for (const [open, remove, field] of [['Change photo', 'Remove photo', 'photoUrl'], [null, 'Remove logo', 'brandLogoUrl']]) {
+  test(`${remove} without a connection: goes out with the next Save, once, and nothing else of the pictures`, async () => {
+    let online = false;
+    const p = await phone({ signedIn: true, cards: [CARD], server: c => (online ? patched(c) : unreachable()) });
+    let form = await edit('c1');
+    if (open) button(form(), open).onPress();
+    else nodes(form()).find(n => n.type === 'Pressable' && nodes(n).some(k => k.props.source?.uri === CARD.brandLogoUrl)).props.onPress();
+    await answer(remove);
+    await button(form(), 'Save changes').onPress();
+    restart();
+    await p.lib('auth').bootAuth();
+    await rename(await edit('c1'), 'Ada', 'Eve'); // still no connection
+    online = true;
+    await rename(await edit('c1'), 'Eve', 'Eva');
+    form = await edit('c1');
+    await rename(form, 'Eva', 'Ada');
+    assert.deepEqual(p.calls('PATCH').map(sent), [{ [field]: null }, { [field]: null }, { [field]: null }, {}]);
+    assert.ok(p.calls('PATCH').every(c => !('unsent' in c.body)));
+  });
+}
+
+test('photo removed without a connection, then a new one chosen: the new one goes up, and no later edit sends it again', async () => {
+  let online = false;
+  const p = await phone({ signedIn: true, cards: [CARD], server: c => (!online ? unreachable() : c.method === 'POST' ? { status: 201, body: { url: `${CDN}/p/abc` } }
+    : c.method === 'GET' ? { body: [CARD] } : patched(c)) });
+  for (const choose of [() => answer('Remove photo'), async form => {
+    await answer('Choose from library');
+    await nodes(form()).find(n => n.type === 'CropScreen').props.onDone({});
+  }]) {
+    const form = await edit('c1');
+    nodes(form()).filter(n => n.type === 'Pressable' && /^(Change|Add) photo$/.test(text(n))).pop().props.onPress();
+    await choose(form);
+    await button(form(), 'Save changes').onPress();
+  }
+  online = true;
+  env.calls = [];
+  await openTab('index');
+  assert.match(p.cards()[0].photoUrl, /^https:/);
+  await rename(await edit('c1'), 'Ada', 'Eve');
+  assert.deepEqual(p.calls('PATCH').map(c => Object.keys(sent(c))), [['photoUrl'], []]);
 });
 
 // ── LinkedIn on the form ─────────────────────────────────────────────
 
 test('import from LinkedIn: the link is in the form, no e-mail domain goes to a logo service', async () => {
   const p = await phone({ cards: [{ ...CARD, brandLogoUrl: undefined }], server: c => (c.url.includes('/authorize') ? { body: { url: 'https://linkedin.test' } }
-    : c.url.includes('/result') ? { body: { sub: '1', name: 'Ada', email: 'ada@engines.example' } }
+    : c.url.includes('/result') ? { body: { sub: '1', name: 'Ada', email: 'ada@engines.example', picture: 'https://media.example/ada.jpg' } }
       : c.url.endsWith('/v1/enrich/linkedin') ? { body: { company: 'Engines', companyDomain: 'engines.example', linkedinUrl: 'https://www.linkedin.com/in/ada' } }
         : patched(c)) });
   env.typed = 'https://www.linkedin.com/in/ada';
@@ -353,6 +420,7 @@ test('import from LinkedIn: the link is in the form, no e-mail domain goes to a 
   await button(form(), 'Save changes').onPress();
   const { body } = p.calls('PATCH')[0];
   assert.equal(body.company, 'Engines');
+  assert.equal(body.photoUrl, 'https://media.example/ada.jpg');
   assert.deepEqual(body.socials, [{ kind: 'linkedin', url: 'https://www.linkedin.com/in/ada' }]);
   assert.doesNotMatch(JSON.stringify(p.cards()) + JSON.stringify(body), /clearbit/);
   assert.ok(input(form, 'https://www.linkedin.com/in/ada'), 'the link is not in the form');
@@ -378,6 +446,25 @@ test('merge: the version of this phone is sent without its file: addresses and i
   assert.match(JSON.stringify(env.calls.map(c => c.body)), /"name":"Ada"/);
   assert.doesNotMatch(JSON.stringify(env.calls.map(c => c.body)), /file:|createdAt|updatedAt/);
 });
+
+for (const [what, mine, sentLogo] of [
+  ['with a logo from the service that no longer exists', { brandLogoUrl: DEAD }, CARD.brandLogoUrl],
+  ['with a logo that is still a file', { brandLogoUrl: 'file:///l.jpg' }, CARD.brandLogoUrl],
+  ['whose logo was removed here without a connection', { brandLogoUrl: null, unsent: ['brandLogoUrl'] }, null],
+]) {
+  test(`merge, the version of this phone wins, ${what}: the logo sent is ${sentLogo}`, async () => {
+    const local = { ...CARD, id: 'c0', userId: undefined, name: 'Ada L', photoUrl: 'https://media.example/ada.jpg', ...mine };
+    const p = await phone({ signedIn: true, cards: [local, CARD], server: () => ({ body: { userCards: [] } }) });
+    const screen = mount(require(path.join(ROOT, 'app/merge.tsx')).default);
+    screen();
+    await quiet();
+    const row = nodes(screen()).find(n => n.props.conflict).props;
+    row.onChoose('local');
+    await button(screen(), 'Apply merge').onPress();
+    const [{ winner, local: out }] = p.calls('POST').at(-1).body.conflicts;
+    assert.deepEqual([winner, out.name, out.photoUrl, out.brandLogoUrl], ['local', 'Ada L', 'https://media.example/ada.jpg', sentLogo]);
+  });
+}
 
 test('new card: the picture is uploaded, a failure is told, the card exists once', async () => {
   const p = await phone({ server: c => (c.url.startsWith(CDN) ? { status: 502 }
