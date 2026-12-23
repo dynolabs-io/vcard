@@ -143,6 +143,11 @@ export async function deleteScan(id: string): Promise<void> {
   }
 }
 
+/** Forget every scanned contact on this phone (account deletion). */
+export async function clearScans(): Promise<void> {
+  await AsyncStorage.removeItem(KEY);
+}
+
 /** Merge the user's server scans into local store (run after sign-in). */
 export async function pullServerScans(): Promise<{ added: number }> {
   if (!getAuthSnapshot().signedIn) return { added: 0 };

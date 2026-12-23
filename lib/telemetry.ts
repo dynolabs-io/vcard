@@ -10,7 +10,7 @@ import { config } from './config';
 
 type TraceCtx = Record<string, unknown>;
 
-async function postCrash(payload: Record<string, unknown>): Promise<void> {
+export async function postCrash(payload: Record<string, unknown>): Promise<void> {
   try {
     await fetch(`${config.apiBase}/v1/crash`, {
       method: 'POST',

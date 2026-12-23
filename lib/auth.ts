@@ -9,7 +9,7 @@ import * as AppleAuthentication from 'expo-apple-authentication';
 import { api, setAuthTokenProvider, type ConflictResolution, type User } from './api';
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
-import { pullServerScans, pushLocalScans } from './scans';
+import { clearScans, pullServerScans, pushLocalScans } from './scans';
 import { deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
@@ -57,7 +57,12 @@ export async function bootAuth(): Promise<void> {
     cachedToken = null;
     cachedUser = null;
   }
-  setAuthTokenProvider(async () => cachedToken);
+  setAuthTokenProvider(
+    async () => cachedToken,
+    // Only the session ends. The cards and scans stay on the phone: the account
+    // may well exist, and a 401 is no order to erase anything.
+    async rejected => { if (rejected === cachedToken) await signOut(); },
+  );
   notify();
 }
 
@@ -233,13 +238,16 @@ export async function signOut(): Promise<void> {
   notify();
 }
 
-/** Delete the account on the server, then its cards on this device. Throws
- *  if the server call fails, leaving the user signed in so they can retry. */
+/** Delete the account on the server, then its cards and all scanned contacts
+ *  on this device. Throws if the server call fails, leaving the user signed in
+ *  so they can retry (unless the session itself was refused). */
 export async function deleteAccount(): Promise<void> {
   await api.deleteAccount();
   for (const c of await listLocal()) {
-    if (c.userId) await deleteLocal(c.id);
+    // No slug: made in this account but never sent. Kept, it would be sent later.
+    if (c.userId || !c.slug) await deleteLocal(c.id);
   }
+  await clearScans();
   await signOut();
 }
 

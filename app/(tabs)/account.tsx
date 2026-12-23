@@ -16,6 +16,7 @@ import {
   deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
   signOut, subscribe, type AuthState,
 } from '@/lib/auth';
+import { ApiError } from '@/lib/api';
 
 export default function AccountScreen() {
   const [state, setState] = useState<AuthState>(getAuthSnapshot());
@@ -69,8 +70,12 @@ export default function AccountScreen() {
     setBusy(true);
     try {
       await deleteAccount();
-    } catch {
-      Alert.alert('Account not deleted', 'Something went wrong. Check your connection and try again.');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        Alert.alert('You have been signed out', 'This session is no longer valid. If the account still exists, sign in again to delete it.');
+      } else {
+        Alert.alert('Account not deleted', 'Something went wrong. Check your connection and try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -79,7 +84,7 @@ export default function AccountScreen() {
   const onDeleteAccount = () =>
     Alert.alert(
       'Delete account?',
-      'This permanently deletes your account, your cards and their photos, and the leads you received. Shared links and Wallet passes stop working. This cannot be undone.',
+      'This permanently deletes your account, your cards and their photos, the leads you received and the contacts you scanned, also on this phone. Contacts you saved to iPhone Contacts stay. Shared links stop working. A Wallet pass that somebody has already saved keeps the details on it. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: runDelete },
