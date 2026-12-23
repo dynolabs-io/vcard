@@ -46,9 +46,13 @@ func TestImageFetchStaysOutside(t *testing.T) {
 		t.Error("the internal server was reached")
 	}
 
-	// With PHOTO_CDN_URL no host is exempt. "https://:443/" has none either.
-	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "https://"), ":")
-	if _, err := newImageClient("").Get("https://:" + port + "/"); err == nil || !strings.Contains(err.Error(), "non-public") {
-		t.Errorf("an address without a host: %v", err)
+	// With PHOTO_CDN_URL no host is exempt, also not the empty one of
+	// "https://:443/", which leads to ourselves. Plain http here, so that only
+	// the dialer can refuse and not the certificate.
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer plain.Close()
+	_, port, _ := strings.Cut(strings.TrimPrefix(plain.URL, "http://"), ":")
+	if _, err := newImageClient("").Get("http://:" + port + "/"); err == nil || hit {
+		t.Errorf("an address without a host was reached: %v", err)
 	}
 }

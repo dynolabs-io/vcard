@@ -235,6 +235,12 @@ func TestWaitsForItsDatabase(t *testing.T) {
 	if a, b := ask("GET", "/readyz"), ask("POST", "/v1/cards"); a.Code != 200 || b.Code != 200 {
 		t.Errorf("database up: readyz %d, a request %d", a.Code, b.Code)
 	}
+	// The database answers, but nobody has made the tables yet.
+	rec := httptest.NewRecorder()
+	(&gate{db: db}).readyz(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != 503 {
+		t.Errorf("ready before the tables are there: %d", rec.Code)
+	}
 	if _, err := db.Exec(`SELECT 1 FROM cards LIMIT 1`); err != nil {
 		t.Errorf("ready without tables: %v", err)
 	}
