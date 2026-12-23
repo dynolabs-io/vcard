@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
 )
 
 var ErrNotFound = errors.New("user not found")
@@ -120,9 +122,44 @@ func (r *Repo) UpsertLinkedIn(ctx context.Context, linkedInSub, name, email, pho
 	const insQ = `
 		INSERT INTO users (linkedin_sub, name, email, photo_url, linkedin_vanity)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''))
+		ON CONFLICT (linkedin_sub) WHERE linkedin_sub IS NOT NULL DO UPDATE SET
+			name            = COALESCE(users.name, EXCLUDED.name),
+			email           = COALESCE(users.email, EXCLUDED.email),
+			photo_url       = COALESCE(users.photo_url, EXCLUDED.photo_url),
+			linkedin_vanity = COALESCE(users.linkedin_vanity, EXCLUDED.linkedin_vanity)
 		RETURNING id, COALESCE(name, ''), COALESCE(email, ''), COALESCE(photo_url, ''), COALESCE(linkedin_vanity, '')`
 	if err := r.db.QueryRowContext(ctx, insQ, linkedInSub, name, email, photoURL, vanity).Scan(&u.ID, &u.Name, &u.Email, &u.PhotoURL, &u.LinkedInVanity); err != nil {
 		return nil, fmt.Errorf("user upsert linkedin: %w", err)
 	}
 	return &u, nil
+}
+
+// Delete removes the user and everything we hold about them in one
+// transaction. Their scans and blocks go with the user row, and what is
+// stored about their cards goes with each card (ON DELETE CASCADE).
+//
+// The user row is locked first. A new or claimed card needs that row for its
+// foreign key: it is either in before us and deleted below, or it waits and
+// then fails. Without the lock it could slip in between and stay public.
+func (r *Repo) Delete(ctx context.Context, id string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	defer tx.Rollback()
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	if err := cards.DeleteAllOf(ctx, tx, id); err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	return tx.Commit()
 }

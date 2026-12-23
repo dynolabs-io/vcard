@@ -23,15 +23,16 @@
 //
 //	POST   /v1/log    body: {"logs": ["..."]}    → 200
 //
-// Authentication: Authorization: ApplePass <token>. We use a fixed
-// shared token from env (any token works as long as it matches what
-// pass.json declared). For production we'd rotate; for v1 this is fine.
+// Authentication: Authorization: ApplePass <token>, where the token is the one
+// pass.json declared. Anyone can download a pass and read it there, so each
+// serial has its own, derived from a secret shared with pass-signer.
 //
 // Registrations live in Postgres so they survive pod restarts.
 package wallet
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
+	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
+	"github.com/dynolabs-io/api/shared/assertion"
 )
 
 // PassSignerBuilder returns a PassBuilder that proxies to pass-signer's
@@ -80,7 +85,8 @@ type Repo struct{ db *sql.DB }
 func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
 // Register inserts or updates the push token for (passType, serial, device).
-// Returns true if newly created (vs updated).
+// Returns true if newly created (vs updated), ErrNotFound if the pass is for
+// a card that does not exist.
 func (r *Repo) Register(ctx context.Context, passType, serial, device, pushToken string) (bool, error) {
 	const q = `
 		INSERT INTO wallet_registrations (pass_type_id, serial_number, device_id, push_token)
@@ -89,7 +95,11 @@ func (r *Repo) Register(ctx context.Context, passType, serial, device, pushToken
 		DO UPDATE SET push_token = EXCLUDED.push_token, updated_at = now()
 		RETURNING (xmax = 0) AS inserted`
 	var inserted bool
-	if err := r.db.QueryRowContext(ctx, q, passType, serial, device, pushToken).Scan(&inserted); err != nil {
+	err := r.db.QueryRowContext(ctx, q, passType, serial, device, pushToken).Scan(&inserted)
+	if pgerr.NoParent(err) {
+		return false, ErrNotFound
+	}
+	if err != nil {
 		return false, fmt.Errorf("register: %w", err)
 	}
 	return inserted, nil
@@ -166,9 +176,9 @@ func (r *Repo) PushTokensForSerial(ctx context.Context, passType, serial string)
 // pass-signer's main package); it returns fresh .pkpass bytes for a
 // given (passType, serial).
 type Handlers struct {
-	Repo           *Repo
-	AuthToken      string                                                                   // expected ApplePass token
-	PassBuilder    func(ctx context.Context, passType, serial string) ([]byte, time.Time, error)
+	Repo        *Repo
+	AuthToken   string // secret the ApplePass tokens are derived from
+	PassBuilder func(ctx context.Context, passType, serial string) ([]byte, time.Time, error)
 }
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
@@ -181,11 +191,13 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 
 func (h *Handlers) checkAuth(r *http.Request) bool {
 	if h.AuthToken == "" {
-		return true // permissive in dev/stub
+		// Without a token pass-signer issues passes that never call back
+		// here, so there is no legitimate caller to let in.
+		return false
 	}
 	got := r.Header.Get("Authorization")
-	expected := "ApplePass " + h.AuthToken
-	return got == expected
+	expected := "ApplePass " + assertion.WalletToken(h.AuthToken, r.PathValue("serial"))
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +205,13 @@ func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var body struct{ PushToken string `json:"pushToken"` }
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		PushToken string `json:"pushToken"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PushToken == "" {
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
@@ -201,6 +219,10 @@ func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {
 	inserted, err := h.Repo.Register(r.Context(),
 		r.PathValue("passType"), r.PathValue("serial"),
 		r.PathValue("deviceID"), body.PushToken)
+	if errors.Is(err, ErrNotFound) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		slog.Error("wallet register failed", "err", err)
 		http.Error(w, "internal", http.StatusInternalServerError)
@@ -218,6 +240,10 @@ func (h *Handlers) unregister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err := h.Repo.Unregister(r.Context(),
 		r.PathValue("passType"), r.PathValue("serial"),
 		r.PathValue("deviceID"),
@@ -230,6 +256,10 @@ func (h *Handlers) unregister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) listForDevice(w http.ResponseWriter, r *http.Request) {
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var since time.Time
 	if q := r.URL.Query().Get("passesUpdatedSince"); q != "" {
 		// Apple sends RFC3339-ish or Unix timestamp; try both.
@@ -286,7 +316,9 @@ func (h *Handlers) fetchPass(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) log(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Logs []string `json:"logs"` }
+	var body struct {
+		Logs []string `json:"logs"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	for _, line := range body.Logs {
 		slog.Info("wallet-device-log", "line", strings.TrimSpace(line))

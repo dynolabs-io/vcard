@@ -8,7 +8,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/dynolabs-io/api/shared/assertion"
 )
+
+// maxCardBody is far above any real card. Anyone may create one, so it also
+// bounds what a stranger can store with a single request.
+const maxCardBody = 64 << 10
 
 type Handlers struct {
 	Repo *Repo
@@ -17,6 +24,8 @@ type Handlers struct {
 	// Verifier. Optional — if nil, all calls are treated as anonymous
 	// device-bound (legacy behavior).
 	AuthVerify func(r *http.Request) string
+	// PhotoKey verifies the requests PhotoCleaner signs.
+	PhotoKey []byte
 }
 
 func (h *Handlers) userID(r *http.Request) string {
@@ -28,13 +37,15 @@ func (h *Handlers) userID(r *http.Request) string {
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/cards", h.create)
-	mux.HandleFunc("GET /v1/cards", h.list)
-	mux.HandleFunc("GET /v1/cards/{id}", h.get)
-	mux.HandleFunc("PATCH /v1/cards/{id}", h.update)
-	mux.HandleFunc("DELETE /v1/cards/{id}", h.delete)
+	mux.HandleFunc("GET /v1/cards", checkDevice(h.list))
+	mux.HandleFunc("GET /v1/cards/{id}", checkDevice(h.get))
+	mux.HandleFunc("PATCH /v1/cards/{id}", checkDevice(h.update))
+	mux.HandleFunc("DELETE /v1/cards/{id}", checkDevice(h.delete))
 	// Public — recipients hitting the web-profile use this via web-profile's
 	// in-cluster fetch. Also useful for the direct integration tests.
 	mux.HandleFunc("GET /v1/c/{slug}", h.publicBySlug)
+	// Ownership check for photo-cdn: 204 if the caller may change this card.
+	mux.HandleFunc("GET /v1/c/{slug}/access", checkDevice(h.access))
 	// Mobile crash log sink — writes to slog so we can read in `kubectl logs`.
 	mux.HandleFunc("POST /v1/crash", h.crash)
 	// Anonymous reach analytics — web-profile + pass-signer fire-and-forget
@@ -72,7 +83,7 @@ func (h *Handlers) inboxReach(w http.ResponseWriter, r *http.Request) {
 	// Owner-scope: look up the card and confirm ownership.
 	card, err := h.Repo.GetBySlug(r.Context(), slug)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
 		return
 	}
 	if card.UserID == "" || card.UserID != uid {
@@ -81,7 +92,7 @@ func (h *Handlers) inboxReach(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := h.Repo.ReachStatsBySlug(r.Context(), slug, days)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -107,6 +118,12 @@ type scanEventReq struct {
 var validKind = map[string]bool{"profile": true, "vcf": true, "pkpass": true}
 
 func (h *Handlers) recordScanEvent(w http.ResponseWriter, r *http.Request) {
+	// In-cluster callers only. The ingress adds X-Forwarded-For to every
+	// request from outside; without this anyone could inflate the numbers.
+	if r.Header.Get("X-Forwarded-For") != "" {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
 	var req scanEventReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -132,8 +149,15 @@ func (h *Handlers) crash(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
+	uid := h.userID(r)
+	if h.badSession(r) {
+		// The caller believes to be signed in. A card tied to the device
+		// instead of the account is not what they asked for.
+		writeErr(w, http.StatusUnauthorized, "session is not valid")
+		return
+	}
 	var c Card
-	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCardBody)).Decode(&c); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -141,16 +165,21 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
-	if err := h.Repo.Create(r.Context(), &c); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if uid == "" && c.DeviceID == "" {
+		// Nobody could ever edit or delete such a card.
+		writeErr(w, http.StatusBadRequest, "deviceId required")
 		return
 	}
-	// If the caller is signed in, attach the user_id so this card syncs
-	// across the user's other devices. Anonymous cards stay device-bound.
-	if uid := h.userID(r); uid != "" {
-		if err := h.Repo.SetUser(r.Context(), c.ID, uid); err == nil {
-			c.UserID = uid
-		}
+	if err := c.Check(); err != nil {
+		respondErr(w, err)
+		return
+	}
+	// Server-managed fields. A signed-in caller's card belongs to the user
+	// and syncs across their devices; an anonymous one stays device-bound.
+	c.ID, c.UserID = "", uid
+	if err := h.Repo.Create(r.Context(), &c); err != nil {
+		respondErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusCreated, c)
 }
@@ -160,15 +189,15 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	// THIS device that don't yet have a user_id (lets us show
 	// not-yet-claimed local cards alongside synced ones until the
 	// caller hits the claim endpoint).
-	if uid := h.userID(r); uid != "" {
-		out, err := h.Repo.ListByUser(r.Context(), uid)
+	caller := h.caller(r)
+	if caller.UserID != "" {
+		out, err := h.Repo.ListByUser(r.Context(), caller.UserID)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			respondErr(w, err)
 			return
 		}
-		deviceID := r.URL.Query().Get("device_id")
-		if deviceID != "" {
-			dev, err := h.Repo.ListByDeviceUnclaimed(r.Context(), deviceID)
+		if caller.DeviceID != "" {
+			dev, err := h.Repo.ListByDeviceUnclaimed(r.Context(), caller.DeviceID)
 			if err == nil {
 				seen := make(map[string]bool, len(out))
 				for _, c := range out {
@@ -187,19 +216,22 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	// Anonymous path: device-bound.
-	deviceID := r.URL.Query().Get("device_id")
-	if deviceID == "" {
-		writeErr(w, http.StatusBadRequest, "device_id required")
+	// Anonymous path: device-bound. The id is what proves ownership, so it
+	// is read from the header only: addresses end up in logs.
+	if caller.DeviceID == "" {
+		if h.badSession(r) {
+			writeErr(w, http.StatusUnauthorized, "session is not valid")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, DeviceHeader+" required")
 		return
 	}
-	// Anonymous path: device-bound + UNCLAIMED only. Anyone holding the
-	// device_id (which may be logged by intermediate proxies / analytics)
-	// must not be able to enumerate cards that have been attached to a
-	// user account. See TBD-V13 (#23).
-	cards, err := h.Repo.ListByDeviceUnclaimed(r.Context(), deviceID)
+	// UNCLAIMED only: anyone holding the device id must not be able to
+	// enumerate cards that have been attached to a user account. See
+	// TBD-V13 (#23).
+	cards, err := h.Repo.ListByDeviceUnclaimed(r.Context(), caller.DeviceID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	if cards == nil {
@@ -212,7 +244,11 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	c, err := h.Repo.GetByID(r.Context(), id)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
+		return
+	}
+	if !h.caller(r).CanEdit(c) {
+		writeJSON(w, http.StatusOK, c.Public())
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -222,12 +258,38 @@ func (h *Handlers) publicBySlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	c, err := h.Repo.GetBySlug(r.Context(), slug)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
 		return
 	}
-	// Strip device_id from the public projection.
-	c.DeviceID = ""
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(w, http.StatusOK, c.Public())
+}
+
+func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	// PhotoCleaner asks for a card that no longer exists. Its signature
+	// counts for that one slug, for a minute, while the removal is open.
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if assertion.VerifyPhotoDelete(h.PhotoKey, tok, slug, time.Now()) == nil {
+		pending, err := h.Repo.photosPending(r.Context(), slug)
+		if err == nil && !pending {
+			err = ErrNotFound
+		}
+		if err != nil {
+			respondErr(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	c, err := h.Repo.GetBySlug(r.Context(), slug)
+	if err == nil && !h.caller(r).CanEdit(c) {
+		err = ErrForbidden
+	}
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +301,7 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 	// {"photoUrl":"…"} silently zeroed name/title/company/emails/phones/
 	// socials. See TBD-V06 (#10) for the bug + walk #3 evidence.
 	var patch map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCardBody)).Decode(&patch); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -247,29 +309,52 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "empty patch body")
 		return
 	}
-	updated, err := h.Repo.Patch(r.Context(), id, patch)
+	updated, err := h.Repo.Patch(r.Context(), id, h.caller(r), patch)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		h.refuseChange(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
 }
 
 func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := h.Repo.Delete(r.Context(), id); err != nil {
-		respondNotFoundOr500(w, err)
+	if err := h.Repo.Delete(r.Context(), r.PathValue("id"), h.caller(r)); err != nil {
+		h.refuseChange(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func respondNotFoundOr500(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "not found")
+// badSession reports a caller who sent a session that is not valid (any more).
+func (h *Handlers) badSession(r *http.Request) bool {
+	return r.Header.Get("Authorization") != "" && h.userID(r) == ""
+}
+
+// refuseChange says "not yours" only to a caller we know. Someone whose
+// session has ended may well own the card and has to sign in again.
+func (h *Handlers) refuseChange(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrForbidden) && h.badSession(r) {
+		writeErr(w, http.StatusUnauthorized, "session is not valid")
 		return
 	}
-	writeErr(w, http.StatusInternalServerError, err.Error())
+	respondErr(w, err)
+}
+
+func respondErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrForbidden):
+		writeErr(w, http.StatusForbidden, ErrForbidden.Error())
+	case errors.Is(err, ErrNoAccount):
+		writeErr(w, http.StatusUnauthorized, ErrNoAccount.Error())
+	case errors.Is(err, ErrInvalidPatch), errors.Is(err, ErrImageAddress), errors.Is(err, ErrTooLong), errors.Is(err, ErrDeviceID):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		// Database errors name tables and columns; keep them in the log.
+		slog.Error("cards request failed", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

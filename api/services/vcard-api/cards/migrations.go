@@ -6,10 +6,27 @@ import (
 	"fmt"
 )
 
+// migrateLock is the advisory lock that lets one replica migrate at a time.
+const migrateLock = 7_283_640_119
+
 // Migrate creates the schema on first startup. Idempotent — uses
 // IF NOT EXISTS so a v1 cluster can boot repeatedly without a separate
 // migration runner. v1.1 will move to a real migration tool (golang-migrate).
+//
+// IF NOT EXISTS alone is not safe when two replicas start together: both see
+// that a table is missing and the slower one fails. So the second waits here
+// until the first is done. The lock lives in a transaction of its own, which
+// frees it on every way out, a lost connection included.
 func Migrate(ctx context.Context, db *sql.DB) error {
+	lock, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("migrate: lock: %w", err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, migrateLock); err != nil {
+		return fmt.Errorf("migrate: lock: %w", err)
+	}
+
 	stmts := []string{
 		`CREATE EXTENSION IF NOT EXISTS pgcrypto`,
 		`CREATE TABLE IF NOT EXISTS cards (
@@ -131,6 +148,24 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		// own email. Optional — many LinkedIn apps' OIDC payloads omit the
 		// slug; downstream enrichment no-ops gracefully when empty.
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS linkedin_vanity TEXT`,
+		// What is stored about a card goes with the card, and nothing can be
+		// stored for a card that does not exist.
+		belongsToCard("leads", "target_slug"),
+		belongsToCard("scan_events", "target_slug"),
+		// A pass serial is "<slug>-<mode>".
+		`ALTER TABLE wallet_registrations ADD COLUMN IF NOT EXISTS slug TEXT
+			GENERATED ALWAYS AS (split_part(serial_number, '-', 1)) STORED`,
+		`CREATE INDEX IF NOT EXISTS wallet_reg_slug_idx ON wallet_registrations(slug)`,
+		belongsToCard("wallet_registrations", "slug"),
+		// Images of deleted cards that storage has not confirmed as gone; see
+		// PhotoCleaner.
+		`CREATE TABLE IF NOT EXISTS photo_deletions (
+			slug        TEXT PRIMARY KEY,
+			attempts    INT NOT NULL DEFAULT 0,
+			next_try_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE INDEX IF NOT EXISTS photo_deletions_due_idx ON photo_deletions(next_try_at)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.ExecContext(ctx, s); err != nil {
@@ -138,6 +173,21 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// belongsToCard ties a table to cards.slug with ON DELETE CASCADE. Until
+// December 2026 there was no such key, so rows of deleted cards stayed
+// behind: they are removed once, when the key is added. cards is locked too, or
+// an old replica could delete a card in between and leave rows the key refuses.
+func belongsToCard(table, column string) string {
+	return fmt.Sprintf(`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '%[1]s_card_fk' AND conrelid = '%[1]s'::regclass) THEN
+			LOCK TABLE cards, %[1]s IN SHARE ROW EXCLUSIVE MODE;
+			DELETE FROM %[1]s t WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.slug = t.%[2]s);
+			ALTER TABLE %[1]s ADD CONSTRAINT %[1]s_card_fk
+				FOREIGN KEY (%[2]s) REFERENCES cards(slug) ON DELETE CASCADE;
+		END IF;
+	END $$`, table, column)
 }
 
 func firstLine(s string) string {

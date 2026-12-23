@@ -1,15 +1,17 @@
 // photo-cdn: serves and accepts profile photos for Dynolabs vCards.
 //
-// MVP auth model: open writes (any client can PUT to /p/<slug>) on the
-// theory that slugs are 8 random chars from [a-z2-9] = ~852B keyspace
-// and only the device that owns a slug knows it from the API response.
-// Real device-bound HMAC signing comes in v1.1.
+// Reads are public. Uploads and deletes are for the card's owner only: the
+// slug is printed on every shared card, so it proves nothing. We forward the
+// caller's credentials to vcard-api, which owns the ownership rule. vcard-api
+// itself deletes the images of a card that is gone the same way: it signs the
+// request and recognises its signature when we ask. No secret is needed here.
 
 package main
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,79 +67,9 @@ func main() {
 		mcancel()
 	}
 
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ready":true}`))
-	})
-
-	mux.HandleFunc("POST /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
-		slug := r.PathValue("slug")
-		if !validSlug(slug) {
-			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
-			return
-		}
-		// Read full body up to maxPhotoSize (image upload)
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxPhotoSize+1))
-		if err != nil {
-			http.Error(w, `{"error":"read body failed"}`, http.StatusBadRequest)
-			return
-		}
-		if len(body) > maxPhotoSize {
-			http.Error(w, `{"error":"photo larger than 8 MiB"}`, http.StatusRequestEntityTooLarge)
-			return
-		}
-		ctype := http.DetectContentType(body)
-		if !strings.HasPrefix(ctype, "image/") {
-			http.Error(w, fmt.Sprintf(`{"error":"not an image: %s"}`, ctype), http.StatusBadRequest)
-			return
-		}
-		objKey := slug + ".jpg" // we standardize on .jpg for vCard compatibility
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		_, err = mc.PutObject(ctx, bucket, objKey,
-			bytes.NewReader(body), int64(len(body)),
-			minio.PutObjectOptions{
-				ContentType:  ctype,
-				CacheControl: "public, max-age=86400",
-			})
-		if err != nil {
-			slog.Error("minio put failed", "slug", slug, "err", err)
-			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
-			return
-		}
-		// Public URL for the saved object.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"url":"https://cdn.dynolabs.io/p/%s"}`, slug)
-	})
-
-	mux.HandleFunc("GET /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
-		slug := r.PathValue("slug")
-		if !validSlug(slug) {
-			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
-			return
-		}
-		objKey := slug + ".jpg"
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		obj, err := mc.GetObject(ctx, bucket, objKey, minio.GetObjectOptions{})
-		if err != nil {
-			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-			return
-		}
-		defer obj.Close()
-		stat, err := obj.Stat()
-		if err != nil {
-			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", stat.ContentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", stat.Size))
-		_, _ = io.Copy(w, obj)
-	})
+	mux := newMux(minioStore{mc, bucket},
+		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
+		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -155,6 +88,252 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
 }
+
+// errNoPhoto means storage answered and has no such object.
+var errNoPhoto = errors.New("photo not found")
+
+type store interface {
+	Put(ctx context.Context, key, contentType string, body []byte) error
+	Get(ctx context.Context, key string) (body io.ReadCloser, contentType string, size int64, err error)
+	Delete(ctx context.Context, key string) error
+	Ready(ctx context.Context) error
+}
+
+type minioStore struct {
+	mc     *minio.Client
+	bucket string
+}
+
+func (s minioStore) Put(ctx context.Context, key, contentType string, body []byte) error {
+	_, err := s.mc.PutObject(ctx, s.bucket, key, bytes.NewReader(body), int64(len(body)),
+		minio.PutObjectOptions{ContentType: contentType, CacheControl: "public, max-age=86400"})
+	return err
+}
+
+func (s minioStore) Get(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
+	obj, err := s.mc.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, "", 0, err
+	}
+	stat, err := obj.Stat()
+	if err != nil {
+		obj.Close()
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+			err = errNoPhoto
+		}
+		return nil, "", 0, err
+	}
+	return obj, stat.ContentType, stat.Size, nil
+}
+
+// Delete succeeds when the object is already gone, as S3 does.
+func (s minioStore) Delete(ctx context.Context, key string) error {
+	return s.mc.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
+}
+
+// Ready asks for the bucket: the store answers, knows us and has it.
+func (s minioStore) Ready(ctx context.Context) error {
+	ok, err := s.mc.BucketExists(ctx, s.bucket)
+	if err == nil && !ok {
+		err = fmt.Errorf("no bucket %q", s.bucket)
+	}
+	return err
+}
+
+const (
+	readyFor     = 5 * time.Second
+	readyTimeout = 800 * time.Millisecond // a kubelet waits one second
+)
+
+// readiness reports whether the store answers. Everything we serve needs it, so
+// an unready pod only takes requests away that would fail. vcard-api does not
+// depend on us: a card is deleted all the same, and its images stay queued
+// until we confirm. The route is public, so an answer counts for readyFor.
+func readiness(photos store) http.HandlerFunc {
+	var mu sync.Mutex
+	var asked time.Time
+	var down error
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if time.Since(asked) >= readyFor {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyTimeout)
+			down = photos.Ready(ctx)
+			cancel()
+			asked = time.Now()
+			if down != nil {
+				slog.Error("storage does not answer", "err", down)
+			}
+		}
+		ready := down == nil
+		mu.Unlock()
+		if !ready {
+			http.Error(w, `{"ready":false,"store":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}
+}
+
+// ownerCheck asks vcard-api whether the caller may change the card. It
+// returns the HTTP status to answer with; anything but 204 means no.
+func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
+	client := &http.Client{Timeout: 5 * time.Second}
+	return func(r *http.Request, slug string) int {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, apiBase+"/v1/c/"+slug+"/access", nil)
+		if err != nil {
+			return http.StatusBadGateway
+		}
+		for _, k := range []string{"Authorization", "X-Device-Id"} {
+			if v := r.Header.Get(k); v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			slog.Error("owner check failed", "slug", slug, "err", err)
+			return http.StatusBadGateway
+		}
+		res.Body.Close()
+		switch res.StatusCode {
+		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+			return res.StatusCode
+		}
+		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
+		return http.StatusBadGateway
+	}
+}
+
+// newMux serves the photos under publicBase, the address they have for readers.
+func newMux(photos store, owner func(r *http.Request, slug string) int, publicBase string) *http.ServeMux {
+	publicBase = strings.TrimRight(publicBase, "/")
+	mux := http.NewServeMux()
+	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
+	mux.HandleFunc("GET /readyz", readiness(photos))
+
+	mux.HandleFunc("POST /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		if !validSlug(slug) {
+			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
+			return
+		}
+		if code := owner(r, cardSlug(slug)); code != http.StatusNoContent {
+			denied(w, code)
+			return
+		}
+		// Read full body up to maxPhotoSize (image upload)
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxPhotoSize+1))
+		if err != nil {
+			http.Error(w, `{"error":"read body failed"}`, http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxPhotoSize {
+			http.Error(w, `{"error":"photo larger than 8 MiB"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
+		ctype := http.DetectContentType(body)
+		if !strings.HasPrefix(ctype, "image/") {
+			http.Error(w, fmt.Sprintf(`{"error":"not an image: %s"}`, ctype), http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		putErr := photos.Put(ctx, objectKey(slug), ctype, body)
+		if putErr != nil {
+			slog.Error("minio put failed", "slug", slug, "err", putErr)
+		}
+		// The card may have been deleted while the photo was on its way, and
+		// its images with it: then nobody would ever remove this one. Asked
+		// even when the caller has hung up or storage reports an error,
+		// because the photo may be stored all the same.
+		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		defer cancelAfter()
+		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
+			if err := photos.Delete(after, objectKey(slug)); err != nil {
+				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
+			}
+			denied(w, http.StatusNotFound)
+			return
+		}
+		if putErr != nil {
+			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
+			return
+		}
+		// Public URL for the saved object.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"url":"%s/p/%s"}`, publicBase, slug)
+	})
+
+	mux.HandleFunc("GET /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		if !validSlug(slug) {
+			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		body, ctype, size, err := photos.Get(ctx, objectKey(slug))
+		if errors.Is(err, errNoPhoto) {
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			// Not a 404: the photo may well exist, we just cannot reach it.
+			slog.Error("minio get failed", "slug", slug, "err", err)
+			http.Error(w, `{"error":"storage unavailable"}`, http.StatusBadGateway)
+			return
+		}
+		defer body.Close()
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+		_, _ = io.Copy(w, body)
+	})
+
+	// Removes every image of a card: the profile photo and the brand logo.
+	mux.HandleFunc("DELETE /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		if !validSlug(slug) || slug != cardSlug(slug) {
+			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
+			return
+		}
+		if code := owner(r, slug); code != http.StatusNoContent {
+			denied(w, code)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		for _, s := range []string{slug, slug + "-brand"} {
+			if err := photos.Delete(ctx, objectKey(s)); err != nil {
+				slog.Error("minio delete failed", "slug", s, "err", err)
+				http.Error(w, `{"error":"delete failed"}`, http.StatusBadGateway)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
+}
+
+func denied(w http.ResponseWriter, code int) {
+	msg := map[int]string{
+		http.StatusBadRequest: "request not accepted",
+		http.StatusForbidden:  "card not owned by caller",
+		http.StatusNotFound:   "no such card",
+	}[code]
+	if msg == "" {
+		msg = "owner check unavailable"
+	}
+	http.Error(w, `{"error":"`+msg+`"}`, code)
+}
+
+// cardSlug is the card an image slug belongs to: "<slug>-brand" → "<slug>".
+func cardSlug(s string) string { return strings.TrimSuffix(s, "-brand") }
+
+// we standardize on .jpg for vCard compatibility
+func objectKey(slug string) string { return slug + ".jpg" }
 
 func validSlug(s string) bool {
 	// Slugs are server-issued base32-like strings. We also accept a

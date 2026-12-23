@@ -59,31 +59,21 @@ export async function shareVCard(card: Card, profileUrl?: string): Promise<void>
   if (card.photoUrl) {
     thumbnailBase64 = await fetchPhotoAsBase64(card.photoUrl);
   }
-  const text = buildVCard(card, { profileUrl, photoUrl: card.photoUrl, thumbnailBase64 });
+  const text = buildVCard(card, { profileUrl, photoUrl: card.photoUrl ?? undefined, thumbnailBase64 });
   const fileName = `${safe(card.name || 'vcard')}.vcf`;
-  // Log the actual vCard text we're emitting. Receiver-side re-encoding
-  // (WhatsApp, iOS Contacts re-share, etc.) can strip fields after this
-  // point, but the bytes we WRITE are captured here.
+  // Counts only: these lines end up in the server log. The file name and its
+  // address hold the person's name, so they stay out as well.
   await logStep('share-vcard.4.before-new-file', {
-    cachePath: Paths?.cache,
-    fileName,
     hasThumb: !!thumbnailBase64,
-    cardFields: {
-      name: card.name, title: card.title, company: card.company,
-      emailCount: card.emails?.length, phoneCount: card.phones?.length,
-      hasPhotoUrl: !!card.photoUrl,
-    },
-    // Photo base64 trimmed; we just want the structural fields visible.
-    rawVCard: thumbnailBase64
-      ? text.replace(/PHOTO;ENCODING=b;TYPE=JPEG:[^\r\n]+/, 'PHOTO;ENCODING=b;TYPE=JPEG:<' + thumbnailBase64.length + '-bytes>')
-      : text,
+    emailCount: card.emails?.length, phoneCount: card.phones?.length,
+    hasPhotoUrl: !!card.photoUrl,
   });
   const file = new File(Paths.cache, fileName);
-  await logStep('share-vcard.5.after-new-file', { uri: file.uri });
+  await logStep('share-vcard.5.after-new-file', {});
   if (file.exists) file.delete();
   file.create();
   file.write(text);
-  await logStep('share-vcard.6.before-shareAsync', { uri: file.uri });
+  await logStep('share-vcard.6.before-shareAsync', {});
   await Sharing.shareAsync(file.uri, {
     mimeType: 'text/vcard',
     UTI: 'public.vcard',

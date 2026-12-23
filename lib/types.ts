@@ -22,12 +22,15 @@ export type Card = {
   emails: string[];
   phones: string[];
   socials: Social[];
-  photoUrl?: string;     // face photo, on cdn.dynolabs.io (set after upload)
-  brandLogoUrl?: string; // company/brand logo, separate from face photo
+  // Pictures: an https address after the upload, a file: address before it.
+  // null = the user removed it; the server must hear that, undefined it does not.
+  photoUrl?: string | null;     // face photo, on cdn.dynolabs.io
+  brandLogoUrl?: string | null; // company/brand logo, separate from face photo
   template: CardTemplate;
   customColor?: string;  // hex, only when template === 'custom'
   deviceId?: string;     // bound at create time
   userId?: string;       // set when card is synced to a signed-in user
+  refused?: string;      // why the server did not take this new card; it is sent again after an edit
   createdAt: string | number;  // server returns ISO string; local stores epoch ms
   updatedAt: string | number;
 };

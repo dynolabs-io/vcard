@@ -15,7 +15,7 @@ UI must read like Apple Contacts:
 
 ### iOS 26 + new-arch-off + Stack modals — never wrap root in `GestureHandlerRootView`
 
-> Source: previously `~/.claude/projects/-home-openova-repos-openova-private/memory/feedback_rn_swipe_no_gesture_handler_with_modals.md` (merged here on 2026-05-21).
+> Source: previously the agent note `feedback_rn_swipe_no_gesture_handler_with_modals` (merged here on 2026-05-21).
 
 In Expo SDK 54 + RN 0.81 with new arch **disabled**, wrapping the root in `<GestureHandlerRootView>` silently breaks `presentation: 'modal'`. Modals open then auto-dismiss with no error.
 
@@ -30,7 +30,7 @@ In Expo SDK 54 + RN 0.81 with new arch **disabled**, wrapping the root in `<Gest
 
 ## Wallet pass / composite renderers — always pack ALL assets
 
-> Source: previously `~/.claude/projects/-home-openova-repos-openova-private/memory/feedback_dynolabs_wallet_always_pack_both.md` (merged here on 2026-05-21).
+> Source: previously the agent note `feedback_dynolabs_wallet_always_pack_both` (merged here on 2026-05-21).
 
 When a card has a face photo AND a brand logo, the Apple Wallet pass strip MUST show BOTH on the brand color. No Photo-OR-Logo picker.
 
@@ -62,7 +62,7 @@ Commits `a92b3de` + `9eaf9a2`. LinkedIn's `openid profile email` scope **empiric
 
 ## iogrid proxy wire format
 
-> Source: previously `~/.claude/projects/-home-openova-repos-vcard/memory/project_iogrid_proxy_phase0_wiring.md` (merged here on 2026-05-21).
+> Source: previously the agent note `project_iogrid_proxy_phase0_wiring` (merged here on 2026-05-21).
 
 Four corrections to remember before editing any iogrid integration:
 
@@ -75,14 +75,14 @@ Four corrections to remember before editing any iogrid integration:
 4. **Go client wire format: outer TLS REQUIRED before SOCKS5.** `golang.org/x/net/proxy` won't work — it dials raw TCP. Traefik fronts `proxy.iogrid.org:443` with `IngressRouteTCP HostSNI(proxy.iogrid.org)`. Client must `tls.Dial` first, then speak RFC 1928 SOCKS5 + RFC 1929 USERPASS on the `*tls.Conn`. Canonical pattern: `iogrid/examples/phase0-vcard-customer/client.go:184` `dialThroughTLSSOCKS5`. Pre-fix history: iogrid issue #265.
 
 **Other iogrid facts for this integration**:
-- pg cluster `iogrid-pg-1` in ns `iogrid` on default kubeconfig (`45.151.123.50:6443` = iogrid mothership). DBs: identity, providers, workloads, antiabuse, **billing**, telemetry.
+- pg cluster `iogrid-pg-1` in ns `iogrid` on the iogrid cluster. DBs: identity, providers, workloads, antiabuse, **billing**, telemetry.
 - `api_key` table lives in `billing`. `workspaces` lives in `identity`.
 - vcard-prod canonical `workspace_id`: `11111111-2222-3333-4444-555555555555`.
 - vcard-prod `api_key.id` (first mint, 2026-05-21): `efd20c9d-232f-43ab-96c0-b424e96f5478` — last-four `0506`, label `vcard-prod-linkedin-enrich`, tier PAYG, allowed_categories `social-intel`, geo_target `US`. Plaintext is one-time; stored only in founder's password manager. Revoke via `UPDATE api_key SET revoked_at=now() WHERE id='efd20c9d-...'` in the iogrid billing DB.
 
 ## Build / release discipline
 
-**All builds run in GitHub Actions** — never `eas build` locally. See [`RUNBOOKS.md`](RUNBOOKS.md). The corollary: a tag on `:latest` proves nothing; reproducibility is the SHA-pinned manifest in `openova-private`.
+**All builds run in GitHub Actions** — never `eas build` locally. See [`RUNBOOKS.md`](RUNBOOKS.md). The corollary: there is no `:latest` tag; reproducibility is the SHA-pinned manifest in the private deployment repository.
 
 Don't commit Go build binaries — `.gitignore` excludes `/api/services/*/<svcname>` for each of the 5 services (commit `85d932b` after one accidental 9.5 MB import).
 
@@ -94,9 +94,9 @@ Best-effort endpoints return 200-with-empty-fields on transport failure — that
 
 **Rule**: every graceful-skip surface needs a paired operator probe that fails LOUDLY on the same transport path. For the iogrid LinkedIn-vanity client, that's `make smoke-proxy` (see [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path"). For any future graceful-skip surface you ship, ship the smoke probe in the same PR.
 
-## Don't mix concerns in `openova-private` PRs
+## Don't mix concerns in deployment PRs
 
-The Flux source-of-truth repo (`openova-io/openova-private`) gets one kind of change at a time per PR:
+The private deployment repository, which Flux follows, gets one kind of change at a time per PR:
 
 - image SHA bumps, OR
 - env-var changes, OR

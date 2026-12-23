@@ -16,24 +16,28 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif" // register GIF decoder for image.Decode
-	"image/jpeg" // encoder/decoder — photo-cdn returns JPEGs; we also re-encode for the .vcf embed
+	"image/jpeg"  // encoder/decoder — photo-cdn returns JPEGs; we also re-encode for the .vcf embed
 	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/dynolabs-io/api/services/pass-signer/pkpass"
+	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/dynolabs-io/api/shared/health"
 	qrcode "github.com/skip2/go-qrcode"
 	"golang.org/x/image/font"
@@ -93,7 +97,7 @@ func renderQRPNG(content string, w, h int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	qrImg, _, err := image.Decode(bytes.NewReader(qrPNG))
+	qrImg, err := decodeImage(qrPNG)
 	if err != nil {
 		return nil, err
 	}
@@ -146,51 +150,91 @@ type card struct {
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	limitMemory()
 
 	stub := os.Getenv("PASS_SIGNER_STUB") == "1"
-	apiBase := getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")
-	passTypeID := getenv("APPLE_PASS_TYPE_ID", "pass.io.dynolabs.vcard")
-	teamID := getenv("APPLE_TEAM_ID", "77GHJHUGD4")
-	webBase := getenv("WEB_BASE", "https://dynolabs.io")
-	// Public URL base for the .vcf endpoint that the online-mode QR
-	// resolves to. The recipient's iPhone fetches this URL when they tap
-	// the URL in the iOS Camera preview; the server returns a vCard with
-	// the full-resolution photo embedded. Defaults to the production host.
-	vcfURLBase := getenv("VCARD_URL_BASE", "https://api.dynolabs.io")
-	// Wallet web-service base URL — where iOS Wallet calls back for
-	// push updates. Lives in vcard-api (which has the DB + ingress
-	// reach). Token must match WALLET_WEBSERVICE_TOKEN there.
-	walletBase := getenv("WALLET_WEBSERVICE_URL", "https://api.dynolabs.io")
-	walletToken := getenv("WALLET_WEBSERVICE_TOKEN", "")
+	s := &server{
+		apiBase:     getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc"),
+		passTypeID:  getenv("APPLE_PASS_TYPE_ID", "pass.io.dynolabs.vcard"),
+		teamID:      getenv("APPLE_TEAM_ID", "77GHJHUGD4"),
+		webBase:     getenv("WEB_BASE", "https://dynolabs.io"),
+		vcfURLBase:  getenv("VCARD_URL_BASE", "https://api.dynolabs.io"),
+		walletBase:  getenv("WALLET_WEBSERVICE_URL", "https://api.dynolabs.io"),
+		walletToken: getenv("WALLET_WEBSERVICE_TOKEN", ""),
+	}
 	certPath := getenv("APPLE_PASS_CERT_PATH", "/etc/dynolabs-apple-pass/passcert.pem")
 	keyPath := getenv("APPLE_PASS_KEY_PATH", "/etc/dynolabs-apple-pass/passkey.pem")
 	wwdrPath := getenv("APPLE_PASS_WWDR_PATH", "/etc/dynolabs-apple-pass/wwdr.pem")
 
-	var (
-		signer *pkpass.Signer
-		signMu sync.RWMutex
-	)
 	if !stub {
 		certPEM, err1 := os.ReadFile(certPath)
 		keyPEM, err2 := os.ReadFile(keyPath)
 		wwdrPEM, err3 := os.ReadFile(wwdrPath)
 		if err1 == nil && err2 == nil && err3 == nil {
-			s, err := pkpass.LoadSigner(certPEM, keyPEM, wwdrPEM)
+			signer, err := pkpass.LoadSigner(certPEM, keyPEM, wwdrPEM)
 			if err != nil {
 				slog.Error("load signer failed", "err", err)
 				os.Exit(1)
 			}
-			signer = s
+			s.signer = signer
 			slog.Info("pass-signer loaded",
 				"subject", signer.PassCert.Subject.CommonName,
 				"wwdr", signer.WWDR.Subject.CommonName)
 		} else {
 			slog.Warn("pass cert files missing — falling back to stub mode",
 				"cert_err", err1, "key_err", err2, "wwdr_err", err3)
-			stub = true
 		}
 	}
 
+	addr := getenv("LISTEN_ADDR", ":8080")
+	srv := newServer(addr, s.mux())
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", s.signer == nil, "passTypeID", s.passTypeID)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("listen failed", "err", err)
+			os.Exit(1)
+		}
+	}()
+	<-ctx.Done()
+	slog.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutCtx)
+}
+
+// limitMemory keeps the garbage of finished pictures below the 128 MiB of the
+// container. An operator who gives it more sets GOMEMLIMIT, which the Go
+// runtime has read by now.
+func limitMemory() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(100 << 20)
+	}
+}
+
+type server struct {
+	signer *pkpass.Signer // nil in stub mode: no Apple passes
+
+	apiBase    string
+	passTypeID string
+	teamID     string
+	webBase    string
+	// Public URL base for the .vcf endpoint that the online-mode QR
+	// resolves to. The recipient's iPhone fetches this URL when they tap
+	// the URL in the iOS Camera preview; the server returns a vCard with
+	// the full-resolution photo embedded. Defaults to the production host.
+	vcfURLBase string
+	// Wallet web-service base URL — where iOS Wallet calls back for
+	// push updates. Lives in vcard-api (which has the DB + ingress
+	// reach). The token must match WALLET_WEBSERVICE_TOKEN there: each
+	// pass carries one derived from it.
+	walletBase, walletToken string
+}
+
+func (s *server) mux() *http.ServeMux {
+	stub := s.signer == nil
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("pass-signer", version))
 	mux.Handle("GET /pass/healthz", health.Handler("pass-signer", version))
@@ -220,7 +264,7 @@ func main() {
 				Slug   string `json:"slug"`
 				Mode   string `json:"mode"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 				return
 			}
@@ -240,20 +284,10 @@ func main() {
 			http.Error(w, `{"error":"cardId or slug required"}`, http.StatusBadRequest)
 			return
 		}
-		// Reach-analytics emission for Wallet pass downloads. Fires
-		// fire-and-forget BEFORE the (expensive) pass build so even
-		// if the build later fails, the intent-to-add is counted.
-		// Per TBD-V07 (#13). Emission keyed by slug — when only
-		// cardID is provided the row is skipped (no slug to bucket by).
-		if slug != "" {
-			go emitScanEventPS(apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		c, err := fetchCard(ctx, apiBase, cardID, slug)
+		c, err := readCard(r.Context(), s.apiBase, cardID, slug)
 		if err != nil {
 			slog.Warn("fetch card failed", "err", err, "slug", slug, "cardId", cardID, "ua", r.UserAgent())
-			http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err), http.StatusBadGateway)
+			fail(w, `{"error":"%s"}`, err)
 			return
 		}
 		slog.Info("pass requested",
@@ -264,75 +298,42 @@ func main() {
 			"hasLogo", c.BrandLogoURL != "",
 			"ua", r.UserAgent())
 
-		// Fetch brand logo + profile photo BEFORE buildPass so the QR
-		// vCard can embed a small JPEG thumbnail of the photo (iOS Camera
-		// only saves embedded photos from a scanned QR, not remote URIs).
-		var brandLogoBytes, photoBytes []byte
-		if c.BrandLogoURL != "" && strings.HasPrefix(c.BrandLogoURL, "http") {
-			if b, err := fetchThumbnail(r.Context(), c.BrandLogoURL); err == nil && len(b) > 0 {
-				brandLogoBytes = b
-			} else if err != nil {
-				slog.Warn("brand logo fetch failed", "err", err, "url", c.BrandLogoURL)
+		out, err := answer(r.Context(), c, mode, func(turn string) ([]byte, bool, error) {
+			pictures, whole := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
+			pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
+			if s.walletToken != "" {
+				pass.WebServiceURL = s.walletBase
+				pass.AuthenticationToken = assertion.WalletToken(s.walletToken, pass.SerialNumber)
 			}
-		}
-		if c.PhotoURL != "" && strings.HasPrefix(c.PhotoURL, "http") {
-			if p, err := fetchThumbnail(r.Context(), c.PhotoURL); err == nil && len(p) > 0 {
-				photoBytes = p
-			} else if err != nil {
-				slog.Warn("photo fetch failed", "err", err, "url", c.PhotoURL)
+			done, ok := drawing.take(r.Context(), turn)
+			if !ok {
+				return nil, false, errBusy
 			}
-		}
-
-		pass := buildPass(c, passTypeID, teamID, webBase, vcfURLBase, mode)
-		if walletToken != "" {
-			pass.WebServiceURL = walletBase
-			pass.AuthenticationToken = walletToken
-		}
-
-		// Apple's "logo" header slot (top-left of the pass) is a small
-		// rectangular chip rendered ABOVE the strip. The "icon" is a
-		// square (29pt) shown wherever the pass appears in lists /
-		// lock-screen.
-		//
-		// Build 147: logo.png is now a TRANSPARENT 1×1 placeholder so
-		// Apple's header tile renders nothing — the strip carries the
-		// only company-logo glyph (small, top-left of the strip), which
-		// is what the founder standardized. icon.png keeps the brand
-		// logo so lock-screen/list rows still identify the pass.
-		iconAsset := iconPNG(87, c.Template, c.CustomColor)
-		if len(brandLogoBytes) > 0 {
-			if ic, err := fitLogoToTile(brandLogoBytes, 87, 87, c); err == nil {
-				iconAsset = ic
+			defer done()
+			assets := passAssets(c, pictures[0], pictures[1])
+			done()
+			out, err := s.signer.Build(pass, assets)
+			if err != nil {
+				slog.Error("build pass failed", "err", err)
+				err = errSign
 			}
+			return out, whole, err
+		})
+		// Reach-analytics emission for Wallet pass downloads, fire and
+		// forget. Also when the build failed, so the intent-to-add is
+		// counted, but not for a caller who is asked to come back.
+		// Per TBD-V07 (#13). Emission keyed by slug — when only
+		// cardID is provided the row is skipped (no slug to bucket by).
+		if slug != "" && err != errBusy {
+			reportScan(s.apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
 		}
-		assets := map[string][]byte{
-			"icon.png":    iconAsset,
-			"icon@2x.png": iconAsset,
-			"icon@3x.png": iconAsset,
-			"logo.png":    transparent1x1PNG,
-			"logo@2x.png": transparent1x1PNG,
-		}
-
-		// The strip is the ONE composite image. It always packs both the
-		// face photo AND the company logo on a brand-color background so
-		// every pass uses the full canvas — no more empty space, no more
-		// either/or.
-		if s, err := renderHeroStrip(c, photoBytes, brandLogoBytes, 1125, 432); err == nil {
-			assets["strip.png"] = s
-			assets["strip@2x.png"] = s
-		}
-
-		signMu.RLock()
-		defer signMu.RUnlock()
-		out, err := signer.Build(pass, assets)
 		if err != nil {
-			slog.Error("build pass failed", "err", err)
-			http.Error(w, `{"error":"sign failed"}`, http.StatusInternalServerError)
+			fail(w, `{"error":"%s"}`, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.pkpass")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pkpass"`, c.Slug))
-		_, _ = w.Write(out)
+		sending.send(w, r, out)
 	}
 	mux.HandleFunc("GET /pass/apple", applePass)
 	mux.HandleFunc("POST /pass/apple", applePass)
@@ -357,76 +358,124 @@ func main() {
 			http.Error(w, "slug required", http.StatusBadRequest)
 			return
 		}
-		// Fire-and-forget reach-analytics emission. /v/<slug> is the
-		// Wallet-pass QR target — a hit here means the recipient scanned.
-		// Bucket = "vcf" (response is a downloadable .vcf attachment).
-		go emitScanEventPS(apiBase, slug, "vcf", r.Header.Get("User-Agent"))
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		c, err := fetchCard(ctx, apiBase, "", slug)
+		c, err := readCard(r.Context(), s.apiBase, "", slug)
 		if err != nil {
 			slog.Warn("vcf fetch card failed", "err", err, "slug", slug, "ua", r.UserAgent())
-			http.Error(w, "card not found", http.StatusNotFound)
+			fail(w, "%s", err)
 			return
 		}
-		// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
-		// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
-		// pixels rendered), and the .vcf response is still tiny by web
-		// standards.
-		var photoEmbed []byte
-		if c.PhotoURL != "" && strings.HasPrefix(c.PhotoURL, "http") {
-			if raw, err := fetchThumbnail(r.Context(), c.PhotoURL); err == nil && len(raw) > 0 {
+		body, err := answer(r.Context(), c, "contact file", func(turn string) ([]byte, bool, error) {
+			// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
+			// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
+			// pixels rendered), and the .vcf response is still tiny by web
+			// standards.
+			var photoEmbed []byte
+			pictures, whole := fetchPictures(r.Context(), c.PhotoURL)
+			if raw := pictures[0]; raw != nil {
+				done, ok := drawing.take(r.Context(), turn)
+				if !ok {
+					return nil, false, errBusy
+				}
+				defer done()
 				if enc, err := reencodeJPEG(raw, 512, 70); err == nil {
 					photoEmbed = enc
 				} else {
 					slog.Warn("vcf photo reencode failed", "err", err)
 				}
-			} else if err != nil {
-				slog.Warn("vcf photo fetch failed", "err", err, "url", c.PhotoURL)
 			}
+			return []byte(buildVCardWithEmbeddedPhoto(c, s.webBase, photoEmbed)), whole, nil
+		})
+		if err != nil {
+			fail(w, "%s", err)
+			return
 		}
-		body := buildVCardWithEmbeddedPhoto(c, webBase, photoEmbed)
+		// Fire-and-forget reach-analytics emission. /v/<slug> is the
+		// Wallet-pass QR target — a hit here means the recipient scanned.
+		// Bucket = "vcf" (response is a downloadable .vcf attachment).
+		reportScan(s.apiBase, slug, "vcf", r.Header.Get("User-Agent"))
 		w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))
 		w.Header().Set("Cache-Control", "private, max-age=60")
-		_, _ = w.Write([]byte(body))
-		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", len(photoEmbed) > 0, "bytes", len(body))
+		sending.send(w, r, body)
+		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", c.PhotoURL != "", "bytes", len(body))
 	})
 
 	mux.HandleFunc("POST /pass/google", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"stub-mode: Google Wallet issuer not yet provisioned"}`, http.StatusServiceUnavailable)
 	})
-
-	addr := getenv("LISTEN_ADDR", ":8080")
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", stub, "passTypeID", passTypeID)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("listen failed", "err", err)
-			os.Exit(1)
-		}
-	}()
-	<-ctx.Done()
-	slog.Info("shutting down")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutCtx)
+	return mux
 }
 
-// fitToCanvas resizes/crops src image bytes to fit exactly w×h pixels,
-// preserving aspect with a center-cover crop. Returns PNG bytes.
+// passAssets draws the pictures of a pass. The caller has the turn to draw.
+func passAssets(c *card, photoBytes, brandLogoBytes []byte) map[string][]byte {
+	// Apple's "logo" header slot (top-left of the pass) is a small
+	// rectangular chip rendered ABOVE the strip. The "icon" is a
+	// square (29pt) shown wherever the pass appears in lists /
+	// lock-screen.
+	//
+	// Build 147: logo.png is now a TRANSPARENT 1×1 placeholder so
+	// Apple's header tile renders nothing — the strip carries the
+	// only company-logo glyph (small, top-left of the strip), which
+	// is what the founder standardized. icon.png keeps the brand
+	// logo so lock-screen/list rows still identify the pass.
+	iconAsset := iconPNG(87, c.Template, c.CustomColor)
+	logo, _ := decodeImage(brandLogoBytes) // once for both: it can be costly
+	if logo != nil {
+		if ic, err := fitLogoToTile(logo, 87, 87, c); err == nil {
+			iconAsset = ic
+		}
+	}
+	assets := map[string][]byte{
+		"icon.png":    iconAsset,
+		"icon@2x.png": iconAsset,
+		"icon@3x.png": iconAsset,
+		"logo.png":    transparent1x1PNG,
+		"logo@2x.png": transparent1x1PNG,
+	}
+
+	// The strip is the ONE composite image. It always packs both the
+	// face photo AND the company logo on a brand-color background so
+	// every pass uses the full canvas — no more empty space, no more
+	// either/or.
+	if strip, err := renderHeroStrip(c, photoBytes, logo, 1125, 432); err == nil {
+		assets["strip.png"] = strip
+		assets["strip@2x.png"] = strip
+	}
+	return assets
+}
+
+// reporting has a slot for each scan report under way, reports one for each
+// that waits as well.
+var (
+	reporting = make(chan struct{}, 16)
+	reports   = make(chan struct{}, 1000)
+)
+
+// reportScan sends the report in the background, sixteen at a time. When a
+// thousand wait, vcard-api hangs: a lost count is better than a full memory.
+func reportScan(apiBase, slug, kind, userAgent string) {
+	family := uaFamilyPS(userAgent) // short, the header may not be
+	select {
+	case reports <- struct{}{}:
+		go func() {
+			defer func() { <-reports }()
+			reporting <- struct{}{}
+			defer func() { <-reporting }()
+			emitScanEventPS(apiBase, slug, kind, family)
+		}()
+	default:
+	}
+}
+
 // emitScanEventPS — fire-and-forget POST to vcard-api's internal
 // scan-events sink. Per TBD-V05 / §-3 reach-analytics. No PII over the
 // wire: User-Agent is bucketed via uaFamilyPS before leaving this
 // process. City/country resolution deferred. Failure is logged, never
 // surfaced to the caller's response.
-func emitScanEventPS(apiBase, slug, kind, userAgent string) {
+func emitScanEventPS(apiBase, slug, kind, uaFamily string) {
 	body := fmt.Sprintf(`{"targetSlug":%q,"kind":%q,"uaFamily":%q}`,
-		slug, kind, uaFamilyPS(userAgent))
+		slug, kind, uaFamily)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", apiBase+"/v1/internal/scan-events", strings.NewReader(body))
@@ -470,8 +519,55 @@ func uaFamilyPS(ua string) string {
 	}
 }
 
+// maxPixels is LinkedIn's largest photo. The app uploads 512×512. A side has a
+// limit of its own, because the decoder works on whole blocks: 17 by 37,647
+// pixels cost it twice as much as 800 by 800.
+const (
+	maxPixels = 800 * 800
+	maxSide   = 2000
+)
+
+// decodeImage reads a picture somebody else chose. The size in its header is
+// checked first: the decoder reserves memory for all of it before it reads a
+// pixel, and a file of 70 bytes can announce more than any machine has. Then
+// what makes a JPEG costly: four colours, which are for printers, and scans.
+func decodeImage(b []byte) (image.Image, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > maxSide || cfg.Width > maxPixels/cfg.Height {
+		return nil, fmt.Errorf("refusing a picture of %d by %d pixels", cfg.Width, cfg.Height)
+	}
+	if format == "jpeg" && (cfg.ColorModel == color.CMYKModel || bytes.Count(b, startOfScan) > maxScans(b)) {
+		return nil, errors.New("refusing a picture with four colours or too many scans")
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	return img, err
+}
+
+var startOfScan = []byte{0xFF, 0xDA}
+
+// maxScans is what programs write into a JPEG and some more. A progressive one
+// has 10 as a rule, any other has one, or one for each colour. Each scan costs
+// the decoder a walk over the whole picture, and the file as little as 12
+// bytes: 500 KB of them kept it busy for two minutes.
+func maxScans(b []byte) int {
+	for i := 2; i+4 <= len(b) && b[i] == 0xFF; i += 2 + int(binary.BigEndian.Uint16(b[i+2:])) {
+		switch marker := b[i+1]; {
+		case marker == 0xC2: // the frame is progressive
+			return 20
+		case marker < 0xC0 || marker&0xF8 == 0xD0 || marker == 0xFF: // has no length
+			return 4
+		}
+	}
+	return 4
+}
+
+// fitToCanvas resizes/crops src image bytes to fit exactly w×h pixels,
+// preserving aspect with a center-cover crop. Returns PNG bytes.
 func fitToCanvas(src []byte, w, h int) ([]byte, error) {
-	srcImg, _, err := image.Decode(bytes.NewReader(src))
+	srcImg, err := decodeImage(src)
 	if err != nil {
 		return nil, err
 	}
@@ -514,11 +610,7 @@ func fitToCanvas(src []byte, w, h int) ([]byte, error) {
 // brand color as background. Aspect-preserved fit (no crop). Used for
 // the Apple Wallet header icon + logo slots so the company brand shows
 // in pass lists / lock-screen notifications.
-func fitLogoToTile(src []byte, w, h int, c *card) ([]byte, error) {
-	srcImg, _, err := image.Decode(bytes.NewReader(src))
-	if err != nil {
-		return nil, err
-	}
+func fitLogoToTile(srcImg image.Image, w, h int, c *card) ([]byte, error) {
 	br, bg, bb := hexToRGB(brandColorHex(c))
 	canvas := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -582,19 +674,19 @@ func brandColorHex(c *card) string {
 // renderHeroStrip composes the front banner of the Wallet pass.
 //
 // Build 147 layout (founder-picked option 2 + blank-header):
-//   • Brand-color background fills the full 1125×432 canvas.
-//   • Small company logo glyph top-left of the strip (the ONE place
+//   - Brand-color background fills the full 1125×432 canvas.
+//   - Small company logo glyph top-left of the strip (the ONE place
 //     the brand logo appears now — Apple's header tile is blanked
 //     via a 1×1 transparent logo.png).
-//   • Photo medallion CENTERED horizontally, sits in upper area.
-//   • Below the medallion, 3 CENTERED lines:
-//       NAME    (big bold)
-//       Title   (medium)
-//       Company (medium)
-//   • Foreground text color picked by luma for readability.
-//   • Apple's auxiliaryFields still carry Phone/Email below the strip
+//   - Photo medallion CENTERED horizontally, sits in upper area.
+//   - Below the medallion, 3 CENTERED lines:
+//     NAME    (big bold)
+//     Title   (medium)
+//     Company (medium)
+//   - Foreground text color picked by luma for readability.
+//   - Apple's auxiliaryFields still carry Phone/Email below the strip
 //     (those need to stay tappable for tel:/mailto:).
-func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, error) {
+func renderHeroStrip(c *card, photoBytes []byte, logo image.Image, w, h int) ([]byte, error) {
 	br, bg, bb := hexToRGB(brandColorHex(c))
 	canvas := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -604,7 +696,6 @@ func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, e
 	}
 
 	hasPhoto := len(photoBytes) > 0
-	hasLogo := len(logoBytes) > 0
 	fg := readableFG(br, bg, bb)
 	fgSoft := softFG(br, bg, bb)
 
@@ -623,12 +714,12 @@ func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, e
 
 	// Small company logo top-left — moved HIGHER (founder said it had
 	// drifted down) and slightly larger so it's not lost.
-	if hasLogo {
-		logoBoxH := h * 16 / 100 // ~70 on 432 (was ~60)
-		logoBoxW := w * 13 / 100 // ~146 on 1125 (was ~124)
+	if logo != nil {
+		logoBoxH := h * 16 / 100  // ~70 on 432 (was ~60)
+		logoBoxW := w * 13 / 100  // ~146 on 1125 (was ~124)
 		logoInsetY := h * 1 / 100 // ~4 — tight to top edge
 		logoInsetX := w * 1 / 100 // ~12 — tight to left edge
-		drawLogoFit(canvas, logoBytes, logoInsetX, logoInsetY, logoBoxW, logoBoxH)
+		drawLogoFit(canvas, logo, logoInsetX, logoInsetY, logoBoxW, logoBoxH)
 	}
 
 	// 3 centered text lines BELOW the medallion — BIGGER fonts so they
@@ -656,6 +747,9 @@ func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, e
 	return buf.Bytes(), nil
 }
 
+// maxDrawn is far more letters than fit on one line of the strip.
+const maxDrawn = 200
+
 // drawTextCentered renders text horizontally centered within the
 // rectangle (x, y, x+w). Truncates with an ellipsis when too wide.
 func drawTextCentered(canvas *image.NRGBA, s string, ttf *opentype.Font, size float64, x, y, w int, fg color.NRGBA) {
@@ -674,12 +768,16 @@ func drawTextCentered(canvas *image.NRGBA, s string, ttf *opentype.Font, size fl
 		Src:  image.NewUniform(fg),
 		Face: face,
 	}
-	display := s
+	// Measuring takes time for every letter and every try, so a text far
+	// beyond what fits is cut before the first one.
+	runes := []rune(s)
+	runes = runes[:min(len(runes), maxDrawn)]
+	display := string(runes)
 	if d.MeasureString(display).Round() > w {
-		for len(display) > 1 && d.MeasureString(display+"…").Round() > w {
-			display = display[:len(display)-1]
+		for len(runes) > 1 && d.MeasureString(string(runes)+"…").Round() > w {
+			runes = runes[:len(runes)-1]
 		}
-		display += "…"
+		display = string(runes) + "…"
 	}
 	textW := d.MeasureString(display).Round()
 	startX := x + (w-textW)/2
@@ -710,14 +808,10 @@ func softFG(r, g, b uint8) color.NRGBA {
 	return color.NRGBA{R: 0x0B, G: 0x0B, B: 0x0F, A: 0xB3}
 }
 
-// drawLogoFit fits the logo bytes inside (ox, oy, w, h) preserving aspect.
+// drawLogoFit fits the logo inside (ox, oy, w, h) preserving aspect.
 // Transparent pixels (a < 16) are skipped so the brand color shows through.
-func drawLogoFit(canvas *image.NRGBA, logoBytes []byte, ox, oy, w, h int) {
+func drawLogoFit(canvas *image.NRGBA, logoImg image.Image, ox, oy, w, h int) {
 	if w <= 0 || h <= 0 {
-		return
-	}
-	logoImg, _, err := image.Decode(bytes.NewReader(logoBytes))
-	if err != nil {
 		return
 	}
 	lw, lh := logoImg.Bounds().Dx(), logoImg.Bounds().Dy()
@@ -757,7 +851,7 @@ func drawLogoFit(canvas *image.NRGBA, logoBytes []byte, ox, oy, w, h int) {
 // ring (12px) frames the photo for medallion contrast against any brand
 // color background.
 func drawCircularPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, diam int) {
-	photoImg, _, err := image.Decode(bytes.NewReader(photoBytes))
+	photoImg, err := decodeImage(photoBytes)
 	if err != nil {
 		return
 	}
@@ -789,8 +883,8 @@ func drawCircularPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, diam int)
 			}
 			// Photo inside the ring, scaled to (radius-ring)*2 source range.
 			inDiam := diam - 2*ring
-			sx := sx0 + ((x - ring) * sz) / inDiam
-			sy := sy0 + ((y - ring) * sz) / inDiam
+			sx := sx0 + ((x-ring)*sz)/inDiam
+			sy := sy0 + ((y-ring)*sz)/inDiam
 			if sx < 0 || sx >= sw || sy < 0 || sy >= sh {
 				continue
 			}
@@ -805,7 +899,7 @@ func drawCircularPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, diam int)
 // coverDrawPhoto blits a center-cover-cropped photo onto canvas at (ox, oy,
 // w, h). The photo fills the rectangle exactly, cropping the longer axis.
 func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
-	srcImg, _, err := image.Decode(bytes.NewReader(photoBytes))
+	srcImg, err := decodeImage(photoBytes)
 	if err != nil {
 		return
 	}
@@ -834,40 +928,66 @@ func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
 	}
 }
 
-// fetchThumbnail downloads the user's profile photo for embedding in the
-// pass bundle. Best-effort — if it fails, the pass still generates but
-// without the thumbnail. The photo-cdn returns the source bytes; we pass
-// them through (PNG container preferred for thumbnail.png filename, but
-// JPG inside a .png file works too — Wallet auto-detects).
-func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+// What a caller may learn of a failure. Anything else is trouble between us
+// and vcard-api, whose details stay in the log.
+var (
+	errNoCard = errors.New("card not found") // vcard-api answered and has none
+	errBusy   = errors.New("busy, please try again")
+	errSign   = errors.New("sign failed")
+)
+
+// fail answers with the cause, put into form.
+func fail(w http.ResponseWriter, form string, err error) {
+	status := http.StatusBadGateway
+	switch err {
+	case errNoCard:
+		status = http.StatusNotFound
+	case errBusy:
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "5")
+	case errSign:
+		status = http.StatusInternalServerError
+	default:
+		err = errors.New("card service unavailable")
+	}
+	http.Error(w, fmt.Sprintf(form, err), status)
+}
+
+// asking bounds the calls to vcard-api, which come before a place in work: an
+// answer at hand needs none, and names without a card must not take any.
+var asking = make(chan struct{}, 16)
+
+func readCard(ctx context.Context, apiBase, id, slug string) (*card, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
+	select {
+	case asking <- struct{}{}:
+		defer func() { <-asking }()
+		return fetchCard(ctx, apiBase, id, slug)
+	case <-ctx.Done():
+		return nil, errBusy
 	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("photo-cdn %d", res.StatusCode)
-	}
-	// Cap at 500KB — Wallet rejects passes over ~640KB total.
-	return io.ReadAll(io.LimitReader(res.Body, 500*1024))
 }
 
 func fetchCard(ctx context.Context, apiBase, id, slug string) (*card, error) {
-	url := apiBase
+	target := apiBase
 	if id != "" {
-		url += "/v1/cards/" + id
+		target += "/v1/cards/" + url.PathEscape(id)
 	} else {
-		url += "/v1/c/" + slug
+		target += "/v1/c/" + url.PathEscape(slug)
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+	if err != nil {
+		return nil, err
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("vcard-api fetch: %w", err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return nil, errNoCard
+	}
 	if res.StatusCode != 200 {
 		body, _ := io.ReadAll(res.Body)
 		return nil, fmt.Errorf("vcard-api %d: %s", res.StatusCode, string(body))
@@ -991,10 +1111,10 @@ func buildPass(c *card, passTypeID, teamID, webBase, vcfURLBase, mode string) pk
 
 // buildVCardText serializes the OFFLINE-mode vCard 3.0 string.
 //
-//   • N (structured name) — iOS Camera uses N for the saved contact name
+//   - N (structured name) — iOS Camera uses N for the saved contact name
 //     (fallback to ORG would name the contact "Dynolabs").
-//   • URLs carry TYPE=WORK so iOS labels them "work" not "homepage".
-//   • NO PHOTO line: iOS Camera does not fetch remote URIs from a scanned
+//   - URLs carry TYPE=WORK so iOS labels them "work" not "homepage".
+//   - NO PHOTO line: iOS Camera does not fetch remote URIs from a scanned
 //     QR (verified — gets initials avatar), and embedding base64 here
 //     would make the QR unreadable. Offline mode is text-only by design.
 //     For photo-on-save, use the online-mode QR which resolves to the
@@ -1078,7 +1198,7 @@ func foldVCardLine(line string) string {
 // Used by the /v/<slug>.vcf endpoint to size the embedded photo
 // appropriately — full-res on contact detail but not multi-MB.
 func reencodeJPEG(src []byte, size int, quality int) ([]byte, error) {
-	srcImg, _, err := image.Decode(bytes.NewReader(src))
+	srcImg, err := decodeImage(src)
 	if err != nil {
 		return nil, err
 	}

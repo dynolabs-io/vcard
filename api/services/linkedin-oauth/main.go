@@ -9,7 +9,12 @@
 //      then redirect the browser to a tiny https URL that just renders
 //      "you can close this".
 //   4. ASWebAuthenticationSession detects the redirect scheme and closes.
-//      App calls /oauth/linkedin/result?state= → returns the profile JSON.
+//      App calls /oauth/linkedin/result?state=&code= → returns the profile
+//      JSON plus a signed assertion that vcard-api accepts for sign-in.
+//
+// The code is minted at the callback and travels only in the redirect to the
+// app. Whoever started the flow knows the state, so state alone would let
+// them send someone else the LinkedIn link and collect that person's sign-in.
 //
 // We do NOT shove a base64-encoded profile into the redirect URL anymore —
 // that triggered LinkedIn's anti-abuse "check your LinkedIn app" interstitial
@@ -22,6 +27,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,28 +43,69 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/dynolabs-io/api/shared/health"
 )
 
 var version = "dev"
 
+// appRedirect is the only place a finished sign-in may be sent.
+const appRedirect = "dynolabs-vcard://oauth/linkedin"
+
 type stateEntry struct {
-	redirect string         // app's deep-link, e.g. dynolabs-vcard://oauth/linkedin
+	redirect string // app's deep-link, always appRedirect
+	code     string // one-time proof that the caller received the redirect
 	profile  *linkedInProfile
 	expires  time.Time
 }
+
+// Anyone can start a sign-in, so what is kept for one is bounded: all of them
+// together stay below 20 MB.
+const (
+	maxState = 128 // the app sends 32 characters
+	maxOpen  = 50_000
+	stateTTL = 10 * time.Minute
+)
 
 type stateStore struct {
 	mu sync.Mutex
 	m  map[string]*stateEntry
 }
 
-func (s *stateStore) put(state, redirect string, ttl time.Duration) {
+func newStateStore() *stateStore { return &stateStore{m: map[string]*stateEntry{}} }
+
+// put opens a sign-in. It refuses when too many are open already.
+func (s *stateStore) put(state, redirect string, ttl time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[state] = &stateEntry{redirect: redirect, expires: time.Now().Add(ttl)}
+	if _, known := s.m[state]; !known && len(s.m) >= maxOpen {
+		return false
+	}
+	// Cloned: a value cut out of the request would keep all of its address,
+	// up to a megabyte, in memory for as long as the entry lives.
+	s.m[strings.Clone(state)] = &stateEntry{redirect: strings.Clone(redirect), expires: time.Now().Add(ttl)}
+	return true
+}
+
+// clean removes what has expired, every minute until ctx ends.
+func (s *stateStore) clean(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.sweep(time.Now())
+		}
+	}
+}
+
+func (s *stateStore) sweep(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, v := range s.m {
-		if time.Now().After(v.expires) {
+		if now.After(v.expires) {
 			delete(s.m, k)
 		}
 	}
@@ -73,7 +122,7 @@ func (s *stateStore) get(state string) (*stateEntry, bool) {
 	return v, true
 }
 
-func (s *stateStore) setProfile(state string, p *linkedInProfile) bool {
+func (s *stateStore) setProfile(state, code string, p *linkedInProfile) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.m[state]
@@ -81,18 +130,22 @@ func (s *stateStore) setProfile(state string, p *linkedInProfile) bool {
 		return false
 	}
 	v.profile = p
+	v.code = code
 	return true
 }
 
-func (s *stateStore) takeProfile(state string) (*linkedInProfile, string, bool) {
+func (s *stateStore) takeProfile(state, code string) (*linkedInProfile, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.m[state]
-	if !ok || v.profile == nil {
-		return nil, "", false
+	if !ok || v.profile == nil || time.Now().After(v.expires) {
+		return nil, false
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(v.code)) != 1 {
+		return nil, false
 	}
 	delete(s.m, state)
-	return v.profile, v.redirect, true
+	return v.profile, true
 }
 
 type linkedInProfile struct {
@@ -108,6 +161,8 @@ type linkedInProfile struct {
 	// `profile` URL claim. Empty when LinkedIn ships neither — the
 	// downstream iogrid LinkedIn-vanity enrichment then no-ops gracefully.
 	Vanity string `json:"vanity,omitempty"`
+	// Assertion is the signed form of this identity; see shared/assertion.
+	Assertion string `json:"assertion,omitempty"`
 }
 
 // userinfoRaw mirrors every claim we care about from LinkedIn's
@@ -133,8 +188,46 @@ func main() {
 	callbackURL := getenv("LINKEDIN_CALLBACK_URL", "https://api.dynolabs.io/oauth/linkedin/callback")
 	stub := clientID == "" || clientSecret == ""
 
-	store := &stateStore{m: map[string]*stateEntry{}}
+	// The same secret vcard-api signs sessions with. Without it the profile
+	// can still prefill a card, but nobody can sign in with LinkedIn.
+	var assertionKey []byte
+	if secret, err := hex.DecodeString(os.Getenv("VCARD_HMAC_SECRET")); err != nil {
+		slog.Error("VCARD_HMAC_SECRET must be hex", "err", err)
+		os.Exit(1)
+	} else if len(secret) == 0 {
+		slog.Error("VCARD_HMAC_SECRET not set — LinkedIn sign-in is disabled")
+	} else {
+		assertionKey = assertion.DeriveKey(secret)
+	}
 
+	store := newStateStore()
+	mux := newMux(store, stub, clientID, callbackURL, assertionKey,
+		func(ctx context.Context, code string) (*linkedInProfile, error) {
+			return exchangeAndFetch(ctx, clientID, clientSecret, callbackURL, code)
+		})
+
+	addr := getenv("LISTEN_ADDR", ":8080")
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go store.clean(ctx)
+	go func() {
+		slog.Info("linkedin-oauth listening", "addr", addr, "version", version, "stub", stub, "callback", callbackURL)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("listen failed", "err", err)
+			os.Exit(1)
+		}
+	}()
+	<-ctx.Done()
+	slog.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutCtx)
+}
+
+func newMux(store *stateStore, stub bool, clientID, callbackURL string, assertionKey []byte,
+	exchange func(ctx context.Context, code string) (*linkedInProfile, error)) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("linkedin-oauth", version))
 	mux.Handle("GET /oauth/healthz", health.Handler("linkedin-oauth", version))
@@ -156,7 +249,19 @@ func main() {
 			http.Error(w, `{"error":"state and redirect required"}`, http.StatusBadRequest)
 			return
 		}
-		store.put(state, redirect, 10*time.Minute)
+		if len(state) > maxState {
+			http.Error(w, `{"error":"state too long"}`, http.StatusBadRequest)
+			return
+		}
+		if redirect != appRedirect {
+			http.Error(w, `{"error":"redirect not allowed"}`, http.StatusBadRequest)
+			return
+		}
+		if !store.put(state, redirect, stateTTL) {
+			slog.Error("too many open sign-ins", "limit", maxOpen)
+			http.Error(w, `{"error":"too many sign-ins, try again in a few minutes"}`, http.StatusServiceUnavailable)
+			return
+		}
 		params := url.Values{}
 		params.Set("response_type", "code")
 		params.Set("client_id", clientID)
@@ -190,38 +295,48 @@ func main() {
 			return
 		}
 
-		profile, err := exchangeAndFetch(r.Context(), clientID, clientSecret, callbackURL, code)
+		profile, err := exchange(r.Context(), code)
 		if err != nil {
 			slog.Error("linkedin exchange failed", "err", err)
 			http.Error(w, `{"error":"linkedin exchange failed"}`, http.StatusBadGateway)
 			return
 		}
-		store.setProfile(state, profile)
+		var nonce [16]byte
+		_, _ = rand.Read(nonce[:])
+		resultCode := hex.EncodeToString(nonce[:])
+		store.setProfile(state, resultCode, profile)
 
-		// Redirect to the app's deep-link with NOTHING in the URL except
-		// the state. The app uses state to claim the profile via
+		// Redirect to the app's deep-link with only the state and the
+		// one-time code. The app trades both for the profile via
 		// /oauth/linkedin/result. URL stays short → no LinkedIn
 		// "check your LinkedIn app" interstitial.
-		sep := "?"
-		if strings.Contains(entry.redirect, "?") {
-			sep = "&"
-		}
-		final := entry.redirect + sep + "state=" + url.QueryEscape(state)
+		final := entry.redirect + "?state=" + url.QueryEscape(state) + "&code=" + resultCode
 		http.Redirect(w, r, final, http.StatusFound)
 	})
 
 	// App polls this once after the auth session closes. Returns the
-	// profile JSON exactly once per state, then deletes the entry.
+	// profile JSON exactly once per state, then deletes the entry. Needs the
+	// code from the redirect as well as the state.
 	mux.HandleFunc("GET /oauth/linkedin/result", func(w http.ResponseWriter, r *http.Request) {
 		state := r.URL.Query().Get("state")
 		if state == "" {
 			http.Error(w, `{"error":"state required"}`, http.StatusBadRequest)
 			return
 		}
-		profile, _, ok := store.takeProfile(state)
+		profile, ok := store.takeProfile(state, r.URL.Query().Get("code"))
 		if !ok {
 			http.Error(w, `{"error":"not ready or already claimed"}`, http.StatusNotFound)
 			return
+		}
+		if len(assertionKey) > 0 {
+			tok, err := assertion.Sign(assertionKey, assertion.LinkedIn{
+				Sub: profile.Sub, Name: profile.Name, Email: profile.Email,
+				Picture: profile.Picture, Vanity: profile.Vanity,
+			}, time.Now())
+			if err != nil {
+				slog.Error("sign assertion failed", "err", err)
+			}
+			profile.Assertion = tok
 		}
 		// Field-presence logging just before emission to client.
 		slog.Info("linkedin result emitted to client",
@@ -235,23 +350,7 @@ func main() {
 		_ = json.NewEncoder(w).Encode(profile)
 	})
 
-	addr := getenv("LISTEN_ADDR", ":8080")
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		slog.Info("linkedin-oauth listening", "addr", addr, "version", version, "stub", stub, "callback", callbackURL)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("listen failed", "err", err)
-			os.Exit(1)
-		}
-	}()
-	<-ctx.Done()
-	slog.Info("shutting down")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutCtx)
+	return mux
 }
 
 func exchangeAndFetch(ctx context.Context, clientID, clientSecret, callbackURL, code string) (*linkedInProfile, error) {

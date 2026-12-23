@@ -16,8 +16,8 @@
 //
 // Both flows use ASWebAuthenticationSession (via expo-web-browser).
 // User signs into LinkedIn in an in-app Safari sheet; on success
-// the sheet auto-closes and we receive a deep-link with `state`.
-// We then poll /oauth/linkedin/result?state= for the profile JSON.
+// the sheet auto-closes and we receive a deep-link with `state` + `code`.
+// We then call /oauth/linkedin/result?state=&code= for the profile JSON.
 
 import * as WebBrowser from 'expo-web-browser';
 import { config } from './config';
@@ -34,6 +34,8 @@ export type LinkedInProfile = {
   // `profile` URL in /v2/userinfo. Powers vcard-api's LinkedIn-via-iogrid
   // enrichment fallback for the user's own email.
   vanity?: string;
+  // Signed by linkedin-oauth; the only thing vcard-api accepts for sign-in.
+  assertion?: string;
 };
 
 const DEEPLINK_PREFIX = 'dynolabs-vcard://oauth/linkedin';
@@ -121,11 +123,14 @@ export async function connectLinkedIn(): Promise<LinkedInOutcome> {
   if (result.type !== 'success') {
     return { ok: false, reason: 'cancel' };
   }
-  // Server has now redirected the user's browser to <DEEPLINK_PREFIX>?state=...
-  // and the auth session is closed. Poll for the profile.
+  // Server has now redirected the user's browser to
+  // <DEEPLINK_PREFIX>?state=...&code=... and the auth session is closed.
+  // The code proves this device received the redirect.
+  const code = /[?&]code=([0-9a-f]+)/.exec(result.url)?.[1];
+  if (!code) return { ok: false, reason: 'error', message: 'no code in redirect' };
   try {
     const res = await fetch(
-      `${apiBase}/oauth/linkedin/result?state=${encodeURIComponent(state)}`,
+      `${apiBase}/oauth/linkedin/result?state=${encodeURIComponent(state)}&code=${code}`,
     );
     if (!res.ok) {
       const body = await res.text();

@@ -6,7 +6,7 @@ Polyglot monorepo — the Expo / React Native mobile app at the root, the Go bac
 
 - **Mobile**: Expo SDK 54, React Native 0.81, TypeScript, expo-router, react-native-mmkv, react-native-qrcode-svg, expo-camera. Bundle ID `io.dynolabs.vcard`.
 - **Backend**: 5 Go microservices in `api/services/` aggregated via `api/go.work` — `vcard-api`, `pass-signer`, `photo-cdn`, `linkedin-oauth`, `web-profile`. Distroless static binaries published as `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`.
-- **Deploy**: Flux from `openova-io/openova-private` at `clusters/contabo-mkt/apps/dynolabs/`. iOS via GitHub Actions → TestFlight → Founders group.
+- **Deploy**: Flux from the private deployment repository. iOS via GitHub Actions → TestFlight → Founders group, started by hand.
 
 ## Documentation
 

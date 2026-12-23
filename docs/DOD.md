@@ -12,7 +12,7 @@ For vcard this resolves to two flavors, depending on what the change touches.
 
 A mobile change is DONE when **all** of the following hold:
 
-1. `iOS TestFlight` workflow green on the merged SHA — Maestro E2E gate passes ON THE iOS SIMULATOR before archive runs.
+1. `iOS TestFlight` workflow green on the merged SHA, started by hand: the push alone runs only the simulator job. The Maestro E2E gate passes ON THE iOS SIMULATOR before the release job starts.
 2. Build assigned to the **Founders** beta group in App Store Connect (either via the workflow's `asc-assign-build` step or `workflow_dispatch` of `.github/workflows/asc-assign-build.yml`).
 3. Founder installs the new build on a physical device from TestFlight.
 4. Founder walks the affected surface and attaches a screenshot (or short screen-recording) to the relevant issue comment.
@@ -24,8 +24,8 @@ Auto-close on merge is the enemy. PR bodies default to `Refs #N`. Exception: pur
 
 A backend change is DONE when **all** of the following hold:
 
-1. `api-build-and-push` workflow green on the merged SHA — matrix builds all 5 services, pushes `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest`.
-2. The `<svc>.yaml` in `openova-private/clusters/contabo-mkt/apps/dynolabs/` is bumped to that SHA in a SEPARATE PR (mixed concerns banned per [`PRINCIPLES.md`](PRINCIPLES.md) "Don't mix concerns").
+1. `api-build-and-push` workflow green on the merged SHA — matrix builds all 5 services, pushes `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (no `:latest`).
+2. The `<svc>.yaml` in the private deployment repository is bumped to that SHA in a SEPARATE PR (mixed concerns banned per [`PRINCIPLES.md`](PRINCIPLES.md) "Don't mix concerns").
 3. Flux reconciles cleanly: `kubectl -n flux-system get kustomization apps` is `Ready=True` AND the deploy(s) rolled (`kubectl -n dynolabs rollout status deploy/<svc>`).
 4. Endpoint smoke from inside the cluster returns the expected HTTP code (e.g. `POST /v1/enrich/linkedin` → 401 without auth, 200 with auth).
 5. The next mobile build that consumes this change reaches DoD per Flavor A.
@@ -46,7 +46,7 @@ A backend change is DONE when **all** of the following hold:
 To the issue, in this order:
 
 1. **Screenshot** of the working surface (or short video, ≤ 30s).
-2. **Commit SHA(s)** that made it work — both `dynolabs-io/vcard` and `openova-private` if applicable.
+2. **Commit SHA(s)** that made it work — of `dynolabs-io/vcard`, and of the deployment repository if applicable.
 3. **Endpoint smoke** output (`kubectl run --rm curl-test ... | tail -2`) when the change has a server surface.
 4. (Optional) **Log line** that proves the new code-path ran (e.g. `linkedin userinfo decoded ... hasVanity=true`).
 

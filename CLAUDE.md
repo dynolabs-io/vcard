@@ -33,7 +33,7 @@ npx expo start
 npm run typecheck && npm run lint
 
 # Backend (Go workspace)
-cd api && go build ./... && go test ./...
+cd api && make build && make test   # `go build ./...` does not work from the workspace root
 ```
 
 **Builds run in GitHub Actions only — never `eas build` locally.** Full release path in [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md).

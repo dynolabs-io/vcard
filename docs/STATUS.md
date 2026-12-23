@@ -1,24 +1,37 @@
 # Status
 
-> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-05-23**.
+> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-12-23**.
 
 ## Built and running
 
 | Surface | Where it runs | State |
 |---|---|---|
-| Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build at `c28c023` | Shipped |
-| Apple Sign-In | `vcard-api /v1/auth/apple` | Shipped — JWS verified against Apple's JWKS, HS256 session issued |
-| LinkedIn OAuth sign-in | `linkedin-oauth` + `vcard-api /v1/auth/linkedin` | Shipped — server-side code-exchange, `sub` trusted |
-| LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Shipped at `9eaf9a2` — proxy auth working end-to-end; **dispatch blocked** (see below) |
-| Apple `.pkpass` signing | `pass-signer /pass/apple` | Code shipped; cert unprovisioned (see operator actions) |
+| Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build of 2026-05-23 | Shipped. The changes of 2026-12-23 are in the code, not yet in a build |
+| Apple Sign-In | `vcard-api /v1/auth/apple` | **Never worked before the change of 2026-12-23**: the server accepted only ES256, Apple signs with RS256. Fixed in the code, not yet walked on a device |
+| LinkedIn OAuth sign-in | `linkedin-oauth` + `vcard-api /v1/auth/linkedin` | Server-side code exchange; `vcard-api` accepts only an assertion signed by `linkedin-oauth`, never a `sub` from the app. Not yet walked since the change of 2026-12-23 |
+| LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Shipped at `9eaf9a2`; worked end-to-end on 2026-05-24. It depends on a live iogrid provider |
+| Apple `.pkpass` signing | `pass-signer /pass/apple` | Shipped, certificate provisioned (see operator actions) |
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
-| Photo CDN | `photo-cdn` over MinIO bucket `vcard-photos` | Shipped |
+| Photo CDN | `photo-cdn` over MinIO bucket `vcard-photos` | **Down**: see the first row of the next table |
 | Public web profile | `web-profile` (SSR) at `dynolabs.io/c/<slug>` | Shipped |
 | Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped |
 | Wallet web-service for push-updates | `vcard-api /v1/wallet/*` | Shipped (relies on pass-signer .p12) |
-| End-to-end iOS CI | `.github/workflows/ios.yml` — ASC API auto-signing + Maestro gate + TestFlight + Founders-group assign | Shipped at run `26226863900` (2026-05-21) |
+| iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | The split of 2026-12-23 has not run yet. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |
 | iogrid Secret skeleton (shape contract, empty values) | `api/deploy/iogrid-proxy-creds.example.yaml` | Shipped at `a38edd6` (PR #3) |
+
+## Open blockers — before a public launch
+
+As of 2026-12-23:
+
+| # | What | Who |
+|---|---|---|
+| 1 | Card photos are down: the image of the photo store (MinIO) was withdrawn from the public registries. A replacement is in work. | Platform |
+| 2 | Apple refuses the team's API calls until an agreement is accepted, at developer.apple.com/account or in App Store Connect under Business. Until then no app of the team can be released. | Apple Account Holder |
+| 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's shared certificate there: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". | Whoever holds its private key |
+| 4 | Roll the five services to the new SHA, then start the iOS release by hand, in this order. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
+| 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
+| 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
 
 ## Open blockers — operator actions
 
@@ -36,11 +49,11 @@ The Apple Pass + LinkedIn rows were stale in this file before 2026-05-23 (the do
 
 | # | Blocker | Where it lives | Symptom |
 |---|---|---|---|
-| 1 | **Traefik intercepts TLS on `proxy.iogrid.org:443`** before SOCKS5 can negotiate | iogrid gateway-side ([iogrid/iogrid#414](https://github.com/iogrid/iogrid/issues/414), [#350](https://github.com/iogrid/iogrid/issues/350) — Traefik vs IngressRouteTCP TLS-passthrough still flapping per PR #3 status note 2026-05-22) | `make smoke-proxy` will fail until this lands. Enrichment stays in graceful-skip path (200 with empty fields) — zero production impact today |
-| 2 | **`iogridd` daemon registered but no live dispatch stream** to `workloads-svc` | iogrid Phase 0 daemon scope (separate from #1 — even after gateway is fixed, the daemon needs to hold an open BidiStream to `https://api.iogrid.org/iogrid.workloads.v1.Dispatch`) | Provider row in iogrid `providers` DB shows `status=active`, `last_seen_at` recent, BUT `workloads-svc` logs `dispatcher: no eligible provider` because no daemon BidiStream is open against this replica. Evidence captured 2026-05-22 in the in-cluster Go smoke. |
+| ~~1~~ | ~~Traefik intercepts TLS on `proxy.iogrid.org:443` before SOCKS5 can negotiate~~ | iogrid gateway-side | ✅ Resolved 2026-05-24, see [`ledger/TRACKER.md`](ledger/TRACKER.md) |
+| ~~2~~ | ~~`iogridd` daemon registered but no live dispatch stream to `workloads-svc`~~ | iogrid daemon | ✅ Resolved 2026-05-24 with daemon 0.1.3, see [`ledger/TRACKER.md`](ledger/TRACKER.md) |
 | 3 | `proxy-gateway` `ValidateApiKey` Connect RPC not wired | iogrid (separate ticket on `iogrid/iogrid`) | Production uses `DEV_API_KEYS` env static fallback — vcard-prod key set on the running Deployment 2026-05-21 |
-| 4 | `dynolabs-bump-sha.yml` workflow missing on `openova-private:main` | `openova-private` | CI in vcard tries `gh workflow run dynolabs-bump-sha.yml --repo openova-io/openova-private` and 404s; image SHA bumps are silently manual |
-| 5 | `iogrid-proxy-creds` Secret unpopulated on contabo-mkt (`dynolabs` ns) | Operator action — mint workspace + API key in iogrid `billing-svc`, then `kubectl create secret generic ...` per `api/deploy/iogrid-proxy-creds.example.yaml`. The Deployment already wires the three env keys with `optional: true` so the pod boots before this lands | `enrich.LinkedInClient.Enabled() == false` → enrich endpoint 200s with empty fields. Same UX symptom as blockers 1+2, different root cause |
+| 4 | `dynolabs-bump-sha.yml` workflow missing | The private deployment repository | Image SHA bumps are manual, see [`RUNBOOKS.md`](RUNBOOKS.md) |
+| 5 | `iogrid-proxy-creds` Secret in ns `dynolabs`: unpopulated on 2026-05-23, not checked since | Operator action — mint workspace + API key in iogrid `billing-svc`, then `kubectl create secret generic ...` per `api/deploy/iogrid-proxy-creds.example.yaml`. The Deployment already wires the three env keys with `optional: true` so the pod boots before this lands | `enrich.LinkedInClient.Enabled() == false` → enrich endpoint 200s with empty fields |
 
 ## Open issues — board
 

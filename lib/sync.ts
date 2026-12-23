@@ -1,86 +1,207 @@
-// Combined local-first + remote sync layer. Cards live primarily in
+// Bridge between vcard-api and local storage. Local-first: writes go to
 // AsyncStorage so the app works offline; on every successful API call
 // we refresh the local cache.
 
-import { api } from './api';
+import { api, ApiError } from './api';
 import { getDeviceId } from './device';
-import { listCards as listLocal, saveCard as saveLocal, deleteCard as deleteLocal } from './storage';
+import { uploadPhoto } from './photo';
+import { changeCard, getCard, listCards as listLocal, saveCard as saveLocal, deleteCard as deleteLocal } from './storage';
+import { postCrash } from './telemetry';
 import type { Card } from './types';
 
-export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source: 'remote' | 'local' }> {
-  // Local-first: NEVER let stale remote clobber an unsynced local edit.
-  // We merge remote-only cards in (e.g. ones created on another device)
-  // but keep local versions of any card the device already knows about.
+/** The pictures of a card, and what follows the slug in their address. */
+const PICTURES = [['photoUrl', ''], ['brandLogoUrl', '-brand']] as const;
+
+/** `notice`: words for the user about cards the server has just refused. */
+export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source: 'remote' | 'local'; notice?: string }> {
+  // ALWAYS start from local cards so an offline-created card (saved when
+  // the API was unreachable) doesn't disappear once the API comes back.
+  // Then merge any new server cards that we don't already have locally.
   const local = await listLocal();
-  const localIds = new Set(local.map(c => c.id));
+  let remote: Card[];
   try {
-    const did = await getDeviceId();
-    const remote = await api.listCards(did);
-    const merged = [...local];
-    for (const c of remote) {
-      if (!localIds.has(c.id)) {
-        await saveLocal(c);
-        merged.push(c);
-      }
-    }
-    return { cards: merged, source: 'remote' };
+    remote = await api.listCards();
   } catch {
     return { cards: local, source: 'local' };
   }
-}
-
-/** When the local copy of a card is missing its server slug (e.g. an
- *  earlier create raced the network timeout and we kept the local stub),
- *  fetch from the server by deviceId and find the matching row. Falls
- *  back to the local card unchanged if the server has nothing. */
-export async function refetchCardIfMissingSlug(local: Card): Promise<Card> {
-  if (local.slug) return local;
-  try {
-    const did = await getDeviceId();
-    const remote = await api.listCards(did);
-    // Heuristic: same name + same creation order → same card. Newest first.
-    const match = remote
-      .filter(r => r.name === local.name && r.label === local.label)
-      .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
-    if (match?.slug) {
-      // Persist so future opens already have the slug.
-      const { saveCard, deleteCard } = await import('./storage');
-      await saveCard(match);
-      // Remove the local-only stub since its id no longer matches.
-      if (local.id !== match.id) await deleteCard(local.id);
-      return match;
+  // A card without a slug never reached the server, or the answer got lost.
+  // In the second case the server has its twin: take that, else send the card.
+  const refused: string[] = [];
+  for (const { id } of local.filter(c => !c.slug)) {
+    const card = await getCard(id); // it may have changed since
+    if (!card || card.slug || card.refused) continue;
+    const at = remote.findIndex(r => sameDetails(r, card));
+    const reason = (await send(card, at < 0 ? undefined : remote.splice(at, 1)[0])).refused;
+    if (reason && await changeCard(id, now => (now.refused ? undefined : { ...now, refused: reason }))) {
+      refused.push(`"${card.name}" is on this phone only. ${reason} Edit the card and save it to send it again.`);
     }
-  } catch {/* offline — fall through */}
-  return local;
+  }
+  const localIds = new Set(local.map(c => c.id));
+  for (const c of remote) {
+    if (!localIds.has(c.id) && !(await getCard(c.id))) await saveLocal(c);
+  }
+
+  const cards = await listLocal();
+  // Nobody waits for pictures, an upload may take a minute. What does not go
+  // up now stays a file on the card and is tried again the next time.
+  for (const c of cards) void sendPictures(c.id);
+  return { cards, source: 'remote', notice: refused.join('\n\n') || undefined };
 }
 
-export async function createCardSynced(input: Card): Promise<Card> {
-  const localId = freshId();
-  const localStub: Card = {
-    ...input,
-    id: localId,
-    slug: undefined,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-  await saveLocal(localStub);
+/** The stored card a screen knows by this id. It may have got its server id since. */
+export async function findCard(id: string): Promise<Card | undefined> {
+  return (await getCard(id)) ?? getCard((await sent.get(id))?.id ?? id);
+}
 
-  try {
-    const did = await getDeviceId();
-    const remote = await api.createCard({
-      ...input,
-      id: undefined as unknown as string,
-      slug: undefined,
-      createdAt: undefined as unknown as number,
-      updatedAt: undefined as unknown as number,
-      deviceId: did,
-    });
-    await deleteLocal(localId);
-    await saveLocal(remote);
-    return remote;
-  } catch {
-    return localStub;
+/** Throws, with words for the user, when the server refuses the card: then it
+ *  is not kept on this phone either, and the form still has it. */
+export async function createCardSynced(input: Card): Promise<Card> {
+  // ALWAYS save locally first so the user sees something even if the
+  // API is unreachable. Generate a stable id if the input doesn't have
+  // one (emptyCard sets id=''). A card the server did not take is sent
+  // again when the Cards tab opens.
+  const card: Card = { ...input, id: input.id || freshId(), createdAt: Date.now(), updatedAt: Date.now() };
+  await saveLocal(card);
+  const saved = await send(card);
+  if (saved.refused) {
+    await deleteLocal(card.id);
+    throw new Error(saved.refused);
   }
+  return saved;
+}
+
+/** Cards on their way to the server, by the id they had on this phone. */
+const sent = new Map<string, Promise<Card>>();
+
+/** Put a card of this phone on the server, or take its twin from there: once,
+ *  also when two callers ask. Gives the card back as it was if the server did
+ *  not answer, and with the reason in `refused` if it will never take it. */
+function send(card: Card, twin?: Card): Promise<Card> {
+  let answer = sent.get(card.id);
+  if (!answer) {
+    answer = (twin ? replaceLocal(card, twin) : create(card)).catch(e => {
+      sent.delete(card.id);
+      const never = e instanceof ApiError && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
+      return never ? { ...card, refused: e.status === 401 ? refusal(e) : NOT_ACCEPTED } : card;
+    });
+    sent.set(card.id, answer);
+  }
+  return answer;
+}
+
+async function create(card: Card): Promise<Card> {
+  const body = {
+    ...card,
+    id: undefined as unknown as string, // the server gives id and slug
+    slug: undefined,
+    deviceId: await getDeviceId(),
+  };
+  // 401: the account behind the session is gone and the app has just signed
+  // itself out. The card then belongs to this device, like any other, unless the
+  // user has deleted that account: then the card has left the phone with it.
+  const saved = await api.createCard(body).catch(async e => {
+    if (e instanceof ApiError && e.status === 401 && await getCard(card.id)) return api.createCard(body);
+    throw e;
+  });
+  return replaceLocal(card, saved);
+}
+
+/** The server's card takes the place of the one that was made here. Pictures
+ *  that are still files stay on it until sendPictures has brought them up. */
+async function replaceLocal(made: Card, saved: Card): Promise<Card> {
+  const card = { ...((await getCard(saved.id)) ?? saved) }; // a twin may be on this phone already
+  for (const [field] of PICTURES) {
+    if (!card[field] && made[field]?.startsWith('file:')) card[field] = made[field];
+  }
+  await deleteLocal(made.id);
+  await saveLocal(card);
+  return card;
+}
+
+/** The card as the server knows it, for a screen that opened it before it was sent. */
+async function current(card: Card): Promise<Card> {
+  const saved = card.slug ? undefined : await sent.get(card.id);
+  return saved?.slug ? { ...card, id: saved.id, slug: saved.slug } : card;
+}
+
+/** Upload the pictures of a card that are still files on this phone, and give
+ *  the server their addresses. Nothing else of the card is sent, and only what
+ *  the card still has then: the user may have edited it in the meantime. Never
+ *  throws; returns a notice as updateCardSynced does. */
+export async function sendPictures(id: string): Promise<string | undefined> {
+  const card = await getCard(id);
+  let failed = false;
+  for (const [field, suffix] of PICTURES) {
+    const file = card?.[field];
+    if (!card?.slug || !file?.startsWith('file:')) continue;
+    try {
+      const url = await uploadPhoto(card.slug + suffix, file);
+      if ((await getCard(id))?.[field] !== file) continue;
+      await api.updateCard(id, { [field]: url });
+      await changeCard(id, now => (now[field] === file ? { ...now, [field]: url } : undefined));
+    } catch { failed = true; }
+  }
+  return failed
+    ? 'The picture could not be uploaded, so others do not see it yet. It is sent again when you open your cards.'
+    : undefined;
+}
+
+/** Save an edit here and on the server. Throws, with words for the user, when
+ *  the server refuses it: then nothing has changed on this phone either.
+ *  Returns a notice when the card is saved but others do not see all of it. */
+export async function updateCardSynced(edited: Card): Promise<string | undefined> {
+  const next = await current(edited);
+  // Not on the server yet: it goes there when the Cards tab opens.
+  if (!next.slug) { await saveLocal({ ...next, refused: undefined }); return undefined; }
+
+  const { id, deviceId, ...patch } = next;
+  void deviceId;
+  const files: Partial<Card> = {}; // pictures to upload once the edit is saved
+  for (const [field] of PICTURES) if (next[field]?.startsWith('file:')) files[field] = next[field];
+  try {
+    await saveLocal({ ...(await api.updateCard(id, patch)), ...files });
+  } catch (e) {
+    void postCrash({ where: 'edit-card-patch', error: String(e), cardId: id });
+    if (e instanceof ApiError && e.status < 500) throw new Error(refusal(e));
+    await saveLocal(next);
+    return 'The server did not answer, so others still see the old card. Your change is on this phone: save the card again later.';
+  }
+  return sendPictures(id);
+}
+
+/** Delete a card everywhere. Throws, with words for the user, when the server
+ *  did not do it: the card is then still public, so it stays on this phone. */
+export async function deleteCardSynced(opened: Card): Promise<void> {
+  const card = await current(opened);
+  if (card.slug) {
+    try {
+      await api.deleteCard(card.id);
+    } catch (e) {
+      const gone = e instanceof ApiError && e.status === 404;
+      if (!gone) throw new Error(refusal(e));
+    }
+  }
+  await deleteLocal(card.id);
+}
+
+const NOT_ACCEPTED = 'The server did not accept these details.';
+
+function refusal(e: unknown): string {
+  switch (e instanceof ApiError ? e.status : 0) {
+    case 401: return 'You have been signed out. Sign in again on the Account tab, then repeat this.';
+    case 403: return 'This card belongs to another account or phone. Sign in with the account that owns it, then repeat this.';
+    case 404: return 'This card no longer exists on the server.';
+    case 400: return NOT_ACCEPTED;
+    default: return 'The server did not answer. Check your connection and try again.';
+  }
+}
+
+function sameDetails(a: Card, b: Card): boolean {
+  const details = (c: Card) => JSON.stringify([
+    c.name, c.label || 'Work', c.title || '', c.company || '', c.emails ?? [], c.phones ?? [],
+    (c.socials ?? []).map(s => [s.kind, s.url]), c.template || 'mono', c.customColor || '',
+  ]);
+  return details(a) === details(b);
 }
 
 function freshId(): string {
@@ -90,5 +211,6 @@ function freshId(): string {
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `local-${hex.slice(0, 8)}-${hex.slice(8, 16)}`;
 }

@@ -39,9 +39,11 @@ type Props = {
   /** Optional Delete action shown at the very bottom of the form
    *  (typical Apple Contacts pattern: destructive lives inside Edit). */
   onDelete?: () => void;
+  /** True while the server is asked to delete: up to 20 seconds. */
+  deleting?: boolean;
 };
 
-export function CardForm({ initial, onSubmit, submitLabel, onDelete }: Props) {
+export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }: Props) {
   const isDark = useColorScheme() === 'dark';
   const [draft, setDraft] = useState<Card>(initial);
   const [emailsInput, setEmailsInput] = useState((initial.emails || []).join(', '));
@@ -106,7 +108,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete }: Props) {
     Alert.alert('Profile photo', undefined, [
       { text: 'Take photo',     onPress: onPickPhoto('camera') },
       { text: 'Choose from library', onPress: onPickPhoto('library') },
-      ...(draft.photoUrl ? [{ text: 'Remove photo', style: 'destructive' as const, onPress: () => setDraft(d => ({ ...d, photoUrl: undefined })) }] : []),
+      ...(draft.photoUrl ? [{ text: 'Remove photo', style: 'destructive' as const, onPress: () => setDraft(d => ({ ...d, photoUrl: null })) }] : []),
       { text: 'Cancel', style: 'cancel' },
     ]);
   };
@@ -167,7 +169,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete }: Props) {
   const onChooseLogo = () => {
     Alert.alert('Brand logo', undefined, [
       { text: 'Choose from library', onPress: onPickLogo('library') },
-      ...(draft.brandLogoUrl ? [{ text: 'Remove logo', style: 'destructive' as const, onPress: () => setDraft(d => ({ ...d, brandLogoUrl: undefined })) }] : []),
+      ...(draft.brandLogoUrl ? [{ text: 'Remove logo', style: 'destructive' as const, onPress: () => setDraft(d => ({ ...d, brandLogoUrl: null })) }] : []),
       { text: 'Cancel', style: 'cancel' },
     ]);
   };
@@ -244,10 +246,10 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete }: Props) {
                 ...d,
                 name: p.name || d.name || '',
                 emails: p.email ? [p.email, ...(d.emails || []).filter(e => e !== p.email)] : (d.emails || []),
-                photoUrl: p.picture || d.photoUrl || undefined,
+                photoUrl: p.picture || d.photoUrl,
                 brandLogoUrl: d.brandLogoUrl || (emailDomain && !isConsumerDomain
                   ? `https://logo.clearbit.com/${encodeURIComponent(emailDomain)}`
-                  : undefined),
+                  : d.brandLogoUrl),
               }));
               // CRITICAL: the email input field is controlled by a
               // SEPARATE state var (emailsInput, a comma-joined string).
@@ -481,12 +483,13 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete }: Props) {
           {onDelete && (
             <Pressable
               onPress={onDelete}
+              disabled={deleting}
               accessibilityLabel="Delete card"
               accessibilityRole="button"
               testID="card-delete"
               style={styles.deleteCta}
             >
-              <Text style={styles.deleteCtaText}>Delete card</Text>
+              <Text style={styles.deleteCtaText}>{deleting ? 'Deleting…' : 'Delete card'}</Text>
             </Pressable>
           )}
           <View style={{ height: 24 }} />

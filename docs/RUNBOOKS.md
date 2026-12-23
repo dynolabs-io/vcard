@@ -15,6 +15,7 @@ npm run web
 # Sanity gates (the same ones CI runs at the start):
 npm run typecheck
 npm run lint
+node --test scripts/test_app.cjs   # the app's own code against a made-up server
 ```
 
 Edit screens under `app/`. Routes are file-based via `expo-router`. Don't hardcode URLs in components — always pull from `lib/config.ts`.
@@ -23,8 +24,9 @@ Edit screens under `app/`. Routes are file-based via `expo-router`. Don't hardco
 
 ```bash
 cd api
-go build ./...            # workspace build, all 5 services
-go test ./...             # unit tests
+# The modules must be named: `go build ./...` does not work from the workspace root.
+go build ./services/{vcard-api,pass-signer,photo-cdn,linkedin-oauth,web-profile}/... ./shared/...
+go test ./services/vcard-api/...   # needs TEST_DATABASE_URL (a throwaway Postgres) for the ownership tests
 # Single service:
 cd services/vcard-api
 go run .                  # listens on :8080
@@ -35,19 +37,55 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 
 ## Mobile build / release
 
-**Builds run in GitHub Actions only — never run `eas build` locally.** The iOS workflow fires automatically on push to `main` when any of these paths change:
-
-```
-app/** lib/** components/** hooks/** constants/** assets/**
-app.json package*.json .maestro/** .github/workflows/ios.yml
-```
+**Builds run in GitHub Actions only — never run `eas build` locally.**
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/ios.yml` | macOS runner → `npx expo prebuild` → CocoaPods → ASC API key materialized → fastlane `cert` (pre-revokes oldest if at 2-cert limit) + `sigh renew` for `Dynolabs vCard App Store` profile → simulator E2E gate (Maestro) → archive → export → TestFlight upload → ASC `Founders` group assign |
+| `.github/workflows/ios.yml`, job `simulator` | On push to `main` when the app, its assets, `package*.json`, `.maestro/**` or the workflow change. macOS runner → `npx expo prebuild` → CocoaPods → build for the simulator → Maestro flows. Needs no Apple secret, and talks to a closed local port instead of the live API |
+| `.github/workflows/ios.yml`, job `release` | Only by hand, after `simulator` passed. Checks the signing certificate → renews the profile `Dynolabs vCard App Store` → archive → TestFlight upload → `Founders` group |
 | `.github/workflows/asc-assign-build.yml` | `workflow_dispatch` only — re-assigns a specific build to `Founders` if the post-upload assign step failed |
 
-If the iOS build fails with `"Signing certificate is invalid ... revoked or expired"`: the pre-revoke step in `ios.yml` should free a slot on the next run. If two distribution certs remain valid but the keychain only has the one fastlane just generated, the workflow pins `sigh` to the freshly-generated cert ID — re-running is usually enough.
+### Release order
+
+The server goes first, the app is released on purpose:
+
+1. Merge to `main`. `api-build.yml` publishes the five images.
+2. Roll all five services to that SHA and wait for the rollout ("Bump backend image SHA" below).
+3. Actions → **iOS TestFlight** → *Run workflow* on `main`.
+
+The new app cannot list its cards on the old server, which wants the device id in the address. App builds of May 2026 lose these things on the new server, until the new build is installed:
+
+| Older build | What happens |
+|---|---|
+| Sign in with LinkedIn, import from LinkedIn | Refused |
+| Upload a photo or logo | Refused, signed in or not |
+| Edit a card that no account owns | The change stays on the phone, others see the old card |
+| Delete a card that no account owns | It only looks done: the card stays public |
+
+### The signing certificate
+
+`release` signs with the team's **shared** Apple Distribution certificate. It never creates and never revokes one: Apple expires a TestFlight build the moment its certificate is revoked, in every app of the team. The scheme and `scripts/ios_signing.py` are those of `iogrid/iogrid`.
+
+| Secret of this repository | Content |
+|---|---|
+| `IOS_DIST_CERT_P12` | base64 of a `.p12` file with one *Apple Distribution* certificate of the team **and its private key** |
+| `IOS_DIST_P12_PASSWORD` | the password chosen when exporting that file; not empty |
+
+To set them, on the Mac whose keychain holds the key: Keychain Access → login → *My Certificates* → *Apple Distribution: …* → Export as `.p12`. The entry must unfold to show a private key. Then:
+
+```bash
+base64 -i dist.p12 | gh secret set IOS_DIST_CERT_P12 --repo dynolabs-io/vcard
+gh secret set IOS_DIST_P12_PASSWORD --repo dynolabs-io/vcard   # asks for it
+rm dist.p12
+```
+
+`release` checks this before any build work. When it stops:
+
+| The error says | What a person has to do |
+|---|---|
+| Apple wants an agreement accepted first | No secret is at fault. The team's Account Holder accepts it at developer.apple.com/account or in App Store Connect under Business. Then run the workflow again |
+| The certificate is not among the live ones, or has expired | Export the live shared certificate as above and set both secrets. **Do not revoke a live certificate to make room** |
+| App Store Connect refused the API key | Renew the three `APP_STORE_CONNECT_*` secrets |
 
 ## Backend build / release
 
@@ -55,38 +93,47 @@ CI fires on push to `main` when `api/**` changes:
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` |
+| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest` |
+
+### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
+
+`linkedin-oauth` signs what `vcard-api` verifies, so its Deployment needs the same secret. Without it, LinkedIn sign-in is refused (import still works):
+
+```yaml
+- name: VCARD_HMAC_SECRET
+  valueFrom:
+    secretKeyRef: { name: vcard-hmac, key: secret }
+```
+
+Roll all five services to the same SHA together: `photo-cdn` depends on a `vcard-api` route. What older app builds lose is listed under "Release order" above.
 
 ### Bump backend image SHA in production (manual today)
 
-The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md) blocker #3). To roll a backend change to `contabo-mkt`:
+The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). To roll a backend change, in a checkout of the private deployment repository, in the folder of the `dynolabs` app:
 
 ```bash
-cd ~/repos/openova-private
 # Bump all 5 in lockstep to a fresh SHA — they ship from one repo + commit.
 SHA=<short-sha-of-the-vcard-main-commit>
 sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/([a-z-]+):[a-z0-9]+|image: ghcr.io/dynolabs-io/vcard/api/\1:${SHA}|" \
-  clusters/contabo-mkt/apps/dynolabs/{vcard-api,pass-signer,photo-cdn,linkedin-oauth,web-profile}.yaml
+  {vcard-api,pass-signer,photo-cdn,linkedin-oauth,web-profile}.yaml
 
-git add clusters/contabo-mkt/apps/dynolabs/*.yaml
+git add {vcard-api,pass-signer,photo-cdn,linkedin-oauth,web-profile}.yaml
 git commit -m "deploy(dynolabs): bump to ${SHA}"
 git push origin main
 
 # Force Flux reconcile (optional; saves 1-2 min):
-kubectl --kubeconfig ~/.kube/config -n flux-system annotate --overwrite \
+kubectl -n flux-system annotate --overwrite \
   gitrepository flux-system reconcile.fluxcd.io/requestedAt="$(date +%s)"
-kubectl --kubeconfig ~/.kube/config -n flux-system annotate --overwrite \
+kubectl -n flux-system annotate --overwrite \
   kustomization apps reconcile.fluxcd.io/requestedAt="$(date +%s)"
 
 # Watch the rollout:
-kubectl --kubeconfig ~/.kube/config -n dynolabs rollout status deploy/vcard-api --timeout=120s
+kubectl -n dynolabs rollout status deploy/vcard-api --timeout=120s
 ```
-
-Default kubeconfig points to the contabo mothership (`45.151.123.50:6443`).
 
 ## Mint a fresh iogrid API key for vcard-prod
 
-If the existing key (last-four `0506`, id `efd20c9d-…`) is revoked or rotated, mint a new one from the bastion:
+If the existing key (last-four `0506`, id `efd20c9d-…`) is revoked or rotated, mint a new one, with access to the iogrid cluster:
 
 ```bash
 kubectl exec -i -n iogrid iogrid-pg-1 -c postgres -- psql -U postgres -d billing -e <<'SQL'
@@ -180,7 +227,7 @@ make help          # auto-generated from ## comments
 
 ## Install `iogridd` on the founder's Mac
 
-Required for `POST /v1/enrich/linkedin` to actually fetch LinkedIn pages (see [`STATUS.md`](STATUS.md) iogrid blocker #1):
+Required for `POST /v1/enrich/linkedin` to actually fetch LinkedIn pages (iogrid needs a live provider):
 
 ```bash
 # One-shot installer from the published Phase 0 release.
@@ -191,11 +238,11 @@ launchctl list | grep iogridd
 # Should show a running PID and exit code 0.
 ```
 
-The installer handles daemon download, launchd registration, and `social-intel` category opt-in. After install, `workloads-svc` in the iogrid mothership should see one online provider and `proxy-gateway` dispatches will succeed.
+The installer handles daemon download, launchd registration, and `social-intel` category opt-in. After install, `workloads-svc` in the iogrid cluster should see one online provider and `proxy-gateway` dispatches will succeed.
 
 ## Smoke-test an enrichment end-to-end
 
-From the bastion:
+With access to the cluster:
 
 ```bash
 # 1. Get an auth token (any signed-in user works):

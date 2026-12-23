@@ -9,6 +9,7 @@
 | [0001](0001-subtree-merge-api.md) | Subtree-merge `dynolabs-io/api` into `dynolabs-io/vcard/api/` | Accepted | 2026-05-21 |
 | [0002](0002-drop-apollo-iogrid-only.md) | Drop Apollo, route LinkedIn enrichment exclusively via iogrid | Accepted | 2026-05-21 |
 | [0003](0003-linkedin-vanity-via-url-prompt.md) | Capture LinkedIn vanity via user-pasted URL, not OIDC claim | Accepted | 2026-05-21 |
+| [0004](0004-own-sign-in-for-now.md) | vCard keeps its own sign-in for now | Accepted | 2026-12-23 |
 
 ## How to add an ADR
 
