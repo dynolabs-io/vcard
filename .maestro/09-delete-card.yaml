@@ -1,9 +1,9 @@
 appId: io.dynolabs.vcard
 ---
-# Delete the card that this run created, so that no test card stays on the
-# live API. It can only be ours: 01-launch cleared the app (new device id)
-# and saw "No cards yet", 02-create-card then made the one card on this
-# device, and the server deletes a card only for the device that made it.
+# Delete the card that this run created. The build of the gate has no server
+# (ios.yml points it at a closed port), so the card was never sent: this proves
+# the delete on the phone, not on the server. It can only be ours: 01-launch
+# cleared the app and saw "No cards yet", 02-create-card then made the one card.
 # Apple Contacts pattern: destructive lives inside Edit.
 - launchApp:
     stopApp: false
@@ -21,6 +21,4 @@ appId: io.dynolabs.vcard
 - assertVisible: 'Remove "Work: Maestro (Tester|Edited)"\?'
 - tapOn:
     text: "^Delete$"
-# Back on Cards the app fetches the cards of this device from the server. A
-# card that is still there would show again, so this proves the server delete.
 - assertVisible: "No cards yet"
