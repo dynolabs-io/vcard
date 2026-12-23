@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dynolabs-io/api/shared/assertion"
 )
 
 // uid is the account behind a session.
@@ -171,6 +173,24 @@ func TestOnlyVcardAPIMayAskForACleanup(t *testing.T) {
 			t.Errorf("%s: %d", name, code)
 		}
 	}
+}
+
+// The signature alone opens nothing: a card that lives, and one whose images
+// are gone, look like no card at all.
+func TestCleanupTokenCountsWhileTheRemovalIsOpen(t *testing.T) {
+	e := setup(t)
+	owner := who{device: "token"}
+	c := e.card(e.want(201, owner, "POST", "/v1/cards", `{"name":"Ada","deviceId":"token"}`))
+	tok, err := assertion.SignPhotoDelete(assertion.DerivePhotoKey(testSecret), c.Slug, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaner, access := who{token: tok}, "/v1/c/"+c.Slug+"/access"
+	e.want(404, cleaner, "GET", access, ``) // the card lives
+	e.want(204, owner, "DELETE", "/v1/cards/"+c.ID, ``)
+	e.want(204, cleaner, "GET", access, ``) // its images wait for removal
+	e.cleanPhotos()
+	e.want(404, cleaner, "GET", access, ``) // storage has confirmed
 }
 
 func TestLeadLimits(t *testing.T) {
