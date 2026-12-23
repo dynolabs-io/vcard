@@ -107,8 +107,10 @@ func (h *Handlers) appleSignIn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid Apple identity token")
 		return
 	}
+	// Apple vouches for the address in its token. The app's word counts only
+	// when there is none, which is normal after the first sign-in.
 	email := claims.Email
-	if req.Email != "" {
+	if email == "" {
 		email = req.Email
 	}
 	u, err := h.Users.Upsert(r.Context(), claims.Sub, req.Name, email)
