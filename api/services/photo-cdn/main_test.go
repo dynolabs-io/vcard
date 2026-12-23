@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,8 @@ func fakeAPI(t *testing.T) *httptest.Server {
 		switch {
 		case r.PathValue("slug") == "broken22":
 			w.WriteHeader(http.StatusInternalServerError)
+		case r.PathValue("slug") == "gone2345" && r.Header.Get("Authorization") == "Bearer cleanup":
+			w.WriteHeader(http.StatusNoContent) // vcard-api knows its own signature
 		case r.PathValue("slug") != "abcd2345":
 			w.WriteHeader(http.StatusNotFound)
 		case r.Header.Get("X-Device-Id") == "mine" || r.Header.Get("Authorization") == "Bearer mine":
@@ -52,7 +55,7 @@ func fakeAPI(t *testing.T) *httptest.Server {
 
 func TestPhotoWritesNeedTheOwner(t *testing.T) {
 	photos := memStore{m: map[string][]byte{"abcd2345.jpg": png, "abcd2345-brand.jpg": png}}
-	mux := newMux(photos, ownerCheck(fakeAPI(t).URL))
+	mux := newMux(photos, ownerCheck(fakeAPI(t).URL), "https://cdn.example")
 	do := func(method, path, header, value string, body []byte) int {
 		r := httptest.NewRequest(method, path, bytes.NewReader(body))
 		if header != "" {
@@ -77,6 +80,8 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 		{"owner logo by session", "POST", "/p/abcd2345-brand", "Authorization", "Bearer mine", png, 201},
 		{"owner uploads a non-image", "POST", "/p/abcd2345", "X-Device-Id", "mine", []byte("<html>"), 400},
 		{"public read", "GET", "/p/abcd2345", "", "", nil, 200},
+		{"clean-up by a stranger", "DELETE", "/p/gone2345", "X-Device-Id", "mine", nil, 404},
+		{"clean-up by vcard-api", "DELETE", "/p/gone2345", "Authorization", "Bearer cleanup", nil, 204},
 		{"delete names the card", "DELETE", "/p/abcd2345-brand", "X-Device-Id", "mine", nil, 400},
 	} {
 		if got := do(c.method, c.path, c.header, c.value, c.body); got != c.want {
@@ -94,9 +99,57 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 func TestStorageFailureIsNotNotFound(t *testing.T) {
 	for want, err := range map[int]error{404: nil, 502: errors.New("access denied")} {
 		rec := httptest.NewRecorder()
-		newMux(memStore{m: map[string][]byte{}, err: err}, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/p/abcd2345", nil))
+		newMux(memStore{m: map[string][]byte{}, err: err}, nil, "").ServeHTTP(rec, httptest.NewRequest("GET", "/p/abcd2345", nil))
 		if rec.Code != want {
 			t.Errorf("store error %v: got %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
+// The card is deleted while its photo is being uploaded: the clean-up of the
+// images has already run when this one is stored.
+func TestUploadOutlivedByTheCard(t *testing.T) {
+	for name, hangsUp := range map[string]bool{"caller waits": false, "caller hangs up": true} {
+		photos := memStore{m: map[string][]byte{}}
+		ctx, hangUp := context.WithCancel(context.Background())
+		defer hangUp()
+		var asked int
+		owner := func(r *http.Request, slug string) int {
+			asked++
+			if slug != "abcd2345" || r.Header.Get("X-Device-Id") != "mine" {
+				t.Errorf("%s: asked for %q", name, slug)
+			}
+			if asked == 1 {
+				return http.StatusNoContent
+			}
+			if hangsUp {
+				hangUp()
+			}
+			if r.Context().Err() != nil {
+				t.Errorf("%s: asked on a dead context", name)
+			}
+			return http.StatusNotFound
+		}
+		r := httptest.NewRequest("POST", "/p/abcd2345-brand", bytes.NewReader(png)).WithContext(ctx)
+		r.Header.Set("X-Device-Id", "mine")
+		rec := httptest.NewRecorder()
+		newMux(photos, owner, "").ServeHTTP(rec, r)
+		if rec.Code != 404 || len(photos.m) != 0 {
+			t.Errorf("%s: %d, %d photos left", name, rec.Code, len(photos.m))
+		}
+	}
+}
+
+func TestPublicAddressIsASetting(t *testing.T) {
+	yes := func(*http.Request, string) int { return http.StatusNoContent }
+	for base, want := range map[string]string{
+		"https://cdn.example":    `{"url":"https://cdn.example/p/abcd2345"}`,
+		"https://img.example/v/": `{"url":"https://img.example/v/p/abcd2345"}`,
+	} {
+		rec := httptest.NewRecorder()
+		newMux(memStore{m: map[string][]byte{}}, yes, base).ServeHTTP(rec, httptest.NewRequest("POST", "/p/abcd2345", bytes.NewReader(png)))
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != 201 || got != want {
+			t.Errorf("%s: %d %s", base, rec.Code, got)
 		}
 	}
 }

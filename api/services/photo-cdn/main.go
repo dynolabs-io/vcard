@@ -2,7 +2,9 @@
 //
 // Reads are public. Uploads and deletes are for the card's owner only: the
 // slug is printed on every shared card, so it proves nothing. We forward the
-// caller's credentials to vcard-api, which owns the ownership rule.
+// caller's credentials to vcard-api, which owns the ownership rule. vcard-api
+// itself deletes the images of a card that is gone the same way: it signs the
+// request and recognises its signature when we ask. No secret is needed here.
 
 package main
 
@@ -64,7 +66,9 @@ func main() {
 		mcancel()
 	}
 
-	mux := newMux(minioStore{mc, bucket}, ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")))
+	mux := newMux(minioStore{mc, bucket},
+		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
+		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -154,7 +158,9 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 	}
 }
 
-func newMux(photos store, owner func(r *http.Request, slug string) int) *http.ServeMux {
+// newMux serves the photos under publicBase, the address they have for readers.
+func newMux(photos store, owner func(r *http.Request, slug string) int, publicBase string) *http.ServeMux {
+	publicBase = strings.TrimRight(publicBase, "/")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -194,10 +200,22 @@ func newMux(photos store, owner func(r *http.Request, slug string) int) *http.Se
 			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
 			return
 		}
+		// The card may have been deleted while the photo was on its way, and
+		// its images with it: then nobody would ever remove this one. Asked
+		// even when the caller has hung up, because the photo is stored.
+		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		defer cancelAfter()
+		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
+			if err := photos.Delete(after, objectKey(slug)); err != nil {
+				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
+			}
+			denied(w, http.StatusNotFound)
+			return
+		}
 		// Public URL for the saved object.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"url":"https://cdn.dynolabs.io/p/%s"}`, slug)
+		_, _ = fmt.Fprintf(w, `{"url":"%s/p/%s"}`, publicBase, slug)
 	})
 
 	mux.HandleFunc("GET /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
