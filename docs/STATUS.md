@@ -20,6 +20,17 @@
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |
 | iogrid Secret skeleton (shape contract, empty values) | `api/deploy/iogrid-proxy-creds.example.yaml` | Shipped at `a38edd6` (PR #3) |
 
+## Open blockers — before a public launch
+
+As of 2026-12-23:
+
+| # | What | Who |
+|---|---|---|
+| 1 | Card photos return 404 on `cdn.dynolabs.io`. Until `photo-cdn` tells "missing" from "storage unreachable" in production, the cause is unknown: check the `minio` pod, its volume, and that `dynolabs-photo-cdn` matches `minio-root-credentials`. | Cluster operator |
+| 2 | Privacy policy and support pages do not exist (`dynolabs.io/privacy`, `/support`), and the Account-tab links do nothing. App Store review needs both. | Founder (text) |
+| 3 | Sign in with Apple token revocation on account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
+| 4 | No fresh TestFlight build since 2026-05-23. | iOS workflow run |
+
 ## Open blockers — operator actions
 
 Live state per 2026-05-23 in-cluster smoke (autonomous walk session):

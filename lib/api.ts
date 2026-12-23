@@ -11,6 +11,7 @@
 // auth state through every request manually.
 
 import { config } from './config';
+import { getDeviceId } from './device';
 import type { Card } from './types';
 
 const DEFAULT_TIMEOUT_MS = 6000;
@@ -32,18 +33,29 @@ export function setAuthTokenProvider(fn: () => Promise<string | null>): void {
   authTokenProvider = fn;
 }
 
+/** Proof of who is calling: the session when signed in, and the device id,
+ *  which is what owns a card nobody has claimed yet. Without these the
+ *  server refuses to change a card or its photos. */
+export async function ownerHeaders(): Promise<Record<string, string>> {
+  const token = await authTokenProvider();
+  return {
+    'X-Device-Id': await getDeviceId(),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   const url = `${config.apiBase}${path.startsWith('/') ? path : `/${path}`}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const token = await authTokenProvider();
+    const owner = await ownerHeaders();
     const res = await fetch(url, {
       ...init,
       signal: ctrl.signal,
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...owner,
         ...(init.headers ?? {}),
       },
     });
@@ -153,12 +165,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ identityToken, name, email }),
     }, 10_000),
-  linkedInSignIn: (sub: string, name?: string, email?: string, picture?: string, vanity?: string) =>
+  linkedInSignIn: (assertion: string) =>
     request<AuthResponse>('/v1/auth/linkedin', {
       method: 'POST',
-      body: JSON.stringify({ sub, name, email, picture, vanity }),
+      body: JSON.stringify({ assertion }),
     }, 10_000),
   me: () => request<User>('/v1/users/me'),
+  /** Erases the account and everything the server holds for it. */
+  deleteAccount: () =>
+    request<null>('/v1/users/me', { method: 'DELETE' }, 20_000),
 
   // LinkedIn-vanity → person+company enrichment via the iogrid
   // residential SOCKS5+TLS proxy (server-side). Apollo path was

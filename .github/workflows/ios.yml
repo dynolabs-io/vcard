@@ -22,9 +22,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
@@ -261,8 +261,8 @@ jobs:
                   try:
                       urllib.request.urlopen(dreq).read()
                       print('revoked OK')
-              except urllib.error.HTTPError as e:
-                  print(f'revoke HTTP {e.code}: {e.read().decode()[:200]}')
+                  except urllib.error.HTTPError as e:
+                      print(f'revoke HTTP {e.code}: {e.read().decode()[:200]}')
 
           # ALSO purge ALL existing provisioning profiles named
           # "Dynolabs vCard App Store" — they're bound to certs we may
@@ -573,7 +573,7 @@ jobs:
 
       - name: Upload Maestro artifacts (always)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: maestro-results
           path: |

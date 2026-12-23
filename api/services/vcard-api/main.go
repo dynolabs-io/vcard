@@ -22,6 +22,7 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/scans"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
 	"github.com/dynolabs-io/api/services/vcard-api/wallet"
+	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/dynolabs-io/api/shared/health"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -81,8 +82,13 @@ func main() {
 		verifier := auth.New(bundleID, secret)
 		usersRepo := users.NewRepo(db)
 		cardsRepo := cards.NewRepo(db)
-		(&cards.Handlers{Repo: cardsRepo, AuthVerify: verifier.UserIDFromBearer}).Mount(mux)
-		(&auth.Handlers{V: verifier, Users: usersRepo, Cards: cardsRepo}).Mount(mux)
+		deletePhotos := cards.PhotoDeleter(getenv("PHOTO_CDN_URL", "http://photo-cdn.dynolabs.svc"))
+		(&cards.Handlers{Repo: cardsRepo, AuthVerify: verifier.UserIDFromBearer, DeletePhotos: deletePhotos}).Mount(mux)
+		(&auth.Handlers{
+			V: verifier, Users: usersRepo, Cards: cardsRepo,
+			LinkedInKey:  assertion.DeriveKey(secret),
+			DeletePhotos: deletePhotos,
+		}).Mount(mux)
 		scansRepo := scans.NewRepo(db)
 		(&scans.Handlers{Repo: scansRepo, AuthVerify: verifier.UserIDFromBearer}).Mount(mux)
 		leadsRepo := leads.NewRepo(db)
@@ -130,7 +136,7 @@ func main() {
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           http.MaxBytesHandler(mux, 1<<20), // JSON only; photos go to photo-cdn
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

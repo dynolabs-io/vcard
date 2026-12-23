@@ -24,7 +24,7 @@ Edit screens under `app/`. Routes are file-based via `expo-router`. Don't hardco
 ```bash
 cd api
 go build ./...            # workspace build, all 5 services
-go test ./...             # unit tests
+go test ./services/vcard-api/...   # needs TEST_DATABASE_URL (a throwaway Postgres) for the ownership tests
 # Single service:
 cd services/vcard-api
 go run .                  # listens on :8080
@@ -56,6 +56,18 @@ CI fires on push to `main` when `api/**` changes:
 | Workflow | What it does |
 |---|---|
 | `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` |
+
+### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
+
+`linkedin-oauth` signs what `vcard-api` verifies, so its Deployment needs the same secret. Without it, LinkedIn sign-in is refused (import still works):
+
+```yaml
+- name: VCARD_HMAC_SECRET
+  valueFrom:
+    secretKeyRef: { name: vcard-hmac, key: secret }
+```
+
+Roll all five services to the same SHA together: `photo-cdn` depends on a `vcard-api` route, and app builds older than that SHA cannot sign in with LinkedIn or edit unclaimed cards.
 
 ### Bump backend image SHA in production (manual today)
 

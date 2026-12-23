@@ -13,7 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import {
-  getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
+  deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
   signOut, subscribe, type AuthState,
 } from '@/lib/auth';
 
@@ -63,6 +63,28 @@ export default function AccountScreen() {
       setBusy(false);
     }
   };
+
+  const runDelete = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await deleteAccount();
+    } catch {
+      Alert.alert('Account not deleted', 'Something went wrong. Check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteAccount = () =>
+    Alert.alert(
+      'Delete account?',
+      'This permanently deletes your account, your cards and their photos, and the leads you received. Shared links and Wallet passes stop working. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete account', style: 'destructive', onPress: runDelete },
+      ],
+    );
 
   return (
     <SafeAreaView style={styles.root}>
@@ -149,9 +171,21 @@ export default function AccountScreen() {
         </View>
 
         {state.signedIn && (
-          <Pressable onPress={signOut} style={styles.signOut}>
-            <Text style={styles.signOutText}>Sign out</Text>
-          </Pressable>
+          <View>
+            <Pressable onPress={signOut} style={styles.signOut}>
+              <Text style={styles.signOutText}>Sign out</Text>
+            </Pressable>
+            <Pressable
+              onPress={onDeleteAccount}
+              disabled={busy}
+              style={[styles.signOut, busy && styles.btnDisabled]}
+              accessibilityLabel="Delete account"
+              accessibilityRole="button"
+              testID="delete-account"
+            >
+              <Text style={styles.signOutText}>Delete account</Text>
+            </Pressable>
+          </View>
         )}
       </ScrollView>
     </SafeAreaView>

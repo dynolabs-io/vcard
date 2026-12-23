@@ -7,7 +7,7 @@
 | Provider | What we trust | How we verify |
 |---|---|---|
 | **Apple Sign-In** (primary on iOS) | The `identityToken` JWS shipped by the SIWA system framework | `api/services/vcard-api/auth/apple.go` — server fetches Apple's JWKS, verifies the JWS, checks `aud == APPLE_BUNDLE_ID` and the `sub` claim. Email may be a relay address (per Apple); accepted. |
-| **LinkedIn OAuth** (secondary) | The `sub` claim returned by LinkedIn's `/v2/userinfo` AFTER server-side code-exchange | `api/services/linkedin-oauth/main.go` — code is exchanged server-side; the mobile app never sees the LinkedIn access token. Mobile POSTs `{sub, name, email, picture, vanity}` to `vcard-api /v1/auth/linkedin` and the server trusts the `sub` (LinkedIn OAuth itself is the gate — there's no identity-token to cryptographically verify the way Apple does). |
+| **LinkedIn OAuth** (secondary) | An assertion signed by `linkedin-oauth` after the server-side code exchange | `linkedin-oauth` returns `{profile, assertion}` to the app; the app posts only the assertion to `vcard-api /v1/auth/linkedin`, which checks its HMAC and 5-minute expiry (`api/shared/assertion`). Identity fields sent by the app are ignored. The key is derived from `VCARD_HMAC_SECRET`, so both services must mount the `vcard-hmac` secret. |
 
 After either path succeeds, `vcard-api` issues its own HS256 JWT (`SessionClaims` in `api/services/vcard-api/auth/apple.go:51`) signed with `VCARD_HMAC_SECRET` (32-byte hex secret, K8s secret `vcard-hmac`). All `/v1/*` endpoints that require auth (`/users/me`, `/cards*`, `/scans*`, `/leads*`, `/cards/claim`, `/enrich/linkedin`) use the same `Authorization: Bearer …` header.
 
@@ -45,14 +45,18 @@ Until the three pending secrets land, their owning surfaces operate in **stub mo
 
 | Surface | Threat | Mitigation |
 |---|---|---|
-| `POST /v1/auth/linkedin` | Forged `{sub, name, email, picture}` | LinkedIn OAuth itself is the gate (mobile must run the OAuth dance); server-side code-exchange in `linkedin-oauth` happens BEFORE the mobile sees the result. A direct POST without first running OAuth still creates a new user but with no real `sub` — mitigated by requiring a non-empty `sub` and binding to `users.linkedin_sub` UNIQUE. Phase 1 will tighten via cross-service shared-cache lookup against the `linkedin-oauth` state store. |
+| `POST /v1/auth/linkedin` | Forged identity | Signed assertion required (see Identity). |
+| `GET /oauth/linkedin/result` | Someone starts a sign-in, sends the link to a victim, and collects the result | The result needs a one-time `code` that travels only in the redirect to the app; redirects are limited to `dynolabs-vcard://oauth/linkedin`. |
+| `PATCH` / `DELETE /v1/cards/{id}`, `POST /v1/cards/claim` | Changing someone else's card | A claimed card belongs to its user (`Bearer` session). An unclaimed card belongs to the device that made it (`X-Device-Id`, never returned to other callers). Enforced in the SQL statement itself (`cards/access.go`). |
 | `POST /v1/enrich/linkedin` | Vanity-scrape abuse | Auth required (`Bearer` session token); rate-limit not yet wired (Phase 1). |
 | Anyone with a profile slug | Lead leakage via `GET /c/<slug>` | Lead-form submissions land in `leads` table scoped to the card owner; `scan_events` (page views) is anonymous low-cardinality (city/country/ua_family only). |
-| Photo upload | Malicious payloads in image bytes | Size cap at upload + `Content-Type` sniff; bucket policy is private (only `photo-cdn` serves). |
-| Wallet pass signing | Unauthorized pass issuance | `pass-signer` requires the same `Bearer` session token; Wallet web-service push-update endpoints use a separate `WALLET_WEBSERVICE_TOKEN`. |
+| Photo upload / delete | Replacing someone else's photo; malicious payloads | `photo-cdn` asks `vcard-api /v1/c/{slug}/access` whether the caller owns the card, and refuses if it cannot ask. Size cap + content sniff; bucket is private. |
+| Card image URLs | Owner points `photoUrl` at an in-cluster address | `pass-signer` fetches images over https from public addresses only (`fetch.go`). |
+| `POST /v1/internal/scan-events` | Inflated reach numbers | Refused when the request came through the ingress. |
+| Wallet web-service | Forged registrations | Needs `WALLET_WEBSERVICE_TOKEN`; closed while that is unset. Issuing a pass (`GET /pass/apple`) is public by design: it holds the same data as the public profile. |
 
 ## Audit + GDPR posture
 
-- `users` table holds `name` + `email` + `linkedin_sub` / `apple_sub` + `linkedin_vanity`. Deletion is a soft path (Phase 1 ADR pending).
+- `users` table holds `name` + `email` + `linkedin_sub` / `apple_sub` + `linkedin_vanity`. `DELETE /v1/users/me` (Account tab → Delete account) erases the user, their cards and images, and the leads and reach numbers for those cards. Not yet done: revoking the Sign in with Apple token at Apple, which needs a Sign in with Apple key. If storage is down, images can remain; the log line is `photo cleanup failed`.
 - `leads` is the only place we hold a contact form's `from_name` / `from_email` / `from_phone` for someone NOT signed into Dynolabs — visible only to the target card's owner; retention policy not yet codified.
 - We do NOT log raw OIDC userinfo bodies; only key-presence + raw-key-list (see `linkedin-oauth/main.go:285` `linkedin userinfo decoded`).

@@ -32,6 +32,7 @@ package wallet
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -181,11 +182,13 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 
 func (h *Handlers) checkAuth(r *http.Request) bool {
 	if h.AuthToken == "" {
-		return true // permissive in dev/stub
+		// Without a token pass-signer issues passes that never call back
+		// here, so there is no legitimate caller to let in.
+		return false
 	}
 	got := r.Header.Get("Authorization")
 	expected := "ApplePass " + h.AuthToken
-	return got == expected
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {

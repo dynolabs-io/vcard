@@ -10,7 +10,7 @@ import { api, setAuthTokenProvider, type ConflictResolution, type User } from '.
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
 import { pullServerScans, pushLocalScans } from './scans';
-import { listCards as listLocal, saveCard as saveLocal } from './storage';
+import { deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
@@ -184,8 +184,8 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
     if (li.reason === 'cancel') return null;
     throw new Error(li.message || 'LinkedIn sign in failed');
   }
-  const p = li.profile;
-  const auth = await api.linkedInSignIn(p.sub, p.name, p.email, p.picture, p.vanity);
+  if (!li.profile.assertion) throw new Error('LinkedIn sign in is unavailable right now');
+  const auth = await api.linkedInSignIn(li.profile.assertion);
 
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
@@ -231,6 +231,16 @@ export async function signOut(): Promise<void> {
   cachedToken = null;
   cachedUser = null;
   notify();
+}
+
+/** Delete the account on the server, then its cards on this device. Throws
+ *  if the server call fails, leaving the user signed in so they can retry. */
+export async function deleteAccount(): Promise<void> {
+  await api.deleteAccount();
+  for (const c of await listLocal()) {
+    if (c.userId) await deleteLocal(c.id);
+  }
+  await signOut();
 }
 
 function cardsEqual(a: Card, b: Card): boolean {

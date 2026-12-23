@@ -126,3 +126,33 @@ func (r *Repo) UpsertLinkedIn(ctx context.Context, linkedInSub, name, email, pho
 	}
 	return &u, nil
 }
+
+// Delete removes the user and everything we hold about them in one
+// transaction. Their scans and blocks go with the user row (ON DELETE
+// CASCADE); the tables keyed by slug have no foreign key and are cleared here.
+func (r *Repo) Delete(ctx context.Context, id string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	defer tx.Rollback()
+	const slugs = `(SELECT slug FROM cards WHERE user_id = $1)`
+	for _, q := range []string{
+		`DELETE FROM leads WHERE target_slug IN ` + slugs,
+		`DELETE FROM scan_events WHERE target_slug IN ` + slugs,
+		`DELETE FROM wallet_registrations WHERE split_part(serial_number, '-', 1) IN ` + slugs,
+		`DELETE FROM cards WHERE user_id = $1`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return fmt.Errorf("user delete: %w", err)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("user delete: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}

@@ -1,6 +1,7 @@
 package cards
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,9 @@ type Handlers struct {
 	// Verifier. Optional — if nil, all calls are treated as anonymous
 	// device-bound (legacy behavior).
 	AuthVerify func(r *http.Request) string
+	// DeletePhotos removes a card's stored images; see PhotoDeleter.
+	// Optional — nil skips photo cleanup.
+	DeletePhotos func(ctx context.Context, r *http.Request, slug string) error
 }
 
 func (h *Handlers) userID(r *http.Request) string {
@@ -35,6 +39,8 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	// Public — recipients hitting the web-profile use this via web-profile's
 	// in-cluster fetch. Also useful for the direct integration tests.
 	mux.HandleFunc("GET /v1/c/{slug}", h.publicBySlug)
+	// Ownership check for photo-cdn: 204 if the caller may change this card.
+	mux.HandleFunc("GET /v1/c/{slug}/access", h.access)
 	// Mobile crash log sink — writes to slog so we can read in `kubectl logs`.
 	mux.HandleFunc("POST /v1/crash", h.crash)
 	// Anonymous reach analytics — web-profile + pass-signer fire-and-forget
@@ -72,7 +78,7 @@ func (h *Handlers) inboxReach(w http.ResponseWriter, r *http.Request) {
 	// Owner-scope: look up the card and confirm ownership.
 	card, err := h.Repo.GetBySlug(r.Context(), slug)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
 		return
 	}
 	if card.UserID == "" || card.UserID != uid {
@@ -81,7 +87,7 @@ func (h *Handlers) inboxReach(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := h.Repo.ReachStatsBySlug(r.Context(), slug, days)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -107,6 +113,12 @@ type scanEventReq struct {
 var validKind = map[string]bool{"profile": true, "vcf": true, "pkpass": true}
 
 func (h *Handlers) recordScanEvent(w http.ResponseWriter, r *http.Request) {
+	// In-cluster callers only. The ingress adds X-Forwarded-For to every
+	// request from outside; without this anyone could inflate the numbers.
+	if r.Header.Get("X-Forwarded-For") != "" {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
 	var req scanEventReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -141,13 +153,21 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
+	uid := h.userID(r)
+	if uid == "" && c.DeviceID == "" {
+		// Nobody could ever edit or delete such a card.
+		writeErr(w, http.StatusBadRequest, "deviceId required")
+		return
+	}
+	// Server-managed fields.
+	c.ID, c.Slug, c.UserID = "", "", ""
 	if err := h.Repo.Create(r.Context(), &c); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	// If the caller is signed in, attach the user_id so this card syncs
 	// across the user's other devices. Anonymous cards stay device-bound.
-	if uid := h.userID(r); uid != "" {
+	if uid != "" {
 		if err := h.Repo.SetUser(r.Context(), c.ID, uid); err == nil {
 			c.UserID = uid
 		}
@@ -163,7 +183,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	if uid := h.userID(r); uid != "" {
 		out, err := h.Repo.ListByUser(r.Context(), uid)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			respondErr(w, err)
 			return
 		}
 		deviceID := r.URL.Query().Get("device_id")
@@ -199,7 +219,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	// user account. See TBD-V13 (#23).
 	cards, err := h.Repo.ListByDeviceUnclaimed(r.Context(), deviceID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	if cards == nil {
@@ -212,7 +232,11 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	c, err := h.Repo.GetByID(r.Context(), id)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
+		return
+	}
+	if !h.caller(r).CanEdit(c) {
+		writeJSON(w, http.StatusOK, c.Public())
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -222,12 +246,22 @@ func (h *Handlers) publicBySlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	c, err := h.Repo.GetBySlug(r.Context(), slug)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
 		return
 	}
-	// Strip device_id from the public projection.
-	c.DeviceID = ""
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(w, http.StatusOK, c.Public())
+}
+
+func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {
+	c, err := h.Repo.GetBySlug(r.Context(), r.PathValue("slug"))
+	if err == nil && !h.caller(r).CanEdit(c) {
+		err = ErrForbidden
+	}
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
@@ -247,9 +281,9 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "empty patch body")
 		return
 	}
-	updated, err := h.Repo.Patch(r.Context(), id, patch)
+	updated, err := h.Repo.Patch(r.Context(), id, h.caller(r), patch)
 	if err != nil {
-		respondNotFoundOr500(w, err)
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -257,19 +291,41 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := h.Repo.Delete(r.Context(), id); err != nil {
-		respondNotFoundOr500(w, err)
+	caller := h.caller(r)
+	c, err := h.Repo.GetByID(r.Context(), id)
+	if err == nil && !caller.CanEdit(c) {
+		err = ErrForbidden
+	}
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	if h.DeletePhotos != nil {
+		// Storage trouble must not stop someone removing their card.
+		if err := h.DeletePhotos(r.Context(), r, c.Slug); err != nil {
+			slog.Error("photo cleanup failed; images may remain in storage", "slug", c.Slug, "err", err)
+		}
+	}
+	if err := h.Repo.Delete(r.Context(), id, caller); err != nil {
+		respondErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func respondNotFoundOr500(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrNotFound) {
+func respondErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
-		return
+	case errors.Is(err, ErrForbidden):
+		writeErr(w, http.StatusForbidden, ErrForbidden.Error())
+	case errors.Is(err, ErrInvalidPatch):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		// Database errors name tables and columns; keep them in the log.
+		slog.Error("cards request failed", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
 	}
-	writeErr(w, http.StatusInternalServerError, err.Error())
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

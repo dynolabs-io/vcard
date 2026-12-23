@@ -26,6 +26,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -839,11 +840,19 @@ func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
 // without the thumbnail. The photo-cdn returns the source bytes; we pass
 // them through (PNG container preferred for thumbnail.png filename, but
 // JPG inside a .png file works too — Wallet auto-detects).
+//
+// The URL comes from the card, so any user can choose it: see imageClient.
 func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	res, err := http.DefaultClient.Do(req)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("refusing %q image URL", req.URL.Scheme)
+	}
+	res, err := imageClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -856,13 +865,16 @@ func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
 }
 
 func fetchCard(ctx context.Context, apiBase, id, slug string) (*card, error) {
-	url := apiBase
+	target := apiBase
 	if id != "" {
-		url += "/v1/cards/" + id
+		target += "/v1/cards/" + url.PathEscape(id)
 	} else {
-		url += "/v1/c/" + slug
+		target += "/v1/c/" + url.PathEscape(slug)
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+	if err != nil {
+		return nil, err
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("vcard-api fetch: %w", err)

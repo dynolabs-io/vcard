@@ -7,11 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
 
-var ErrNotFound = errors.New("card not found")
+var (
+	ErrNotFound     = errors.New("card not found")
+	ErrInvalidPatch = errors.New("invalid patch")
+)
+
+var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
 type Repo struct {
 	db *sql.DB
@@ -63,6 +69,9 @@ func (r *Repo) Create(ctx context.Context, c *Card) error {
 }
 
 func (r *Repo) GetByID(ctx context.Context, id string) (*Card, error) {
+	if !uuidRE.MatchString(id) {
+		return nil, ErrNotFound
+	}
 	const q = baseSelect + ` WHERE id = $1`
 	return r.scanOne(ctx, q, id)
 }
@@ -158,13 +167,19 @@ func (r *Repo) AttachToUser(ctx context.Context, deviceID, userID string) ([]str
 //	"remote"  → discard the local (no-op on server, mobile drops its copy).
 //	"both"    → re-slug the local card with a fresh slug and INSERT as a
 //	             new server card owned by user_id.
+//
+// "local" and "remote" need the card at slug to belong to userID: the slug
+// is public, so without that check any account could overwrite any card.
 func (r *Repo) ResolveConflict(ctx context.Context, userID, slug, winner string, local *Card) (*Card, error) {
+	if local == nil && winner != "remote" {
+		return nil, fmt.Errorf("conflict winner %q needs the local card", winner)
+	}
 	switch winner {
 	case "remote":
-		return r.GetBySlug(ctx, slug)
+		return r.getOwned(ctx, slug, userID)
 	case "local":
 		// Server card stays at this slug; rewrite fields from local payload.
-		existing, err := r.GetBySlug(ctx, slug)
+		existing, err := r.getOwned(ctx, slug, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -192,6 +207,17 @@ func (r *Repo) ResolveConflict(ctx context.Context, userID, slug, winner string,
 	default:
 		return nil, fmt.Errorf("unknown conflict winner %q", winner)
 	}
+}
+
+func (r *Repo) getOwned(ctx context.Context, slug, userID string) (*Card, error) {
+	c, err := r.GetBySlug(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if userID == "" || c.UserID != userID {
+		return nil, ErrForbidden
+	}
+	return c, nil
 }
 
 // Update is RETAINED for callers that legitimately want a full
@@ -248,10 +274,11 @@ var patchColumnMap = map[string]string{
 // and the repo wrote every column unconditionally, silently zeroing
 // fields the caller didn't send. The mobile app's optimistic partial
 // patches were a data-loss vector.
-func (r *Repo) Patch(ctx context.Context, id string, patch map[string]json.RawMessage) (*Card, error) {
-	if len(patch) == 0 {
-		// Caller still gets a 200 — same row, no change.
-		return r.GetByID(ctx, id)
+//
+// Only the owner can patch: ErrForbidden otherwise.
+func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string]json.RawMessage) (*Card, error) {
+	if !uuidRE.MatchString(id) {
+		return nil, ErrNotFound
 	}
 	setClauses := make([]string, 0, len(patch))
 	args := make([]any, 0, len(patch)+1)
@@ -275,33 +302,51 @@ func (r *Repo) Patch(ctx context.Context, id string, patch map[string]json.RawMe
 		// be misreported as "not a string" and return a 400 to the client
 		// even though the caller's intent was clear.
 		if string(raw) == "null" {
+			if col == "name" || col == "label" || col == "template" {
+				return nil, fmt.Errorf("%w: %q cannot be cleared", ErrInvalidPatch, key)
+			}
 			setClauses = append(setClauses, fmt.Sprintf("%s = NULL", col))
 			continue
 		}
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("patch field %q: not a string: %w", key, err)
+			return nil, fmt.Errorf("%w: %q is not a string", ErrInvalidPatch, key)
+		}
+		if s == "" && (col == "name" || col == "label" || col == "template") {
+			return nil, fmt.Errorf("%w: %q cannot be empty", ErrInvalidPatch, key)
 		}
 		setClauses = append(setClauses, fmt.Sprintf("%s = NULLIF($%d, '')", col, i))
 		args = append(args, s)
 		i++
 	}
 	if len(setClauses) == 0 {
-		// All keys were unknown — return the row unchanged.
-		return r.GetByID(ctx, id)
+		// Nothing patchable was sent — the row stays as it is.
+		c, err := r.GetByID(ctx, id)
+		if err == nil && !by.CanEdit(c) {
+			return nil, ErrForbidden
+		}
+		return c, err
 	}
 	setClauses = append(setClauses, "updated_at = now()")
-	args = append(args, id)
-	q := fmt.Sprintf("UPDATE cards SET %s WHERE id = $%d", strings.Join(setClauses, ", "), i)
+	args = append(args, id, by.UserID, by.DeviceID)
+	q := fmt.Sprintf("UPDATE cards SET %s WHERE id = $%d AND %s", strings.Join(setClauses, ", "), i, ownedBy(i+1))
 	res, err := r.db.ExecContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("patch card: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return nil, ErrNotFound
+		return nil, r.missingOrForbidden(ctx, id)
 	}
 	return r.GetByID(ctx, id)
+}
+
+// missingOrForbidden explains why an owner-scoped write touched no row.
+func (r *Repo) missingOrForbidden(ctx context.Context, id string) error {
+	if _, err := r.GetByID(ctx, id); err != nil {
+		return err
+	}
+	return ErrForbidden
 }
 
 // ReachStats is the per-card analytics aggregation surface backing
@@ -458,14 +503,18 @@ func (r *Repo) RecordScanEvent(ctx context.Context, targetSlug, kind, city, coun
 	return nil
 }
 
-func (r *Repo) Delete(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM cards WHERE id = $1`, id)
+// Delete removes a card the caller owns: ErrForbidden otherwise.
+func (r *Repo) Delete(ctx context.Context, id string, by Caller) error {
+	if !uuidRE.MatchString(id) {
+		return ErrNotFound
+	}
+	res, err := r.db.ExecContext(ctx, `DELETE FROM cards WHERE id = $1 AND `+ownedBy(2), id, by.UserID, by.DeviceID)
 	if err != nil {
 		return fmt.Errorf("delete card: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return r.missingOrForbidden(ctx, id)
 	}
 	return nil
 }

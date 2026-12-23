@@ -49,7 +49,7 @@ All under `api/services/`, aggregated via `api/go.work`, built as distroless sta
 
 | Service | Role | Notable endpoints |
 |---|---|---|
-| `vcard-api` | Cards CRUD + slug resolution + auth + LinkedIn-via-iogrid enrichment | `POST /v1/auth/apple`, `POST /v1/auth/linkedin`, `GET /v1/users/me`, `POST /v1/cards`, `POST /v1/enrich/linkedin`, `POST /v1/cards/claim`, `GET /healthz`, `GET /readyz` |
+| `vcard-api` | Cards CRUD + slug resolution + auth + LinkedIn-via-iogrid enrichment | `POST /v1/auth/apple`, `POST /v1/auth/linkedin`, `GET`/`DELETE /v1/users/me`, `POST /v1/cards`, `POST /v1/enrich/linkedin`, `POST /v1/cards/claim`, `GET /healthz`, `GET /readyz` |
 | `pass-signer` | Apple `.pkpass` + Google Wallet JWT signing | `POST /pass/apple`, `POST /pass/google` (`Content-Type: application/vnd.apple.pkpass`) |
 | `photo-cdn` | S3/MinIO backed avatar storage + serving | upload + `GET https://cdn.dynolabs.io/p/<slug>` |
 | `linkedin-oauth` | Server-side OAuth code-exchange + /v2/userinfo fetch | `GET /oauth/linkedin/authorize`, `GET /oauth/linkedin/callback`, `GET /oauth/linkedin/result` |

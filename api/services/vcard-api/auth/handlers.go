@@ -1,7 +1,9 @@
 // HTTP handlers for the auth flow:
 //
 //	POST /v1/auth/apple   — exchange Apple identityToken for our session
+//	POST /v1/auth/linkedin — exchange a signed LinkedIn assertion for our session
 //	GET  /v1/users/me     — authenticated; returns the user record
+//	DELETE /v1/users/me   — authenticated; deletes the account and its data
 //	POST /v1/cards/claim  — attach local device's cards to the signed-in
 //	                        user and resolve any slug conflicts
 package auth
@@ -13,21 +15,28 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
+	"github.com/dynolabs-io/api/shared/assertion"
 )
 
 type Handlers struct {
 	V         *Verifier
 	Users     *users.Repo
 	Cards     *cards.Repo
+	// LinkedInKey verifies assertions signed by linkedin-oauth.
+	LinkedInKey []byte
+	// DeletePhotos removes a card's stored images; see cards.PhotoDeleter.
+	DeletePhotos func(ctx context.Context, r *http.Request, slug string) error
 }
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/apple", h.appleSignIn)
 	mux.HandleFunc("POST /v1/auth/linkedin", h.linkedInSignIn)
 	mux.HandleFunc("GET /v1/users/me", h.me)
+	mux.HandleFunc("DELETE /v1/users/me", h.deleteMe)
 	mux.HandleFunc("POST /v1/cards/claim", h.claim)
 }
 
@@ -35,29 +44,14 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 //
 //	mobile → ASWebAuthSession → linkedin-oauth service → fetches LinkedIn
 //	  /v2/userinfo and stashes profile keyed by state.
-//	mobile receives profile via /oauth/linkedin/result, then posts the
-//	important bits to /v1/auth/linkedin to be issued a session token
-//	(same kind we issue for Apple).
+//	mobile receives the profile plus a signed assertion via
+//	/oauth/linkedin/result, then posts the assertion to /v1/auth/linkedin
+//	to be issued a session token (same kind we issue for Apple).
 //
-// We TRUST the profile because (a) the linkedin-oauth service ran the
-// OAuth code-exchange + userinfo fetch on the server side (not on
-// device), (b) the `sub` is set by LinkedIn directly. There's no
-// identity-token to cryptographically verify on this side — LinkedIn
-// doesn't return one in the same shape Apple does. To prevent token
-// forgery we'd need to validate against linkedin-oauth's state store
-// (TODO: cross-service shared cache). For v1, the public endpoint
-// accepts a sub + profile and trusts it (LinkedIn OAuth itself is the
-// gate). Mobile clients never see another user's profile this way.
+// Only the assertion counts. Identity fields sent beside it are ignored:
+// the app is not in a position to vouch for who signed in to LinkedIn.
 type linkedInSignInReq struct {
-	Sub     string `json:"sub"`
-	Name    string `json:"name,omitempty"`
-	Email   string `json:"email,omitempty"`
-	Picture string `json:"picture,omitempty"`
-	// Vanity is the linkedin.com/in/<slug> handle the mobile app receives
-	// from linkedin-oauth's /oauth/linkedin/result. Optional. Persisted to
-	// users.linkedin_vanity so /v1/enrich/email can fall back to
-	// LinkedIn-via-iogrid when Apollo returns empty for the user's own email.
-	Vanity string `json:"vanity,omitempty"`
+	Assertion string `json:"assertion"`
 }
 
 func (h *Handlers) linkedInSignIn(w http.ResponseWriter, r *http.Request) {
@@ -66,21 +60,23 @@ func (h *Handlers) linkedInSignIn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if req.Sub == "" {
-		writeErr(w, http.StatusBadRequest, "sub required")
+	id, err := assertion.Verify(h.LinkedInKey, req.Assertion, time.Now())
+	if err != nil {
+		slog.Warn("linkedin sign-in verify failed", "err", err, "ua", r.UserAgent())
+		writeErr(w, http.StatusUnauthorized, "invalid LinkedIn assertion")
 		return
 	}
-	u, err := h.Users.UpsertLinkedIn(r.Context(), req.Sub, req.Name, req.Email, req.Picture, req.Vanity)
+	u, err := h.Users.UpsertLinkedIn(r.Context(), id.Sub, id.Name, id.Email, id.Picture, id.Vanity)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
 	tok, err := h.V.IssueSession(u.ID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
-	slog.Info("linkedin sign-in ok", "user_id", u.ID, "sub", req.Sub, "hasVanity", req.Vanity != "")
+	slog.Info("linkedin sign-in ok", "user_id", u.ID, "hasVanity", id.Vanity != "")
 	writeJSON(w, http.StatusOK, appleSignInResp{Token: tok, User: u})
 }
 
@@ -119,12 +115,12 @@ func (h *Handlers) appleSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := h.Users.Upsert(r.Context(), claims.Sub, req.Name, email)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
 	tok, err := h.V.IssueSession(u.ID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
 	slog.Info("apple sign-in ok", "user_id", u.ID, "sub", claims.Sub)
@@ -143,10 +139,40 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "user not found")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, u)
+}
+
+// deleteMe erases the account: the user, their cards with images, and the
+// leads and reach numbers collected for those cards.
+func (h *Handlers) deleteMe(w http.ResponseWriter, r *http.Request) {
+	claims, ok := h.authed(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "auth required")
+		return
+	}
+	owned, err := h.Cards.ListByUser(r.Context(), claims.UserID)
+	if err != nil {
+		internalErr(w, "account delete: list cards", err)
+		return
+	}
+	if h.DeletePhotos != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		for _, c := range owned {
+			if err := h.DeletePhotos(ctx, r, c.Slug); err != nil {
+				slog.Error("photo cleanup failed; images may remain in storage", "slug", c.Slug, "err", err)
+			}
+		}
+	}
+	if err := h.Users.Delete(r.Context(), claims.UserID); err != nil && !errors.Is(err, users.ErrNotFound) {
+		internalErr(w, "account delete", err)
+		return
+	}
+	slog.Info("account deleted", "user_id", claims.UserID, "cards", len(owned))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type claimReq struct {
@@ -185,7 +211,7 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 	if req.DeviceID != "" {
 		ids, err := h.Cards.AttachToUser(r.Context(), req.DeviceID, claims.UserID)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			internalErr(w, "auth request", err)
 			return
 		}
 		claimed = ids
@@ -207,7 +233,7 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 
 	all, err := h.Cards.ListByUser(r.Context(), claims.UserID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, "auth request", err)
 		return
 	}
 	if all == nil {
@@ -247,6 +273,11 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func internalErr(w http.ResponseWriter, what string, err error) {
+	slog.Error(what+" failed", "err", err)
+	writeErr(w, http.StatusInternalServerError, "internal error")
+}
+
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
@@ -266,6 +297,3 @@ func (v *Verifier) UserIDFromBearer(r *http.Request) string {
 	}
 	return c.UserID
 }
-
-// silence unused import warnings during partial wiring.
-var _ = context.Background

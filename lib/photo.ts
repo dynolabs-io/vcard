@@ -1,6 +1,7 @@
 // Photo picker + upload — lazy-loaded so the new-card form opens even
 // if expo-image-picker fails to bind native module on iOS 26 / new arch.
 
+import { ownerHeaders } from './api';
 import { config } from './config';
 
 export type Source = 'camera' | 'library';
@@ -137,7 +138,7 @@ export async function uploadPhoto(slug: string, localUri: string): Promise<strin
   try {
     const upload = await fetch(`${config.cdnBase}/p/${encodeURIComponent(slug)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: { 'Content-Type': 'image/jpeg', ...(await ownerHeaders()) },
       body: blob,
       signal: ctrl.signal,
     });
