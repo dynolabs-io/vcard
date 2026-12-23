@@ -50,6 +50,8 @@ func fakeAPI(t *testing.T) *httptest.Server {
 		switch {
 		case r.PathValue("slug") == "broken22":
 			w.WriteHeader(http.StatusInternalServerError)
+		case r.PathValue("slug") == "busy2345": // the old picture is being removed right now
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case len(r.Header.Get("X-Device-Id")) > 200:
 			w.WriteHeader(http.StatusBadRequest)
 		case slices.Contains([]string{"gone2345", "abcd2345-photo", "abcd2345-brand"}, r.PathValue("slug")) && r.Header.Get("Authorization") == "Bearer cleanup":
@@ -92,6 +94,7 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 		{"impossible device deletes", "DELETE", "/p/abcd2345", "X-Device-Id", strings.Repeat("a", 201), nil, 400},
 		{"no such card", "POST", "/p/zzzz2345", "X-Device-Id", "mine", png, 404},
 		{"check unavailable", "POST", "/p/broken22", "X-Device-Id", "mine", png, 502},
+		{"try again", "POST", "/p/busy2345", "X-Device-Id", "mine", png, 503},
 		{"owner upload by device", "POST", "/p/abcd2345", "X-Device-Id", "mine", png, 201},
 		{"owner logo by session", "POST", "/p/abcd2345-brand", "Authorization", "Bearer mine", png, 201},
 		{"owner uploads a non-image", "POST", "/p/abcd2345", "X-Device-Id", "mine", []byte("<html>"), 400},

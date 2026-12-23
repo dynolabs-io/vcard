@@ -368,6 +368,8 @@ func respondErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnauthorized, ErrNoAccount.Error())
 	case errors.Is(err, ErrInvalidPatch), errors.Is(err, ErrImageAddress), errors.Is(err, ErrTooLong), errors.Is(err, ErrDeviceID):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrBusy):
+		writeErr(w, http.StatusServiceUnavailable, ErrBusy.Error())
 	default:
 		// Database errors name tables and columns; keep them in the log.
 		slog.Error("cards request failed", "err", err)

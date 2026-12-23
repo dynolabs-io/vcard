@@ -202,7 +202,8 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 		}
 		res.Body.Close()
 		switch res.StatusCode {
-		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound,
+			http.StatusServiceUnavailable: // the image before this one is being removed right now
 			return res.StatusCode
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
@@ -332,6 +333,8 @@ func denied(w http.ResponseWriter, code int) {
 		http.StatusBadRequest: "request not accepted",
 		http.StatusForbidden:  "card not owned by caller",
 		http.StatusNotFound:   "no such card",
+
+		http.StatusServiceUnavailable: "busy, try again",
 	}[code]
 	if msg == "" {
 		msg = "owner check unavailable"

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +65,16 @@ func (p *pictureCard) claim() {
 	p.t.Helper()
 	p.owner.token = p.signIn("owner").token
 	p.want(200, p.owner, "POST", "/v1/cards/claim", `{"deviceId":"`+p.owner.device+`"}`)
+}
+
+// owned counts the cards of the account.
+func (p *pictureCard) owned() int {
+	p.t.Helper()
+	var all []cards.Card
+	if err := json.Unmarshal(p.want(200, p.owner, "GET", "/v1/cards", ``), &all); err != nil {
+		p.t.Fatal(err)
+	}
+	return len(all)
 }
 
 func TestRemovedPictureLeavesStorage(t *testing.T) {
@@ -336,6 +347,69 @@ func TestDeadLogoAddress(t *testing.T) {
 	}
 	if made.BrandLogoURL != "" {
 		t.Errorf("answer to the new card: %q", made.BrandLogoURL)
+	}
+}
+
+// Storage hangs while a photo is being removed. Whoever wants to change that photo
+// is told to try again, before the app gives up (6 s), and nobody else waits.
+func TestRemovalUnderWayHoldsNobodyUp(t *testing.T) {
+	p := newPictureCard(t)
+	p.claim()
+	before := p.owned()
+	p.save("photoUrl", nil)
+	asked, goOn := make(chan bool), make(chan bool)
+	p.photos.hold = func() { asked <- true; <-goOn }
+	cleaned := make(chan bool)
+	go func() { p.later(2 * time.Minute); close(cleaned) }()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no removal began")
+	}
+
+	type answer struct {
+		what string
+		code int
+	}
+	const n = 15
+	answers := make(chan answer, n) // more than there are connections
+	var open sync.WaitGroup
+	ask := func(what string, w who, method, path, body string) {
+		open.Go(func() { code, _ := p.do(w, method, path, body); answers <- answer{what, code} })
+	}
+	for range 12 {
+		ask("upload", p.owner, "POST", "/v1/c/"+p.slug+"/access", ``)
+	}
+	ask("save", p.owner, "PATCH", p.path, `{"photoUrl":null}`)
+	ask("merge", p.owner, "POST", "/v1/cards/claim", `{"conflicts":[
+		{"slug":"`+p.slug+`","winner":"both","local":{"name":"Ada 2"}},
+		{"slug":"`+p.slug+`","winner":"local","local":{"name":"Ada","label":"Work","template":"mono"}}]}`)
+	time.Sleep(200 * time.Millisecond)
+	ask("reader", who{}, "GET", "/v1/c/"+p.slug, ``)
+	want := map[string]int{"upload": 503, "save": 503, "merge": 503, "reader": 200}
+	limit := time.After(5 * time.Second)
+	for i := range n {
+		select {
+		case a := <-answers:
+			if a.code != want[a.what] {
+				t.Errorf("%s: %d, want %d", a.what, a.code, want[a.what])
+			}
+			continue
+		case <-limit:
+			t.Errorf("%d of %d still wait after 5 s", n-i, n)
+		}
+		break
+	}
+	close(goOn)
+	<-cleaned
+	open.Wait()
+	p.photos.hold = nil
+	if got := p.owned(); got != before {
+		t.Errorf("the merge that has to be tried again made a second card: %d cards, %d before", got, before)
+	}
+	p.upload("") // trying again helps
+	if got, _ := p.save("photoUrl", p.photo); got != p.photo {
+		t.Errorf("new photo: %q", got)
 	}
 }
 

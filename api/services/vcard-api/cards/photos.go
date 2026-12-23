@@ -11,8 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 	"github.com/dynolabs-io/api/shared/assertion"
 )
+
+// ErrBusy means that a picture of the card is being removed at this moment.
+var ErrBusy = errors.New("a picture of this card is being removed, try again")
+
+// lockWait is how long a request waits for a removal under way. That one ends when
+// storage has answered, which may take 20 seconds. The app gives up after 6 and
+// photo-cdn after 5, and everybody who waits holds a connection.
+const lockWait = `1s`
 
 // A row of photo_deletions orders the removal of images. Its slug is "<slug>" for
 // all images of a deleted card, and "<slug>-photo" or "<slug>-brand" for one
@@ -91,13 +100,35 @@ func changePictures(sets, where string, changed ...picture) string {
 	return q + ` SELECT updated_at, COALESCE(photo_url, ''), COALESCE(brand_logo_url, '') FROM changed`
 }
 
+// write runs a statement that may have to wait for a removal under way, see
+// PhotoCleaner.settle, and scans its one row. ErrBusy if that takes too long.
+func (r *Repo) write(ctx context.Context, q string, args []any, row ...any) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '`+lockWait+`'`); err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, q, args...).Scan(row...)
+	if pgerr.LockTimeout(err) {
+		return ErrBusy
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // expectUpload comes before a new image is stored: a removal that is queued for
 // the old one must not take it. While a removal is being carried out this waits
-// for its end, see PhotoCleaner.settle.
+// for its end, but not for long: ErrBusy.
 func (r *Repo) expectUpload(ctx context.Context, slug string, p picture) error {
-	_, err := r.db.ExecContext(ctx, `
+	err := r.write(ctx, `
 		INSERT INTO photo_deletions (slug, next_try_at) VALUES ($1, `+afterUpload+`)
-		ON CONFLICT (slug) DO UPDATE SET next_try_at = EXCLUDED.next_try_at, attempts = 0`, slug+p.name)
+		ON CONFLICT (slug) DO UPDATE SET next_try_at = EXCLUDED.next_try_at, attempts = 0
+		RETURNING slug`, []any{slug + p.name}, &slug)
 	if err != nil {
 		return fmt.Errorf("expect upload: %w", err)
 	}

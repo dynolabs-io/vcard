@@ -281,11 +281,10 @@ func (r *Repo) Update(ctx context.Context, c *Card, userID string) error {
 		  emails=$5, phones=$6, socials=$7, `+photo.set(8)+`, `+brandLogo.set(9)+`,
 		  template=$10, custom_color=$11, wallet_style=$12, updated_at=now()`,
 		`id=$13 AND user_id=$14`, photo, brandLogo)
-	row := r.db.QueryRowContext(ctx, q,
-		c.Label, c.Name, nullable(c.Title), nullable(c.Company),
+	args := []any{c.Label, c.Name, nullable(c.Title), nullable(c.Company),
 		emails, phones, socials, nullable(c.PhotoURL), nullable(c.BrandLogoURL),
-		c.Template, nullable(c.CustomColor), nullable(c.WalletStyle), c.ID, userID)
-	if err := row.Scan(&c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL); err != nil {
+		c.Template, nullable(c.CustomColor), nullable(c.WalletStyle), c.ID, userID}
+	if err := r.write(ctx, q, args, &c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r.missingOrForbidden(ctx, c.ID)
 		}
@@ -398,7 +397,7 @@ func (r *Repo) Patch(ctx context.Context, id string, by Caller, patch map[string
 	args = append(args, id, by.UserID, by.DeviceID)
 	q := changePictures(strings.Join(setClauses, ", "), fmt.Sprintf("id = $%d AND %s", i, ownedBy(i+1)), changed...)
 	var c Card
-	err := r.db.QueryRowContext(ctx, q, args...).Scan(&c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL)
+	err := r.write(ctx, q, args, &c.UpdatedAt, &c.PhotoURL, &c.BrandLogoURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, r.missingOrForbidden(ctx, id)
 	}
