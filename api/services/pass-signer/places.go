@@ -25,8 +25,9 @@ const (
 	knownCards = 4096
 )
 
-// places are shared by card and not by request, because one person can ask for
-// his card on any number of connections (fair queueing). A card holds perCard
+// places are shared by card (each kind of answer is one of its own, see answer)
+// and not by request, because one person can ask for his card on any number of
+// connections (fair queueing). A card holds perCard
 // of them at most. A free one goes to a card that is not known, else to the
 // one whose turn is the longest ago: with many cards that ask all the time one
 // person stands behind everybody who asks now and then. Nobody waits longer

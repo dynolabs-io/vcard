@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +85,59 @@ func TestCardThatCannotBeRead(t *testing.T) {
 			t.Errorf("%s, vcard-api down: %d %s", path, rec.Code, rec.Body)
 		}
 	}
+}
+
+// Each pass and contact file that went out is counted, not one for a caller who
+// is asked to come back. Reports that hang do not pile up.
+func TestScansAreReported(t *testing.T) {
+	var reports atomic.Int32
+	kinds, hang := make(chan string, 10), make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/internal/scan-events" {
+			_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada"}`))
+			return
+		}
+		var report struct{ TargetSlug, Kind, UAFamily string }
+		_ = json.NewDecoder(r.Body).Decode(&report)
+		if reports.Add(1) <= 3 {
+			kinds <- report.TargetSlug + " " + report.Kind
+			return
+		}
+		<-hang
+	}))
+	defer api.Close()
+	defer close(hang)
+	p := inWorkFor(t, newPlaces(1, 1, 64, 50*time.Millisecond))
+	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
+
+	done := <-ask(t, p, "other")
+	for _, path := range []string{"/pass/apple?slug=abcd2345", "/v/abcd2345"} {
+		if rec := get(mux, path); rec.Code != 503 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+	done()
+	get(mux, "/pass/apple?cardId=x") // has no name to count for
+	for path, want := range map[string]string{
+		"/pass/apple?slug=abcd2345":              "abcd2345 pkpass",
+		"/pass/apple?slug=abcd2345&mode=offline": "abcd2345 pkpass",
+		"/v/abcd2345":                            "abcd2345 vcf",
+	} {
+		if rec := get(mux, path); rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		if got := <-kinds; got != want { // the refused ones would come first
+			t.Errorf("%s: reported %q", path, got)
+		}
+	}
+
+	eventually(t, "the slots are free again", func() bool { return len(reporting) == 0 })
+	for range 100 {
+		if rec := get(mux, "/v/abcd2345"); rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+	}
+	eventually(t, "sixteen are under way", func() bool { return reports.Load() == 3+16 })
 }
 
 // A pass is public, so the token in it must open that pass only.

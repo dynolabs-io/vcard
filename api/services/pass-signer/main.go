@@ -351,16 +351,15 @@ func (s *server) mux() *http.ServeMux {
 			"hasLogo", c.BrandLogoURL != "",
 			"ua", r.UserAgent())
 
-		// Renewed files for Apple Wallet make another pass.
-		made := mode + string(signer.PassCert.Raw) + string(signer.WWDR.Raw) + walletToken
-		out, err := answer(r.Context(), c, made, func() ([]byte, bool, error) {
+		signs := slices.Concat(signer.PassCert.Raw, signer.WWDR.Raw, []byte(walletToken))
+		out, err := answer(r.Context(), c, mode, signs, func(turn string) ([]byte, bool, error) {
 			pictures, whole := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
 			pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
 			if walletToken != "" {
 				pass.WebServiceURL = s.walletBase
 				pass.AuthenticationToken = assertion.WalletToken(walletToken, pass.SerialNumber)
 			}
-			done, ok := drawing.take(r.Context(), c.Slug)
+			done, ok := drawing.take(r.Context(), turn)
 			if !ok {
 				return nil, false, errBusy
 			}
@@ -380,7 +379,7 @@ func (s *server) mux() *http.ServeMux {
 		// Per TBD-V07 (#13). Emission keyed by slug — when only
 		// cardID is provided the row is skipped (no slug to bucket by).
 		if slug != "" && err != errBusy {
-			go emitScanEventPS(s.apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
+			reportScan(s.apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
 		}
 		if err != nil {
 			fail(w, `{"error":"%s"}`, err)
@@ -419,7 +418,7 @@ func (s *server) mux() *http.ServeMux {
 			fail(w, "%s", err)
 			return
 		}
-		body, err := answer(r.Context(), c, "contact file", func() ([]byte, bool, error) {
+		body, err := answer(r.Context(), c, "contact file", nil, func(turn string) ([]byte, bool, error) {
 			// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
 			// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
 			// pixels rendered), and the .vcf response is still tiny by web
@@ -427,7 +426,7 @@ func (s *server) mux() *http.ServeMux {
 			var photoEmbed []byte
 			pictures, whole := fetchPictures(r.Context(), c.PhotoURL)
 			if raw := pictures[0]; raw != nil {
-				done, ok := drawing.take(r.Context(), c.Slug)
+				done, ok := drawing.take(r.Context(), turn)
 				if !ok {
 					return nil, false, errBusy
 				}
@@ -447,7 +446,7 @@ func (s *server) mux() *http.ServeMux {
 		// Fire-and-forget reach-analytics emission. /v/<slug> is the
 		// Wallet-pass QR target — a hit here means the recipient scanned.
 		// Bucket = "vcf" (response is a downloadable .vcf attachment).
-		go emitScanEventPS(s.apiBase, slug, "vcf", r.Header.Get("User-Agent"))
+		reportScan(s.apiBase, slug, "vcf", r.Header.Get("User-Agent"))
 		w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))
@@ -498,6 +497,22 @@ func passAssets(c *card, photoBytes, brandLogoBytes []byte) map[string][]byte {
 		assets["strip@2x.png"] = strip
 	}
 	return assets
+}
+
+// reporting has a slot for each scan report under way.
+var reporting = make(chan struct{}, 16)
+
+// reportScan sends the report in the background. One that finds no slot is left
+// out: when vcard-api hangs, a lost count is better than a full memory.
+func reportScan(apiBase, slug, kind, userAgent string) {
+	select {
+	case reporting <- struct{}{}:
+		go func() {
+			defer func() { <-reporting }()
+			emitScanEventPS(apiBase, slug, kind, userAgent)
+		}()
+	default:
+	}
 }
 
 // emitScanEventPS — fire-and-forget POST to vcard-api's internal

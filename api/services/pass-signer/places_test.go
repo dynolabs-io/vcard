@@ -189,10 +189,15 @@ func TestCardsAreForgotten(t *testing.T) {
 	(<-ask(t, p, "just now"))()
 	p.known["long ago"].last = time.Now().Add(-knownFor - time.Second)
 	done := <-ask(t, p, "other")
-	newer, old := ask(t, p, "new"), ask(t, p, "long ago")
+	old, newer := ask(t, p, "long ago"), ask(t, p, "new")
 	done()
-	(<-newer)() // came before the one that is as good as new
-	(<-old)()
+	select {
+	case done = <-old: // as good as new, and it came first
+	case <-time.After(5 * time.Second):
+		t.Fatal("still known after a long time")
+	}
+	done()
+	(<-newer)()
 
 	for i := range knownCards + 10 {
 		if done, ok := p.take(context.Background(), fmt.Sprint(i)); ok {
@@ -273,7 +278,10 @@ func cardsServer(t *testing.T) *httptest.Server {
 func TestOneCardLeavesRoomForOthers(t *testing.T) {
 	p := inWorkFor(t, newPlaces(8, 2, 64, time.Minute))
 	mux := (&server{signer: throwawaySigner(t), apiBase: cardsServer(t).URL}).mux()
-	working := []func(){<-ask(t, p, "slow2222"), <-ask(t, p, "slow2222")}
+	var working []func()
+	for _, kind := range []string{"online", "offline", "contact file"} {
+		working = append(working, <-ask(t, p, "slow2222 "+kind), <-ask(t, p, "slow2222 "+kind))
+	}
 	paths := []string{"/pass/apple?slug=%s", "/v/%s", "/pass/apple?slug=x&cardId=%s", "/pass/apple?slug=%s&mode=offline"}
 	codes := make(chan int, 40)
 	for i := range 40 {
@@ -295,13 +303,49 @@ func TestOneCardLeavesRoomForOthers(t *testing.T) {
 	}
 }
 
+// Somebody adds a pass, and the next person scans the code on it. That must not
+// stand behind a card that is asked for all the time.
+func TestScanRightAfterThePass(t *testing.T) {
+	for _, path := range []string{"/v/abcd2345", "/pass/apple?slug=abcd2345&mode=offline"} {
+		t.Run(path, func(t *testing.T) {
+			p := inWorkFor(t, newPlaces(1, 1, 64, time.Minute))
+			s := withCardAndPictures(t)
+			(<-ask(t, p, "greedy"))()
+			get(s, "/pass/apple?slug=abcd2345")
+
+			photo, begun := s.photo, make(chan bool)
+			s.photo = func(w http.ResponseWriter, r *http.Request) {
+				begun <- true
+				photo(w, r)
+			}
+			done := <-ask(t, p, "other")
+			greedy := ask(t, p, "greedy")
+			code := make(chan int, 1)
+			go func() { code <- get(s, path).Code }()
+			eventually(t, "both wait", func() bool { return p.waiting() == 2 })
+			done()
+			select {
+			case <-begun:
+				(<-greedy)()
+			case done = <-greedy:
+				t.Error("it has to wait")
+				done()
+				<-begun
+			}
+			if got := <-code; got != 200 {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 // Over a real connection, because that is where a caller hangs up.
 func TestCallerWhoHangsUpLeavesTheQueue(t *testing.T) {
 	p := inWorkFor(t, newPlaces(2, 2, 2, time.Minute))
 	srv := httptest.NewServer((&server{signer: throwawaySigner(t), apiBase: cardsServer(t).URL}).mux())
 	defer srv.Close()
-	<-ask(t, p, "slow2222")
-	<-ask(t, p, "slow2222")
+	<-ask(t, p, "other")
+	<-ask(t, p, "other")
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
 	file, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v/slow2222", nil)
