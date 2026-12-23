@@ -6,5 +6,7 @@ appId: io.dynolabs.vcard
 # + iOS Contacts integration is in place (those touch new screens).
 - runFlow: 01-launch.yaml
 - runFlow: 02-create-card.yaml
+# Directly after the create: a later failure then leaves no card behind.
+- runFlow: 09-delete-card.yaml
 - runFlow: 10-account-signin-ctas.yaml
 - runFlow: 11-inbox-signed-out.yaml
