@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestIsPublic(t *testing.T) {
@@ -36,13 +43,172 @@ func TestImageFetchStaysOutside(t *testing.T) {
 	hit := false
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
 	defer srv.Close()
-	if _, err := fetchThumbnail(context.Background(), srv.URL); err == nil || !strings.Contains(err.Error(), "non-public") {
-		t.Errorf("loopback over https: %v", err)
+	host := strings.TrimPrefix(srv.URL, "https://")
+	useClient(t, newImageClient("cdn.example", host))
+	if _, err := fetchPicture(context.Background(), srv.URL); err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Errorf("a known name that leads inside: %v", err)
 	}
-	if _, err := fetchThumbnail(context.Background(), "http://vcard-api.dynolabs.svc/"); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if _, err := fetchPicture(context.Background(), "http://"+host); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Errorf("plain http: %v", err)
 	}
 	if hit {
 		t.Error("the internal server was reached")
+	}
+}
+
+func useClient(t *testing.T, c *http.Client) {
+	before := imageClient
+	imageClient = c
+	t.Cleanup(func() { imageClient = before })
+}
+
+// outside is an internet where every name leads to one server. The addresses
+// that were asked are in the result; "cdn.example" is our own CDN.
+func outside(t *testing.T, hosts string, h http.HandlerFunc) (asked func() string) {
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	client := newImageClient("cdn.example", hosts)
+	transport := client.Transport.(onlyFrom).next.(*http.Transport)
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	transport.DisableKeepAlives = true
+	var mu sync.Mutex
+	var names []string
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		mu.Lock()
+		names = append(names, addr)
+		mu.Unlock()
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	useClient(t, client)
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		all := strings.Join(names, " ")
+		names = nil
+		return all
+	}
+}
+
+// lockedLog can be read while something in the background still writes.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(b)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func logOf(t *testing.T) *lockedLog {
+	log := &lockedLog{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	return log
+}
+
+func TestOnlyKnownServersAreAsked(t *testing.T) {
+	asked := outside(t, outsideHosts+", .many.example", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("picture")) })
+	for address, want := range map[string]string{
+		"https://cdn.example/p/abcd2345?v=1":          "cdn.example:443",
+		"https://media.licdn.com/dms/image/x?e=1&t=2": "media.licdn.com:443",
+		"https://logo.clearbit.com/example.com":       "logo.clearbit.com:443",
+		"https://LOGO.clearbit.com:443/example.com":   "LOGO.clearbit.com:443",
+		"https://a.many.example/x":                    "a.many.example:443",
+		"https://many.example/x":                      "",
+		"https://notmany.example/x":                   "",
+		"https://slow.example/x":                      "",
+		"https://media.licdn.com.slow.example/x":      "",
+		"https://media.licdn.com@slow.example/x":      "",
+		"https://xmedia.licdn.com/x":                  "",
+		"https://media.licdn.com:8443/x":              "",
+		"https://cdn.example:81/x":                    "",
+		"http://cdn.example/x":                        "",
+		"file:///private/photo.jpg":                   "",
+		"https:///x":                                  "",
+	} {
+		b, err := fetchPicture(context.Background(), address)
+		if got := asked(); got != want || (err == nil) != (want != "") || (b != nil) != (want != "") {
+			t.Errorf("%s: asked %q, %v", address, got, err)
+		}
+	}
+}
+
+func TestRedirectToAForeignServer(t *testing.T) {
+	to := ""
+	asked := outside(t, outsideHosts, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("picture"))
+	})
+	for target, want := range map[string]string{
+		"https://media.licdn.com/x": "cdn.example:443 media.licdn.com:443",
+		"https://slow.example/x":    "cdn.example:443",
+		"http://cdn.example/x":      "cdn.example:443",
+	} {
+		to = target
+		_, err := fetchPicture(context.Background(), "https://cdn.example/start")
+		if got := asked(); got != want || (err == nil) != strings.Contains(want, "licdn") {
+			t.Errorf("redirect to %s: asked %q, %v", target, got, err)
+		}
+	}
+}
+
+// A card with a picture we do not fetch still gives a pass and a contact file,
+// and the log does not keep whose picture it was.
+func TestPictureFromAForeignServerIsLeftOut(t *testing.T) {
+	asked := outside(t, outsideHosts, func(http.ResponseWriter, *http.Request) {})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada","photoUrl":"https://slow.example/ada-lovelace?token=1","brandLogoUrl":"https://cdn.example/broken"}`))
+	}))
+	defer api.Close()
+	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
+	for path, want := range map[string]string{"/pass/apple?slug=abcd2345": "cdn.example:443", "/v/abcd2345": ""} {
+		log := logOf(t)
+		if rec := get(mux, path); rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+		if got := asked(); got != want {
+			t.Errorf("%s: asked %q", path, got)
+		}
+		if strings.Count(log.String(), "picture left out") != 1 || !strings.Contains(log.String(), "slow.example") || strings.Contains(log.String(), "lovelace") {
+			t.Errorf("%s: %s", path, log)
+		}
+	}
+}
+
+func TestPicturesShareOneTimeLimit(t *testing.T) {
+	arrived := make(chan struct{}, 2)
+	both := func(w http.ResponseWriter, r *http.Request) { // answers when it has been asked for both
+		arrived <- struct{}{}
+		for len(arrived) < 2 && r.Context().Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		_, _ = w.Write([]byte(r.URL.Path))
+	}
+	outside(t, outsideHosts, both)
+	if got := fetchPictures(context.Background(), "https://cdn.example/photo", "https://logo.clearbit.com/logo"); string(got[0]) != "/photo" || string(got[1]) != "/logo" {
+		t.Errorf("one after the other: %q", got)
+	}
+
+	outside(t, outsideHosts, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"slug":"abcd2345","name":"Ada","photoUrl":"https://cdn.example/a","brandLogoUrl":"https://media.licdn.com/b"}`)
+	}))
+	defer api.Close()
+	start := time.Now()
+	rec := get((&server{signer: throwawaySigner(t), apiBase: api.URL}).mux(), "/pass/apple?slug=abcd2345")
+	if took := time.Since(start); rec.Code != 200 || took < pictureTime || took > pictureTime+2*time.Second {
+		t.Errorf("two silent servers: %d after %v", rec.Code, took)
 	}
 }

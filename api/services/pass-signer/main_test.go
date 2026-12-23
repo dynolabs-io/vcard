@@ -9,12 +9,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,8 +153,8 @@ func TestSlowReaderBlocksNobody(t *testing.T) {
 	}
 }
 
-// Passes and contact files together: eight are worked on, the next caller is
-// asked to come back.
+// Passes and contact files together: eight are worked on, the next caller
+// waits for a moment and is then asked to come back.
 func TestRequestsInWorkAreBounded(t *testing.T) {
 	arrived, release := make(chan struct{}, 100), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,15 +166,16 @@ func TestRequestsInWorkAreBounded(t *testing.T) {
 		_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada"}`))
 	}))
 	defer api.Close()
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	inWorkFor(t, newPlaces(8, 2, 64, 200*time.Millisecond))
 	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
 	paths := []string{"/pass/apple?slug=abcd2345", "/v/abcd2345"}
 	codes := make(chan int, 8)
 	for i := range 8 {
-		go func() { codes <- get(mux, paths[i%2]).Code }()
+		go func() { codes <- get(mux, fmt.Sprintf("%s%d", paths[i%2], i)).Code }()
 	}
-	for range 8 {
-		<-arrived
-	}
+	eventually(t, "eight are worked on", func() bool { return len(arrived) == 8 })
 	for _, path := range paths {
 		one := make(chan *httptest.ResponseRecorder, 1)
 		go func() { one <- get(mux, path) }()
@@ -188,7 +191,7 @@ func TestRequestsInWorkAreBounded(t *testing.T) {
 	if rec := get(mux, "/readyz"); rec.Code != 200 {
 		t.Errorf("busy is not unready: %d", rec.Code)
 	}
-	close(release)
+	letGo()
 	for range 8 {
 		if code := <-codes; code != 200 {
 			t.Errorf("one of the eight: %d", code)

@@ -4,47 +4,153 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-// imageClient fetches card images. Card owners pick those URLs, so without
-// limits this service would request any in-cluster address on their behalf.
-// It connects to public addresses only, checked after DNS so a hostname
-// cannot hide a private target, and follows redirects over https only.
-var imageClient = newImageClient(getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"))
+// The outside servers whose addresses the app itself writes into cards:
+// LinkedIn's for photos, and the logo service. PICTURE_HOSTS replaces them.
+const outsideHosts = "media.licdn.com,logo.clearbit.com"
 
-// newImageClient exempts trustedHost, our own CDN, which cluster DNS may
-// resolve to an internal address.
-func newImageClient(trustedHost string) *http.Client {
-	plain := &net.Dialer{Timeout: 5 * time.Second}
-	guarded := &net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}
+// pictureTime is for all pictures of a card together. Whoever waits for them
+// holds one of the few places in work.
+const pictureTime = 3 * time.Second
+
+// imageClient fetches card images. Anybody can make a card and pick those
+// URLs, so without limits this service would request any in-cluster address on
+// their behalf, or wait for a server that never answers. It asks our own CDN
+// and the known outside servers only, and connects to public addresses only,
+// checked after DNS so a hostname cannot hide a private target.
+var imageClient = newImageClient(getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"), getenv("PICTURE_HOSTS", outsideHosts))
+
+// newImageClient takes our own CDN, which cluster DNS may resolve to an
+// internal address, and the comma-separated names of the other servers. A name
+// with a leading dot stands for all names below it.
+func newImageClient(cdn, others string) *http.Client {
+	cdn = withPort(cdn)
+	allowed := knownHosts{cdn}
+	for _, h := range strings.Split(others, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			allowed = append(allowed, withPort(h))
+		}
+	}
+	plain := &net.Dialer{Timeout: pictureTime}
+	guarded := &net.Dialer{Timeout: pictureTime, Control: publicOnly}
 	return &http.Client{
-		Transport: &http.Transport{
+		Transport: onlyFrom{allowed, &http.Transport{
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if host, _, err := net.SplitHostPort(addr); err == nil && host == trustedHost {
+				if addr == cdn {
 					return plain.DialContext(ctx, network, addr)
 				}
 				return guarded.DialContext(ctx, network, addr)
 			},
-			TLSHandshakeTimeout: 5 * time.Second,
+			TLSHandshakeTimeout: pictureTime,
 			MaxIdleConns:        10,
 			IdleConnTimeout:     30 * time.Second,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		}},
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")
-			}
-			if req.URL.Scheme != "https" {
-				return fmt.Errorf("refusing redirect to %q", req.URL.Scheme)
 			}
 			return nil
 		},
 	}
+}
+
+// onlyFrom lets requests for known servers through, each redirect as well.
+type onlyFrom struct {
+	knownHosts
+	next http.RoundTripper
+}
+
+func (o onlyFrom) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" || !o.has(r.URL.Host) {
+		return nil, fmt.Errorf("refusing pictures from %q", r.URL.Scheme+"://"+r.URL.Host)
+	}
+	return o.next.RoundTrip(r)
+}
+
+// knownHosts are names with their port: another port of a known server may
+// well be one that never answers.
+type knownHosts []string
+
+func (l knownHosts) has(host string) bool {
+	host = withPort(host)
+	for _, h := range l {
+		if host == h || h[0] == '.' && strings.HasSuffix(host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// withPort adds the port of https to a name that has none.
+func withPort(host string) string {
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		host = net.JoinHostPort(host, "443")
+	}
+	return strings.ToLower(host)
+}
+
+// fetchPictures downloads pictures of a card at the same time. In place of one
+// that is refused, broken or late there is nil: the card goes out without it.
+func fetchPictures(ctx context.Context, urls ...string) [][]byte {
+	ctx, cancel := context.WithTimeout(ctx, pictureTime)
+	defer cancel()
+	pictures := make([][]byte, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		if u == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, err := fetchPicture(ctx, u)
+			if err != nil {
+				slog.Warn("picture left out", "err", withoutAddress(err))
+				return
+			}
+			pictures[i] = b
+		}()
+	}
+	wg.Wait()
+	return pictures
+}
+
+func fetchPicture(ctx context.Context, address string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := imageClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("%s answers %d", res.Request.URL.Host, res.StatusCode)
+	}
+	// Cap at 500KB — Wallet rejects passes over ~640KB total.
+	return io.ReadAll(io.LimitReader(res.Body, 500*1024))
+}
+
+// withoutAddress keeps the cause of a failed request. The address may be a
+// long one, and a LinkedIn photo's leads to a person.
+func withoutAddress(err error) error {
+	if e := (*url.Error)(nil); errors.As(err, &e) {
+		return e.Err
+	}
+	return err
 }
 
 func publicOnly(_, address string, _ syscall.RawConn) error {
