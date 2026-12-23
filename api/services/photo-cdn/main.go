@@ -24,8 +24,8 @@ import (
 	"time"
 
 	"github.com/dynolabs-io/api/shared/health"
+	"github.com/dynolabs-io/api/shared/limit"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 var version = "dev"
@@ -36,47 +36,31 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	endpoint := strings.TrimPrefix(strings.TrimPrefix(getenv("S3_ENDPOINT", "http://minio.dynolabs.svc:9000"), "http://"), "https://")
-	useSSL := strings.HasPrefix(getenv("S3_ENDPOINT", ""), "https://")
-	bucket := getenv("S3_BUCKET", "vcard-photos")
-	accessKey := getenv("S3_ACCESS_KEY", "dynolabs-admin")
-	secretKey := getenv("S3_SECRET_KEY", "")
-
-	mc, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-		Secure: useSSL,
-	})
+	perMinute, err := limit.FromEnv()
 	if err != nil {
-		slog.Error("minio client init failed", "err", err)
+		slog.Error("photo-cdn does not start", "err", err)
 		os.Exit(1)
 	}
-
-	// Ensure bucket exists. The MinIO admin we mounted has full access.
-	bctx, bcancel := context.WithTimeout(context.Background(), 10*time.Second)
-	exists, err := mc.BucketExists(bctx, bucket)
-	bcancel()
+	photos, endpoint, ours, err := openStore()
 	if err != nil {
-		slog.Warn("bucket-exists check failed (will retry on first request)", "err", err)
-	} else if !exists {
-		mctx, mcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := mc.MakeBucket(mctx, bucket, minio.MakeBucketOptions{}); err != nil {
-			slog.Warn("create bucket failed", "bucket", bucket, "err", err)
-		} else {
-			slog.Info("bucket created", "bucket", bucket)
-		}
-		mcancel()
+		slog.Error("photo-cdn does not start", "err", err)
+		os.Exit(1)
+	}
+	if ours {
+		photos.makeBucket()
 	}
 
-	mux := newMux(minioStore{mc, bucket},
+	mux := newMux(photos,
 		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
-		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
+		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"),
+		limit.New("POST /p/{slug}", perMinute))
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		slog.Info("photo-cdn listening", "addr", addr, "version", version, "bucket", bucket, "endpoint", endpoint)
+		slog.Info("photo-cdn listening", "addr", addr, "version", version, "bucket", photos.bucket, "endpoint", endpoint)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("listen failed", "err", err)
 			os.Exit(1)
@@ -102,6 +86,25 @@ type store interface {
 type minioStore struct {
 	mc     *minio.Client
 	bucket string
+}
+
+// makeBucket ensures the bucket exists. The MinIO admin we mounted has full
+// access.
+func (s minioStore) makeBucket() {
+	bctx, bcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	exists, err := s.mc.BucketExists(bctx, s.bucket)
+	bcancel()
+	if err != nil {
+		slog.Warn("bucket-exists check failed (will retry on first request)", "err", err)
+	} else if !exists {
+		mctx, mcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := s.mc.MakeBucket(mctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+			slog.Warn("create bucket failed", "bucket", s.bucket, "err", err)
+		} else {
+			slog.Info("bucket created", "bucket", s.bucket)
+		}
+		mcancel()
+	}
 }
 
 func (s minioStore) Put(ctx context.Context, key, contentType string, body []byte) error {
@@ -175,14 +178,17 @@ func readiness(photos store) http.HandlerFunc {
 	}
 }
 
-// ownerCheck asks vcard-api whether the caller may change the card. It
-// returns the HTTP status to answer with; anything but 204 means no.
-func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
+// ownerRule tells whether the caller may change the card, and whether they are
+// signed in. code is the HTTP status to answer with; anything but 204 means no.
+type ownerRule func(r *http.Request, slug string) (code int, signedIn bool)
+
+// ownerCheck leaves the decision to vcard-api.
+func ownerCheck(apiBase string) ownerRule {
 	client := &http.Client{Timeout: 5 * time.Second}
-	return func(r *http.Request, slug string) int {
+	return func(r *http.Request, slug string) (int, bool) {
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, apiBase+"/v1/c/"+slug+"/access", nil)
 		if err != nil {
-			return http.StatusBadGateway
+			return http.StatusBadGateway, false
 		}
 		for _, k := range []string{"Authorization", "X-Device-Id"} {
 			if v := r.Header.Get(k); v != "" {
@@ -192,20 +198,21 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 		res, err := client.Do(req)
 		if err != nil {
 			slog.Error("owner check failed", "slug", slug, "err", err)
-			return http.StatusBadGateway
+			return http.StatusBadGateway, false
 		}
 		res.Body.Close()
 		switch res.StatusCode {
 		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
-			return res.StatusCode
+			return res.StatusCode, res.Header.Get(limit.SessionHeader) != ""
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
-		return http.StatusBadGateway
+		return http.StatusBadGateway, false
 	}
 }
 
 // newMux serves the photos under publicBase, the address they have for readers.
-func newMux(photos store, owner func(r *http.Request, slug string) int, publicBase string) *http.ServeMux {
+// strangers bounds the uploads of callers who are not signed in.
+func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.Writes) *http.ServeMux {
 	publicBase = strings.TrimRight(publicBase, "/")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
@@ -217,8 +224,12 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
-		if code := owner(r, cardSlug(slug)); code != http.StatusNoContent {
+		code, signedIn := owner(r, cardSlug(slug))
+		if code != http.StatusNoContent {
 			denied(w, code)
+			return
+		}
+		if !signedIn && strangers.Refuse(w) {
 			return
 		}
 		// Read full body up to maxPhotoSize (image upload)
@@ -248,7 +259,7 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 		// because the photo may be stored all the same.
 		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancelAfter()
-		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
+		if code, _ := owner(r.WithContext(after), cardSlug(slug)); code == http.StatusNotFound {
 			if err := photos.Delete(after, objectKey(slug)); err != nil {
 				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
 			}
@@ -299,7 +310,7 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
-		if code := owner(r, slug); code != http.StatusNoContent {
+		if code, _ := owner(r, slug); code != http.StatusNoContent {
 			denied(w, code)
 			return
 		}

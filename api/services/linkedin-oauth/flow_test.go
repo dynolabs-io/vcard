@@ -12,9 +12,11 @@ import (
 	"github.com/dynolabs-io/api/shared/assertion"
 )
 
+func configured() (string, string) { return "client", "value" }
+
 func TestSignInFlow(t *testing.T) {
 	key := assertion.DeriveKey([]byte("0123456789abcdef0123456789abcdef"))
-	mux := newMux(newStateStore(), false, "client", "https://api.example/cb", key,
+	mux := newMux(newStateStore(), configured, "https://api.example/cb", key,
 		func(context.Context, string) (*linkedInProfile, error) {
 			return &linkedInProfile{Sub: "victim", Name: "Ada"}, nil
 		})

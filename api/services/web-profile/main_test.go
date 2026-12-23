@@ -16,6 +16,9 @@ func TestAnswersFollowVcardAPI(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "17")
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
@@ -44,11 +47,14 @@ func TestAnswersFollowVcardAPI(t *testing.T) {
 		{"POST", "/c/abcd2345/lead", 201, "{}", 200},
 		{"POST", "/c/abcd2345/lead", 400, "secret", 400},
 		{"POST", "/c/abcd2345/lead", 404, "secret", 404},
+		{"POST", "/c/abcd2345/lead", 429, "secret", 429},
 		{"POST", "/c/abcd2345/lead", 500, "secret", 502},
 	} {
 		status, body = c.status, c.body
 		if rec := ask(api.URL, c.method, c.path); rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%s %s, vcard-api %d: %d, want %d", c.method, c.path, c.status, rec.Code, c.want)
+		} else if rec.Code == 429 && rec.Header().Get("Retry-After") != "17" {
+			t.Errorf("Retry-After %q", rec.Header().Get("Retry-After"))
 		}
 	}
 	for _, r := range [][2]string{{"GET", "/c/abcd2345"}, {"GET", "/c/abcd2345/save.vcf"}, {"POST", "/c/abcd2345/lead"}} {

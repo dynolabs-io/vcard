@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,14 +32,56 @@ const pictureTime = 3 * time.Second
 // their behalf, or wait for a server that never answers. It asks our own CDN
 // and the known outside servers only, and connects to public addresses only,
 // checked after DNS so a hostname cannot hide a private target.
-var imageClient = newImageClient(getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"), getenv("PICTURE_HOSTS", outsideHosts))
+var imageClient = newImageClient(ownCDN.trusted(), getenv("PICTURE_HOSTS", outsideHosts))
+
+// ownCDN is our photo-cdn. With PHOTO_CDN_URL set its pictures are fetched at
+// that address: from inside the namespace the public one may not be reachable.
+var ownCDN = cdn{host: getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"), url: os.Getenv("PHOTO_CDN_URL")}
+
+type cdn struct {
+	host string // where readers find it
+	url  string // where we do, "" for the same place
+}
+
+// trusted is the host imageClient may reach at an internal address. When we
+// have an address of our own for photo-cdn there is no need for one.
+func (c cdn) trusted() string {
+	if c.url != "" {
+		return ""
+	}
+	return c.host
+}
+
+// inside translates the public address of a picture of ours. Only its name is
+// taken over, whatever path the public address has in front of /p/, so a card
+// cannot choose what else we ask for.
+func (c cdn) inside(public *url.URL) (inside *url.URL, ours bool, err error) {
+	if c.url == "" || public.Scheme != "https" || withPort(public.Host) != withPort(c.host) {
+		return nil, false, nil
+	}
+	front, name := path.Split(public.Path)
+	if !strings.HasSuffix(front, "/p/") || name == "" {
+		return nil, true, errors.New("no picture of photo-cdn")
+	}
+	inside, err = url.Parse(strings.TrimRight(c.url, "/") + "/p/" + url.PathEscape(name))
+	return inside, true, err
+}
+
+// insideClient asks photo-cdn, which never sends us elsewhere.
+var insideClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // newImageClient takes our own CDN, which cluster DNS may resolve to an
 // internal address, and the comma-separated names of the other servers. A name
-// with a leading dot stands for all names below it.
+// with a leading dot stands for all names below it. Without a CDN no server is
+// exempt, also not an address that has no host: that one would lead to ourselves.
 func newImageClient(cdn, others string) *http.Client {
-	cdn = withPort(cdn)
-	allowed := knownHosts{cdn}
+	var allowed knownHosts
+	if cdn != "" {
+		cdn = withPort(cdn)
+		allowed = append(allowed, cdn)
+	}
 	for _, h := range strings.Split(others, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			allowed = append(allowed, withPort(h))
@@ -133,7 +177,13 @@ func fetchPicture(ctx context.Context, address string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := imageClient.Do(req)
+	client := imageClient
+	if inside, ours, err := ownCDN.inside(req.URL); err != nil {
+		return nil, err
+	} else if ours {
+		req.URL, req.Host, client = inside, "", insideClient
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

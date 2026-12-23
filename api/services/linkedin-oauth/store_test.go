@@ -13,7 +13,7 @@ import (
 // authorize needs no credential, so what it keeps has to stay small.
 func TestOpenSignInsAreBounded(t *testing.T) {
 	store := newStateStore()
-	mux := newMux(store, false, "client", "https://api.example/cb", nil, nil)
+	mux := newMux(store, configured, "https://api.example/cb", nil, nil)
 	authorize := func(state, more string) int {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET",

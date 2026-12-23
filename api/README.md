@@ -25,6 +25,35 @@ GitHub Actions (`.github/workflows/api-build.yml`):
 ## Deployment
 By Flux, from manifests that pin the image SHA. The SHA is raised by hand.
 
+## Settings from files
+On a platform that mounts secrets as files, these variables replace the older ones that hold a secret. Without them every service goes by the older variables. An error names the file, never what it holds.
+
+| Variable | Meaning |
+|---|---|
+| `VCARD_FILES_DIR` | Folder with one file per value, see below. One trailing line break is ignored |
+| `DB_BINDING_DIR` | `vcard-api`: folder with `host`, `port`, `database`, `username`, `password`, `sslmode`, `ca.crt` (may be empty). Goes before `DATABASE_URL`. While the database is not up, `/healthz` is 200, `/readyz` 503, and the service tries again after a growing pause |
+| `STORE_BINDING_DIR` | `photo-cdn`: folder with `endpoint` (with scheme), `bucket`, `region`, `access-key-id`, `secret-access-key`, `path-style` (`true` or `false`), `ca.crt` (may be empty). Goes before `S3_*`. The bucket has to exist |
+| `VCARD_STRICT=1` | No start without the folder of the database or of the store, and `signing-value` for `vcard-api` and `linkedin-oauth` |
+| `WALLET_ENABLED` | `true`: Apple Wallet with the files below; while one is missing it is off and the log says so. `false`: off. Goes before `WALLET_WEBSERVICE_TOKEN` and `APPLE_PASS_*_PATH` |
+| `LINKEDIN_ENABLED` | The same for LinkedIn sign-in and `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` |
+| `ANON_WRITES_PER_MINUTE` | Total of new cards, leads, scan events and photos without a session, for each of the four and each process. Above it 429 with `Retry-After`. Default 0: no limit |
+| `PHOTO_CDN_URL` | Also in `pass-signer`: pictures on `PHOTO_CDN_HOST` are fetched from there |
+| `PICTURE_HOSTS` | `pass-signer`: the other servers it takes pictures from, over https and at public addresses only. Default `media.licdn.com`; names with commas between them, a leading dot stands for all names below it |
+
+A mounted file can change while a service runs:
+
+| File | Used by | A new value counts |
+|---|---|---|
+| `signing-value` (32 bytes or more, taken as they are; the older `VCARD_HMAC_SECRET` is hex) | `vcard-api`, `linkedin-oauth` | after a restart of both; every session ends |
+| the database folder | `vcard-api` | after a restart. A new `ca.crt` from the next connection on, if there was one at the start |
+| the store folder | `photo-cdn` | after a restart |
+| `wallet-updates` | `vcard-api`, `pass-signer` | with the next request. Passes issued before are no longer updated |
+| `passcert.pem`, `passkey.pem`, `wwdr.pem` | `pass-signer` | with the next pass. Files that do not fit together leave the older ones in use |
+| `linkedin-id`, `linkedin-value` | `linkedin-oauth` | with the next sign-in |
+
+## Self-test
+`vcard-api self-test --api <address> --photos <address> --web <address>` makes a card with a picture on a running system, reads both back and deletes them. It prints one line, starting with `--pass-line` or `--fail-line`, and ends with 0 or 1.
+
 ## Local development
 ```bash
 cd services/vcard-api
