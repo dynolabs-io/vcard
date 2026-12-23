@@ -28,7 +28,7 @@ import (
 // seconds: a pod that is killed reports nothing and cleans up nothing.
 const (
 	readyTimeout = 90 * time.Second
-	stepsTimeout = 90 * time.Second
+	stepsTimeout = 130 * time.Second // two waits of a minute, see call
 	cleanTimeout = 20 * time.Second
 )
 

@@ -36,8 +36,8 @@ const (
 // ErrMissing is a file that does not exist or is empty.
 var ErrMissing = errors.New("missing or empty")
 
-// Strict reports whether a service must refuse to start without its files. A
-// word that is neither yes nor no counts as yes, the safe side.
+// Strict reports whether a service must refuse to start without its files. It
+// must when VCARD_STRICT is anything but empty or a false of strconv.ParseBool.
 func Strict() bool {
 	v := os.Getenv("VCARD_STRICT")
 	on, err := strconv.ParseBool(v)

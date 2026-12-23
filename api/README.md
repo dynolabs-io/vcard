@@ -36,8 +36,8 @@ On a platform that mounts secrets as files, these variables replace the older on
 | `VCARD_STRICT` | `true`: no start without the folder of the database or of the store, and `signing-value` for `vcard-api` and `linkedin-oauth` |
 | `WALLET_ENABLED` | `true`: Apple Wallet with the files below; while one is missing it is off and the log says so. `false`: off. Goes before `WALLET_WEBSERVICE_TOKEN` and `APPLE_PASS_*_PATH` |
 | `LINKEDIN_ENABLED` | The same for LinkedIn sign-in and `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` |
-| `ANON_WRITES_PER_MINUTE` | Total of new cards, leads, scan events and photos without a session, for each of the four and each process. Above it 429 with `Retry-After`. Requests that are refused for another reason count too, except photos. Default 0: no limit |
-| `PHOTO_CDN_URL` | Also in `pass-signer`: pictures on `PHOTO_CDN_HOST` are fetched from there |
+| `ANON_WRITES_PER_MINUTE` | Total of new cards, leads, scan events and photos without a session, for each of the four and each process. Above it 429 with `Retry-After`. Requests that are refused for another reason count too, except photos for a card the caller does not own. Default 0: no limit |
+| `PHOTO_CDN_URL` | Also in `pass-signer`: pictures on `PHOTO_CDN_HOST` (with its port, when the public address has one) are fetched from there |
 | `PICTURE_HOSTS` | `pass-signer`: the other servers it takes pictures from, over https and at public addresses only. Default `media.licdn.com`; names with commas between them, a leading dot stands for all names below it |
 
 A mounted file can change while a service runs:

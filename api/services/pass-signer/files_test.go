@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dynolabs-io/api/services/pass-signer/pkpass"
 	"github.com/dynolabs-io/api/shared/assertion"
@@ -147,6 +148,9 @@ func TestOwnPicturesComeFromInside(t *testing.T) {
 		"https://photos.example/p/abcd2345?v=2#x":        "/p/abcd2345",
 		"https://photos.example/p/..%2F..%2Freadyz":      "",
 		"https://photos.example/p/a%3Fb":                 "/p/a%3Fb",
+		"https://photos.example/p/..":                    "",
+		"https://photos.example/p/%2e":                   "",
+		"https://photos.example:81/p/abcd2345":           "",
 		"https://photos.example/readyz":                  "",
 		"https://photos.example/p/":                      "",
 		"http://photos.example/p/abcd2345":               "", // cards hold https only
@@ -181,5 +185,20 @@ func TestPublicAddressStays(t *testing.T) {
 	}
 	if c.url = "http://photo-cdn"; c.trusted() != "" {
 		t.Error("a redirect may still lead to an internal address of the public host")
+	}
+}
+
+// A photo-cdn that does not answer costs a card no more time than any server.
+func TestOneTimeLimitAlsoInside(t *testing.T) {
+	silent := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	inside := httptest.NewServer(http.HandlerFunc(silent))
+	defer inside.Close()
+	defer func(c cdn, i *http.Client) { ownCDN, imageClient = c, i }(ownCDN, imageClient)
+	outside(t, outsideHosts, silent)
+	ownCDN = cdn{host: "photos.example", url: inside.URL}
+	start := time.Now()
+	got := fetchPictures(context.Background(), "https://photos.example/p/abcd2345", "https://media.licdn.com/b")
+	if took := time.Since(start); took > pictureTime+time.Second || got[0] != nil || got[1] != nil {
+		t.Errorf("after %v", took)
 	}
 }

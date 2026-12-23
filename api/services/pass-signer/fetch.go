@@ -60,7 +60,7 @@ func (c cdn) inside(public *url.URL) (inside *url.URL, ours bool, err error) {
 		return nil, false, nil
 	}
 	front, name := path.Split(public.Path)
-	if !strings.HasSuffix(front, "/p/") || name == "" {
+	if !strings.HasSuffix(front, "/p/") || strings.Trim(name, ".") == "" {
 		return nil, true, errors.New("no picture of photo-cdn")
 	}
 	inside, err = url.Parse(strings.TrimRight(c.url, "/") + "/p/" + url.PathEscape(name))
