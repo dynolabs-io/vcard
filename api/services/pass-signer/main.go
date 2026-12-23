@@ -21,7 +21,7 @@ import (
 	"image"
 	"image/color"
 	_ "image/gif" // register GIF decoder for image.Decode
-	"image/jpeg" // encoder/decoder — photo-cdn returns JPEGs; we also re-encode for the .vcf embed
+	"image/jpeg"  // encoder/decoder — photo-cdn returns JPEGs; we also re-encode for the .vcf embed
 	"image/png"
 	"io"
 	"log/slog"
@@ -583,17 +583,17 @@ func brandColorHex(c *card) string {
 // renderHeroStrip composes the front banner of the Wallet pass.
 //
 // Build 147 layout (founder-picked option 2 + blank-header):
-//   • Brand-color background fills the full 1125×432 canvas.
-//   • Small company logo glyph top-left of the strip (the ONE place
+//   - Brand-color background fills the full 1125×432 canvas.
+//   - Small company logo glyph top-left of the strip (the ONE place
 //     the brand logo appears now — Apple's header tile is blanked
 //     via a 1×1 transparent logo.png).
-//   • Photo medallion CENTERED horizontally, sits in upper area.
-//   • Below the medallion, 3 CENTERED lines:
-//       NAME    (big bold)
-//       Title   (medium)
-//       Company (medium)
-//   • Foreground text color picked by luma for readability.
-//   • Apple's auxiliaryFields still carry Phone/Email below the strip
+//   - Photo medallion CENTERED horizontally, sits in upper area.
+//   - Below the medallion, 3 CENTERED lines:
+//     NAME    (big bold)
+//     Title   (medium)
+//     Company (medium)
+//   - Foreground text color picked by luma for readability.
+//   - Apple's auxiliaryFields still carry Phone/Email below the strip
 //     (those need to stay tappable for tel:/mailto:).
 func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, error) {
 	br, bg, bb := hexToRGB(brandColorHex(c))
@@ -625,8 +625,8 @@ func renderHeroStrip(c *card, photoBytes, logoBytes []byte, w, h int) ([]byte, e
 	// Small company logo top-left — moved HIGHER (founder said it had
 	// drifted down) and slightly larger so it's not lost.
 	if hasLogo {
-		logoBoxH := h * 16 / 100 // ~70 on 432 (was ~60)
-		logoBoxW := w * 13 / 100 // ~146 on 1125 (was ~124)
+		logoBoxH := h * 16 / 100  // ~70 on 432 (was ~60)
+		logoBoxW := w * 13 / 100  // ~146 on 1125 (was ~124)
 		logoInsetY := h * 1 / 100 // ~4 — tight to top edge
 		logoInsetX := w * 1 / 100 // ~12 — tight to left edge
 		drawLogoFit(canvas, logoBytes, logoInsetX, logoInsetY, logoBoxW, logoBoxH)
@@ -790,8 +790,8 @@ func drawCircularPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, diam int)
 			}
 			// Photo inside the ring, scaled to (radius-ring)*2 source range.
 			inDiam := diam - 2*ring
-			sx := sx0 + ((x - ring) * sz) / inDiam
-			sy := sy0 + ((y - ring) * sz) / inDiam
+			sx := sx0 + ((x-ring)*sz)/inDiam
+			sy := sy0 + ((y-ring)*sz)/inDiam
 			if sx < 0 || sx >= sw || sy < 0 || sy >= sh {
 				continue
 			}
@@ -1003,10 +1003,10 @@ func buildPass(c *card, passTypeID, teamID, webBase, vcfURLBase, mode string) pk
 
 // buildVCardText serializes the OFFLINE-mode vCard 3.0 string.
 //
-//   • N (structured name) — iOS Camera uses N for the saved contact name
+//   - N (structured name) — iOS Camera uses N for the saved contact name
 //     (fallback to ORG would name the contact "Dynolabs").
-//   • URLs carry TYPE=WORK so iOS labels them "work" not "homepage".
-//   • NO PHOTO line: iOS Camera does not fetch remote URIs from a scanned
+//   - URLs carry TYPE=WORK so iOS labels them "work" not "homepage".
+//   - NO PHOTO line: iOS Camera does not fetch remote URIs from a scanned
 //     QR (verified — gets initials avatar), and embedding base64 here
 //     would make the QR unreadable. Offline mode is text-only by design.
 //     For photo-on-save, use the online-mode QR which resolves to the

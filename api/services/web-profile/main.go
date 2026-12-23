@@ -24,13 +24,13 @@ import (
 var version = "dev"
 
 type Card struct {
-	Slug     string   `json:"slug"`
-	Name     string   `json:"name"`
-	Title    string   `json:"title"`
-	Company  string   `json:"company"`
-	Emails   []string `json:"emails"`
-	Phones   []string `json:"phones"`
-	Socials  []struct {
+	Slug    string   `json:"slug"`
+	Name    string   `json:"name"`
+	Title   string   `json:"title"`
+	Company string   `json:"company"`
+	Emails  []string `json:"emails"`
+	Phones  []string `json:"phones"`
+	Socials []struct {
 		Kind string `json:"kind"`
 		URL  string `json:"url"`
 	} `json:"socials"`

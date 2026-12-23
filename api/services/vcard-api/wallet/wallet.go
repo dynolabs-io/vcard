@@ -167,9 +167,9 @@ func (r *Repo) PushTokensForSerial(ctx context.Context, passType, serial string)
 // pass-signer's main package); it returns fresh .pkpass bytes for a
 // given (passType, serial).
 type Handlers struct {
-	Repo           *Repo
-	AuthToken      string                                                                   // expected ApplePass token
-	PassBuilder    func(ctx context.Context, passType, serial string) ([]byte, time.Time, error)
+	Repo        *Repo
+	AuthToken   string // expected ApplePass token
+	PassBuilder func(ctx context.Context, passType, serial string) ([]byte, time.Time, error)
 }
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
@@ -196,7 +196,9 @@ func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var body struct{ PushToken string `json:"pushToken"` }
+	var body struct {
+		PushToken string `json:"pushToken"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PushToken == "" {
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
@@ -289,7 +291,9 @@ func (h *Handlers) fetchPass(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) log(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Logs []string `json:"logs"` }
+	var body struct {
+		Logs []string `json:"logs"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	for _, line := range body.Logs {
 		slog.Info("wallet-device-log", "line", strings.TrimSpace(line))

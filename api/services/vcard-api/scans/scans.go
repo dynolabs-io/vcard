@@ -300,7 +300,9 @@ func (h *Handlers) block(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
-	var body struct{ UserID string `json:"userId"` }
+	var body struct {
+		UserID string `json:"userId"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.UserID == "" {
 		writeErr(w, http.StatusBadRequest, "userId required")
 		return

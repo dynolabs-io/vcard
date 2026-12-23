@@ -358,14 +358,14 @@ func (r *Repo) missingOrForbidden(ctx context.Context, id string) error {
 // these are different intent levels and conflating them in one number
 // would understate Wallet adoption.
 type ReachStats struct {
-	Totals   map[string]int    `json:"totals"`   // kind → count
-	ByDay    []ReachDayBucket  `json:"byDay"`    // newest first
-	UAFamily map[string]int    `json:"uaFamily"` // family → count
+	Totals   map[string]int   `json:"totals"`   // kind → count
+	ByDay    []ReachDayBucket `json:"byDay"`    // newest first
+	UAFamily map[string]int   `json:"uaFamily"` // family → count
 }
 
 // ReachDayBucket is one row of byDay.
 type ReachDayBucket struct {
-	Date    string `json:"date"`    // YYYY-MM-DD
+	Date    string `json:"date"` // YYYY-MM-DD
 	Profile int    `json:"profile"`
 	VCF     int    `json:"vcf"`
 	PKPass  int    `json:"pkpass"`

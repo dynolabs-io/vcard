@@ -23,9 +23,9 @@ import (
 )
 
 type Handlers struct {
-	V         *Verifier
-	Users     *users.Repo
-	Cards     *cards.Repo
+	V     *Verifier
+	Users *users.Repo
+	Cards *cards.Repo
 	// LinkedInKey verifies assertions signed by linkedin-oauth.
 	LinkedInKey []byte
 	// DeletePhotos removes a card's stored images; see cards.PhotoDeleter.
@@ -183,16 +183,16 @@ type claimReq struct {
 	// exists on the user's account AND the device has a local copy with
 	// different content. winner ∈ "local" | "remote" | "both".
 	Conflicts []struct {
-		Slug    string      `json:"slug"`
-		Winner  string      `json:"winner"`
-		Local   *cards.Card `json:"local,omitempty"`
+		Slug   string      `json:"slug"`
+		Winner string      `json:"winner"`
+		Local  *cards.Card `json:"local,omitempty"`
 	} `json:"conflicts,omitempty"`
 }
 
 type claimResp struct {
-	Claimed   []string      `json:"claimed"`            // card IDs that just got user_id attached
-	Resolved  []*cards.Card `json:"resolved"`           // cards after conflict resolution
-	UserCards []cards.Card  `json:"userCards"`          // ALL cards now owned by the user
+	Claimed   []string      `json:"claimed"`   // card IDs that just got user_id attached
+	Resolved  []*cards.Card `json:"resolved"`  // cards after conflict resolution
+	UserCards []cards.Card  `json:"userCards"` // ALL cards now owned by the user
 }
 
 func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
