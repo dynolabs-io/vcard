@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -149,6 +150,7 @@ type card struct {
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	limitMemory()
 
 	stub := os.Getenv("PASS_SIGNER_STUB") == "1"
 	s := &server{
@@ -203,6 +205,15 @@ func main() {
 	_ = srv.Shutdown(shutCtx)
 }
 
+// limitMemory keeps the garbage of finished pictures below the 128 MiB of the
+// container. An operator who gives it more sets GOMEMLIMIT, which the Go
+// runtime has read by now.
+func limitMemory() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(100 << 20)
+	}
+}
+
 type server struct {
 	signer *pkpass.Signer // nil in stub mode: no Apple passes
 
@@ -226,6 +237,23 @@ type server struct {
 // takes up to 50 MB, and a few at once would exceed the container's memory.
 // Never hold it while talking to a caller: a slow one would stop all others.
 var rendering sync.Mutex
+
+// inWork has a place for each pass or contact file that may be made at the
+// same time. Each holds up to 1 MB of pictures while it waits for its turn.
+var inWork = make(chan struct{}, 8)
+
+// takePlace reserves one of them; done gives it back and may be called twice.
+// As with rendering, never hold it while talking to a caller. When all are
+// taken, ok is false and the answer to give is a 503.
+func takePlace(w http.ResponseWriter) (done func(), ok bool) {
+	select {
+	case inWork <- struct{}{}:
+		return sync.OnceFunc(func() { <-inWork }), true
+	default:
+		w.Header().Set("Retry-After", "5")
+		return nil, false
+	}
+}
 
 func (s *server) mux() *http.ServeMux {
 	stub := s.signer == nil
@@ -258,7 +286,7 @@ func (s *server) mux() *http.ServeMux {
 				Slug   string `json:"slug"`
 				Mode   string `json:"mode"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 				return
 			}
@@ -278,6 +306,12 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, `{"error":"cardId or slug required"}`, http.StatusBadRequest)
 			return
 		}
+		done, ok := takePlace(w)
+		if !ok {
+			http.Error(w, `{"error":"busy, please try again"}`, http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
 		// Reach-analytics emission for Wallet pass downloads. Fires
 		// fire-and-forget BEFORE the (expensive) pass build so even
 		// if the build later fails, the intent-to-add is counted.
@@ -334,6 +368,7 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, `{"error":"sign failed"}`, http.StatusInternalServerError)
 			return
 		}
+		done()
 		w.Header().Set("Content-Type", "application/vnd.apple.pkpass")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pkpass"`, c.Slug))
 		_, _ = w.Write(out)
@@ -361,6 +396,12 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, "slug required", http.StatusBadRequest)
 			return
 		}
+		done, ok := takePlace(w)
+		if !ok {
+			http.Error(w, "busy, please try again", http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
 		// Fire-and-forget reach-analytics emission. /v/<slug> is the
 		// Wallet-pass QR target — a hit here means the recipient scanned.
 		// Bucket = "vcf" (response is a downloadable .vcf attachment).
@@ -391,6 +432,7 @@ func (s *server) mux() *http.ServeMux {
 			}
 		}
 		body := buildVCardWithEmbeddedPhoto(c, s.webBase, photoEmbed)
+		done()
 		w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))

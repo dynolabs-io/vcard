@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -119,17 +120,25 @@ func (w stuckWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Pictures are drawn one at a time; a slow reader must not hold up the rest.
+// Pictures are drawn one at a time, and few requests are worked on at once.
+// Readers who never read must not hold up the rest.
 func TestSlowReaderBlocksNobody(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada"}`))
 	}))
 	defer api.Close()
 	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
-	stuck := stuckWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
-	defer close(stuck.release)
-	go mux.ServeHTTP(stuck, httptest.NewRequest("GET", "/pass/apple?slug=abcd2345", nil))
-	<-stuck.writing
+	release := make(chan struct{})
+	defer close(release)
+	for i := range 20 {
+		stuck := stuckWriter{httptest.NewRecorder(), make(chan struct{}), release}
+		go mux.ServeHTTP(stuck, httptest.NewRequest("GET", []string{"/pass/apple?slug=abcd2345", "/v/abcd2345"}[i%2], nil))
+		select {
+		case <-stuck.writing:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("reader %d waits for the ones before", i)
+		}
+	}
 	done := make(chan int, 1)
 	go func() { done <- get(mux, "/pass/apple?slug=abcd2345").Code }()
 	select {
@@ -139,5 +148,81 @@ func TestSlowReaderBlocksNobody(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Error("the second pass waits for the first reader")
+	}
+}
+
+// Passes and contact files together: eight are worked on, the next caller is
+// asked to come back.
+func TestRequestsInWorkAreBounded(t *testing.T) {
+	arrived, release := make(chan struct{}, 100), make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/internal/scan-events" {
+			return
+		}
+		arrived <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada"}`))
+	}))
+	defer api.Close()
+	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
+	paths := []string{"/pass/apple?slug=abcd2345", "/v/abcd2345"}
+	codes := make(chan int, 8)
+	for i := range 8 {
+		go func() { codes <- get(mux, paths[i%2]).Code }()
+	}
+	for range 8 {
+		<-arrived
+	}
+	for _, path := range paths {
+		one := make(chan *httptest.ResponseRecorder, 1)
+		go func() { one <- get(mux, path) }()
+		select {
+		case rec := <-one:
+			if rec.Code != 503 || rec.Header().Get("Retry-After") == "" {
+				t.Errorf("%s: %d, Retry-After %q", path, rec.Code, rec.Header().Get("Retry-After"))
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: a ninth request is worked on", path)
+		}
+	}
+	if rec := get(mux, "/readyz"); rec.Code != 200 {
+		t.Errorf("busy is not unready: %d", rec.Code)
+	}
+	close(release)
+	for range 8 {
+		if code := <-codes; code != 200 {
+			t.Errorf("one of the eight: %d", code)
+		}
+	}
+	for range 20 { // every place is free again, also after a refusal
+		for _, path := range paths {
+			if code := get(mux, path).Code; code != 200 {
+				t.Errorf("%s afterwards: %d", path, code)
+			}
+		}
+	}
+}
+
+// GOMEMLIMIT is the operator's word; the runtime reads it before main starts.
+func TestMemoryLimit(t *testing.T) {
+	before := debug.SetMemoryLimit(200 << 20)
+	defer debug.SetMemoryLimit(before)
+	for setting, want := range map[string]int64{"200MiB": 200 << 20, "": 100 << 20} {
+		t.Setenv("GOMEMLIMIT", setting)
+		debug.SetMemoryLimit(200 << 20)
+		limitMemory()
+		if got := debug.SetMemoryLimit(-1); got != want {
+			t.Errorf("GOMEMLIMIT=%q: %d MiB", setting, got>>20)
+		}
+	}
+}
+
+// The request is read before a place is taken, so it has to be small.
+func TestLongPassRequestIsRefused(t *testing.T) {
+	mux := (&server{signer: throwawaySigner(t), apiBase: "http://127.0.0.1:1"}).mux()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/pass/apple", strings.NewReader(`{"slug":"`+strings.Repeat("a", 1<<20)+`"}`)))
+	if rec.Code != 400 {
+		t.Error(rec.Code)
 	}
 }
