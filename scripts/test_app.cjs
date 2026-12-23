@@ -411,6 +411,59 @@ test('photo removed without a connection, then a new one chosen: the new one goe
   assert.deepEqual(p.calls('PATCH').map(c => Object.keys(sent(c))), [['photoUrl'], []]);
 });
 
+/** A server where u1 signs in, with Apple or LinkedIn. `state.card` is what it has of CARD. */
+const accountServer = state => c => {
+  if (!state.online) unreachable();
+  if (c.url.startsWith(CDN)) return { status: 201, body: { url: c.url } };
+  if (c.url.includes('/oauth/linkedin/authorize')) return { body: { url: 'https://linkedin.test' } };
+  if (c.url.includes('/oauth/linkedin/result')) return { body: { sub: '1', name: 'Ada', assertion: 'signed' } };
+  if (/\/v1\/auth\/(apple|linkedin)$/.test(c.url)) return { body: { token: 'tok2', user: { id: 'u1' } } };
+  if (c.url.endsWith('/v1/cards/claim')) return { body: { claimed: [], userCards: [state.card] } };
+  if (c.method === 'PATCH') return { body: Object.assign(state.card, c.body) };
+  return { body: [] };
+};
+/** Changed on another phone in the meantime. */
+const NEWER = { ...CARD, title: 'Engineer', brandLogoUrl: `${CDN}/p/abc-brand?v=2` };
+
+for (const signIn of ['signInWithApple', 'signInWithLinkedIn']) {
+  for (const [what, change, pictures] of [['another name', { name: 'Eve' }, {}], ['the photo removed', { photoUrl: null }, { photoUrl: null }]]) {
+    test(`${what} without a connection, then ${signIn}: still on the phone, and it goes out with the next Save`, async () => {
+      const state = { online: false, card: { ...NEWER } }, mine = { ...CARD, userId: undefined };
+      const p = await phone({ cards: [mine], server: accountServer(state) });
+      await p.lib('sync').updateCardSynced({ ...mine, ...change }, mine);
+      state.online = true;
+      await p.lib('auth')[signIn]();
+      const { name, photoUrl } = { ...CARD, ...change };
+      // A picture that was not changed here is the server's.
+      assert.deepEqual(p.cards().map(c => [c.name, c.photoUrl, c.brandLogoUrl, c.userId]), [[name, photoUrl, NEWER.brandLogoUrl, 'u1']]);
+      await button((await edit('c1'))(), 'Save changes').onPress();
+      assert.deepEqual(p.calls('PATCH').map(sent), [pictures, pictures]);
+      assert.deepEqual([state.card.name, state.card.photoUrl], [name, photoUrl]);
+      assert.equal(p.cards()[0].unsent, undefined);
+    });
+  }
+
+  test(`a photo that has not gone up yet, then ${signIn}: it stays, with the server's newer details, and goes up`, async () => {
+    const state = { online: true, card: { ...NEWER } };
+    const p = await phone({ cards: [{ ...CARD, photoUrl: 'file:///new.jpg' }], server: accountServer(state) });
+    await p.lib('auth')[signIn]();
+    assert.deepEqual(p.cards().map(c => [c.photoUrl, c.title, c.brandLogoUrl]), [['file:///new.jpg', 'Engineer', NEWER.brandLogoUrl]]);
+    await openTab('index');
+    assert.notEqual(state.card.photoUrl, CARD.photoUrl);
+    assert.equal(p.cards()[0].photoUrl, state.card.photoUrl);
+  });
+}
+
+for (const [winner, name] of [['remote', 'Eve'], ['local', 'Ada L']]) {
+  test(`merge, "${winner}" is chosen, the account's card has an edit the server did not answer: the phone then shows ${name}`, async () => {
+    const other = { ...CARD, id: 'c0', name: 'Ada L', userId: undefined };
+    const p = await phone({ signedIn: true, cards: [other, { ...CARD, name: 'Eve', unsent: [] }],
+      server: () => ({ body: { userCards: [{ ...CARD, name: winner === 'local' ? 'Ada L' : 'Ada' }] } }) });
+    await p.lib('auth').applyMergeResolutions([{ slug: 'abc', winner, local: other }]);
+    assert.equal(p.cards().find(c => c.id === 'c1').name, name);
+  });
+}
+
 // ── LinkedIn on the form ─────────────────────────────────────────────
 
 test('import from LinkedIn: the link is in the form, no e-mail domain goes to a logo service', async () => {

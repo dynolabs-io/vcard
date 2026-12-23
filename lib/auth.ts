@@ -188,17 +188,17 @@ export async function signInWithApple(): Promise<SignInResult | null> {
       continue;
     }
     if (matchingLocal.id === remote.id) {
-      await saveLocal(remote);
+      await saveRemote(remote);
       continue;
     }
     if (cardsEqual(matchingLocal, remote)) {
-      await saveLocal(remote);
+      await saveRemote(remote);
       continue;
     }
     conflicts.push({ slug: remote.slug, local: matchingLocal, remote });
   }
 
-  for (const d of downloads) await saveLocal(d);
+  for (const d of downloads) await saveRemote(d);
 
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
@@ -215,7 +215,9 @@ export async function signInWithApple(): Promise<SignInResult | null> {
 export async function applyMergeResolutions(resolutions: ConflictResolution[]): Promise<void> {
   const did = await getDeviceId();
   const r = await api.claim(did, resolutions);
-  for (const c of (r.userCards || [])) await saveLocal(c);
+  // Where this phone's version was chosen, that is now the card.
+  const mine = new Set(resolutions.filter(x => x.winner === 'local').map(x => x.slug));
+  for (const c of (r.userCards || [])) await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
   // For "both" winners the server has a NEW slug; the old local card
   // (still in storage) is left alone — it stays as an anonymous backup.
   // The new slugged card from r.resolved is already in r.userCards.
@@ -254,11 +256,11 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
     if (!remote.slug) continue;
     const matchingLocal = local.find(l => l.slug === remote.slug);
     if (!matchingLocal) { downloads.push(remote); continue; }
-    if (matchingLocal.id === remote.id) { await saveLocal(remote); continue; }
-    if (cardsEqual(matchingLocal, remote)) { await saveLocal(remote); continue; }
+    if (matchingLocal.id === remote.id) { await saveRemote(remote); continue; }
+    if (cardsEqual(matchingLocal, remote)) { await saveRemote(remote); continue; }
     conflicts.push({ slug: remote.slug, local: matchingLocal, remote });
   }
-  for (const d of downloads) await saveLocal(d);
+  for (const d of downloads) await saveRemote(d);
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
 
@@ -327,6 +329,19 @@ async function forgetAccount(): Promise<void> {
   }
   await clearScans();
   await signOut();
+}
+
+/** Take the server's card, but not over an edit of the same card that the server has not
+ *  answered (`unsent`), nor over a picture that has not gone up: they go with the next Save. */
+async function saveRemote(remote: Card): Promise<void> {
+  const here = await changeCard(remote.id, now => {
+    const card = now.unsent ? { ...now, userId: remote.userId } : { ...remote };
+    for (const field of ['photoUrl', 'brandLogoUrl'] as const) {
+      card[field] = now[field]?.startsWith('file:') || now.unsent?.includes(field) ? now[field] : remote[field];
+    }
+    return card;
+  });
+  if (!here) await saveLocal(remote);
 }
 
 function cardsEqual(a: Card, b: Card): boolean {

@@ -30,7 +30,8 @@ export type Card = {
   customColor?: string;  // hex, only when template === 'custom'
   deviceId?: string;     // bound at create time
   userId?: string;       // set when card is synced to a signed-in user
-  /** Pictures changed here in an edit the server did not answer: they go with the next one. */
+  /** Only on a card with an edit the server did not answer: the pictures changed in it,
+   *  or none. It all goes with the next edit. */
   unsent?: ('photoUrl' | 'brandLogoUrl')[];
   refused?: string;      // why the server did not take this new card; it is sent again after an edit
   createdAt: string | number;  // server returns ISO string; local stores epoch ms
