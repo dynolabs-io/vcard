@@ -239,23 +239,6 @@ type server struct {
 // Never hold it while talking to a caller: a slow one would stop all others.
 var rendering sync.Mutex
 
-// inWork has a place for each pass or contact file that may be made at the
-// same time. Each holds up to 1 MB of pictures while it waits for its turn.
-var inWork = make(chan struct{}, 8)
-
-// takePlace reserves one of them; done gives it back and may be called twice.
-// As with rendering, never hold it while talking to a caller. When all are
-// taken, ok is false and the answer to give is a 503.
-func takePlace(w http.ResponseWriter) (done func(), ok bool) {
-	select {
-	case inWork <- struct{}{}:
-		return sync.OnceFunc(func() { <-inWork }), true
-	default:
-		w.Header().Set("Retry-After", "5")
-		return nil, false
-	}
-}
-
 func (s *server) mux() *http.ServeMux {
 	stub := s.signer == nil
 	mux := http.NewServeMux()
@@ -307,7 +290,11 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, `{"error":"cardId or slug required"}`, http.StatusBadRequest)
 			return
 		}
-		done, ok := takePlace(w)
+		name := slug
+		if cardID != "" {
+			name = strings.ToLower(cardID) // as fetchCard, which prefers the id
+		}
+		done, ok := takePlace(w, r, name)
 		if !ok {
 			http.Error(w, `{"error":"busy, please try again"}`, http.StatusServiceUnavailable)
 			return
@@ -384,7 +371,7 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, "slug required", http.StatusBadRequest)
 			return
 		}
-		done, ok := takePlace(w)
+		done, ok := takePlace(w, r, slug)
 		if !ok {
 			http.Error(w, "busy, please try again", http.StatusServiceUnavailable)
 			return
