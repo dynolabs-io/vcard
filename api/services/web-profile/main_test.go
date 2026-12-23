@@ -76,5 +76,8 @@ func TestPrivacyLink(t *testing.T) {
 		if got := strings.Contains(body, `<a href="https://example.com/privacy/">How these details are used</a>`); got != (url != "") {
 			t.Errorf("PRIVACY_URL %q: link on the page: %v", url, got)
 		}
+		if url == "" && strings.Contains(body, "How these details are used") {
+			t.Error("no PRIVACY_URL, and a link that leads nowhere is on the page")
+		}
 	}
 }

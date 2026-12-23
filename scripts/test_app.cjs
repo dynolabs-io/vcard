@@ -802,6 +802,16 @@ for (const [how, name, inLog] of [['Share as vCard', 'Ada Lovelace', /Ada|Lovela
   });
 }
 
+test('two names are shared, one begins with the other: nothing of the longer one is in the log', async () => {
+  const p = await phone();
+  env.shareFails = true;
+  for (const name of ['Ada', 'Ada Lovelace']) {
+    await p.lib('telemetry').trace('share-vcard', {}, () => p.lib('share').shareVCard({ ...DRAFT, name })).catch(() => {});
+  }
+  assert.match(env.logged, /is damaged/);
+  assert.doesNotMatch(env.logged, /Ada|Lovelace/);
+});
+
 test('a name without letters of the alphabet leaves the log readable', async () => {
   const p = await phone();
   env.shareFails = true;
@@ -1129,6 +1139,34 @@ test('scan from the server, edited there before and after, another account in be
   await visit(p, s, 'u1');
   assert.equal(there.notes, 'Second');
   assert.deepEqual((await p.lib('scans').listScans()).map(x => x.notes), ['Second']);
+});
+
+test('the session is refused right after the scans were sent: the next account gets all of them, none is taken for one it has', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, scans: [{ ...SCAN, serverId: 'r9', scannedAt: NEW_SCAN.scannedAt }, { ...NEW_SCAN, id: 's2', targetSlug: 'new' }],
+    server: c => (s.gone ? { status: 401 } : s.server(c)) });
+  s.scans.set('r9', ['u1', { ...NEW_SCAN }]);
+  await p.lib('scans').pushLocalScans(); // asks for the list of u1
+  s.gone = true;
+  await p.lib('api').api.scansInbox().catch(() => {});
+  s.gone = false;
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([...s.scans.values()].filter(([a]) => a === 'u2').map(([, b]) => b.targetSlug).sort(), ['new', 'other']);
+});
+
+test('a scan with "Reveal me" that u2 could not send either: it does not go out under the name of u2 the next time', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  s.way = c => { if (c.method === 'POST') unreachable(); };
+  await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+  s.account = 'u2';
+  for (const works of [false, true]) {
+    await p.lib('auth').signOut();
+    if (works) s.way = undefined;
+    await p.lib('auth').signInWithApple();
+  }
+  assert.deepEqual([...s.scans.values()].map(([a, b]) => [a, b.reveal]), [['u2', false]]);
 });
 
 for (const [where, wait] of [['already there', 'hold'], ['still on its way', 'way']]) {
