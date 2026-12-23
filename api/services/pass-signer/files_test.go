@@ -105,12 +105,13 @@ func TestWalletFromFiles(t *testing.T) {
 	off("wallet-updates missing")
 	put("wallet-updates", "one\n")
 	on("all files", first, "one")
+	put("wallet-updates", "two")
+	on("another secret", first, "two") // and not the pass of a moment ago
 
 	newCert, newKey := pems(second)
 	put("passcert.pem", newCert)
-	on("the certificate without its key", first, "one")
+	on("the certificate without its key", first, "two")
 	put("passkey.pem", newKey)
-	put("wallet-updates", "two")
 	on("renewed", second, "two")
 	put("wwdr.pem", "no certificate")
 	on("a broken file", second, "two")
@@ -197,8 +198,8 @@ func TestOneTimeLimitAlsoInside(t *testing.T) {
 	outside(t, outsideHosts, silent)
 	ownCDN = cdn{host: "photos.example", url: inside.URL}
 	start := time.Now()
-	got := fetchPictures(context.Background(), "https://photos.example/p/abcd2345", "https://media.licdn.com/b")
-	if took := time.Since(start); took > pictureTime+time.Second || got[0] != nil || got[1] != nil {
+	got, whole := fetchPictures(context.Background(), "https://photos.example/p/abcd2345", "https://media.licdn.com/b")
+	if took := time.Since(start); took > pictureTime+time.Second || got[0] != nil || got[1] != nil || whole {
 		t.Errorf("after %v", took)
 	}
 }

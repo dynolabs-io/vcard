@@ -14,6 +14,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -111,6 +112,8 @@ func newImageClient(cdn, others string) *http.Client {
 	}
 }
 
+var errForeign = errors.New("refusing pictures from")
+
 // onlyFrom lets requests for known servers through, each redirect as well.
 type onlyFrom struct {
 	knownHosts
@@ -119,7 +122,7 @@ type onlyFrom struct {
 
 func (o onlyFrom) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme != "https" || !o.has(r.URL.Host) {
-		return nil, fmt.Errorf("refusing pictures from %q", r.URL.Scheme+"://"+r.URL.Host)
+		return nil, fmt.Errorf("%w %q", errForeign, r.URL.Scheme+"://"+r.URL.Host)
 	}
 	return o.next.RoundTrip(r)
 }
@@ -155,10 +158,12 @@ func withPort(host string) string {
 
 // fetchPictures downloads pictures of a card at the same time. In place of one
 // that is refused, broken or late there is nil: the card goes out without it.
-func fetchPictures(ctx context.Context, urls ...string) [][]byte {
+// whole is false when one may come the next time.
+func fetchPictures(ctx context.Context, urls ...string) (pictures [][]byte, whole bool) {
 	ctx, cancel := context.WithTimeout(ctx, pictureTime)
 	defer cancel()
-	pictures := make([][]byte, len(urls))
+	pictures = make([][]byte, len(urls))
+	var missing atomic.Bool
 	var wg sync.WaitGroup
 	for i, u := range urls {
 		if u == "" {
@@ -170,13 +175,16 @@ func fetchPictures(ctx context.Context, urls ...string) [][]byte {
 			b, err := fetchPicture(ctx, u)
 			if err != nil {
 				slog.Warn("picture left out", "err", withoutAddress(err))
+				if !errors.Is(err, errForeign) {
+					missing.Store(true)
+				}
 				return
 			}
 			pictures[i] = b
 		}()
 	}
 	wg.Wait()
-	return pictures
+	return pictures, !missing.Load()
 }
 
 func fetchPicture(ctx context.Context, address string) ([]byte, error) {

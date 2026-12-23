@@ -2,36 +2,36 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
 )
 
 // inWork has a place for each pass or contact file that may be made at the
-// same time. Each holds up to 1 MB of pictures while it waits for its turn.
+// same time. Each holds up to 1 MB of pictures while it waits for its turn to
+// be drawn.
 var inWork = newPlaces(8, 2, 64, 5*time.Second)
 
-// takePlace waits for one of them; done gives it back and may be called twice.
-// As with rendering, never hold it while talking to a caller. When there is no
-// room, ok is false and the answer to give is a 503.
-func takePlace(w http.ResponseWriter, r *http.Request, card string) (done func(), ok bool) {
-	done, ok = inWork.take(r.Context(), card)
-	if !ok {
-		w.Header().Set("Retry-After", "5")
-	}
-	return done, ok
-}
+// drawing lets one of them at a time work on pictures. A decoded picture and
+// what is made of it take up to 12 MB, and a few at once would exceed the
+// container's memory. Everybody in work may wait here.
+var drawing = newPlaces(1, 1, 8, time.Minute)
+
+// Never hold a place while talking to a caller: a slow one would stop others.
+
+// A card stays known for so long after its last turn, unless there are more.
+const (
+	knownFor   = 10 * time.Minute
+	knownCards = 4096
+)
 
 // places are shared by card and not by request, because one person can ask for
 // his card on any number of connections (fair queueing). A card holds perCard
-// of them at most. A free one goes to a card that had no turn yet, else to the
-// one whose turn is the longest ago; a card without callers is forgotten, and
-// new when it comes again. Nobody waits longer than patience. When more than
-// queue callers wait, the card with the most of them loses its newest one.
-//
-// A card has two names, its id and its slug, and each counts as a card. That
-// is no hole: anybody can make a second card.
+// of them at most. A free one goes to a card that is not known, else to the
+// one whose turn is the longest ago: with many cards that ask all the time one
+// person stands behind everybody who asks now and then. Nobody waits longer
+// than patience. When more than queue callers wait, the card with the most of
+// them loses its newest one; among equals it is the card that is last in turn.
 type places struct {
 	perCard, queue int
 	patience       time.Duration
@@ -40,11 +40,13 @@ type places struct {
 	free  int
 	turns int               // counts up, instead of a clock
 	cards map[string]*share // those with a place or a caller waiting
+	known map[string]*share // others that had a turn lately
 }
 
 type share struct {
 	held    int
 	served  bool        // had a turn
+	last    time.Time   // when that was
 	since   int         // the turn when it came or last got a place
 	callers []chan bool // waiting, the oldest first: true is a place, false a refusal
 }
@@ -57,7 +59,7 @@ func (s *share) before(o *share) bool {
 }
 
 func newPlaces(total, perCard, queue int, patience time.Duration) *places {
-	return &places{perCard: perCard, queue: queue, patience: patience, free: total, cards: map[string]*share{}}
+	return &places{perCard: perCard, queue: queue, patience: patience, free: total, cards: map[string]*share{}, known: map[string]*share{}}
 }
 
 func (p *places) take(ctx context.Context, card string) (done func(), ok bool) {
@@ -84,26 +86,32 @@ func (p *places) join(card string) chan bool {
 	defer p.mu.Unlock()
 	mine := p.cards[card]
 	if mine == nil {
-		p.turns++
-		mine = &share{since: p.turns}
+		mine = p.known[card]
+		delete(p.known, card)
+		if mine == nil || time.Since(mine.last) > knownFor {
+			p.turns++
+			mine = &share{since: p.turns}
+		}
 		p.cards[card] = mine
 	}
 	answer := make(chan bool, 1)
 	mine.callers = append(mine.callers, answer)
 	p.handOut()
 
-	waiting, longest := 0, mine
-	for _, s := range p.cards {
+	waiting, loser := 0, card
+	for name, s := range p.cards {
 		waiting += len(s.callers)
-		if len(s.callers) > len(longest.callers) {
-			longest = s
+		l := p.cards[loser]
+		if len(s.callers) > len(l.callers) || len(s.callers) == len(l.callers) && l.before(s) {
+			loser = name
 		}
 	}
 	if waiting > p.queue {
-		newest := len(longest.callers) - 1
-		longest.callers[newest] <- false
-		longest.callers = longest.callers[:newest]
-		p.forget(card) // a longer one than ours has others left
+		l := p.cards[loser]
+		newest := len(l.callers) - 1
+		l.callers[newest] <- false
+		l.callers = l.callers[:newest]
+		p.forget(loser)
 	}
 	return answer
 }
@@ -149,12 +157,29 @@ func (p *places) handOut() {
 		next.held++
 		p.free--
 		p.turns++
-		next.served, next.since = true, p.turns
+		next.served, next.last, next.since = true, time.Now(), p.turns
 	}
 }
 
+// forget is for a card that may have neither a place nor callers any more.
 func (p *places) forget(card string) {
-	if s := p.cards[card]; s.held == 0 && len(s.callers) == 0 {
-		delete(p.cards, card)
+	s := p.cards[card]
+	if s.held > 0 || len(s.callers) > 0 {
+		return
 	}
+	delete(p.cards, card)
+	if !s.served {
+		return
+	}
+	if len(p.known) >= knownCards {
+		oldest := ""
+		for name, k := range p.known {
+			if oldest == "" || k.since < p.known[oldest].since {
+				oldest = name
+			}
+		}
+		delete(p.known, oldest)
+	}
+	s.callers = nil
+	p.known[card] = s
 }

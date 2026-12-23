@@ -106,12 +106,16 @@ func scannedJPEG(frame byte, side, colours, scans int) []byte {
 	return out.Bytes()
 }
 
-// LinkedIn's largest and the app's pass, a larger one does not.
+// LinkedIn's largest and the app's pass, a larger one does not, nor one with a
+// side that is longer than any picture of a person or a logo.
 func TestPixelLimit(t *testing.T) {
-	for side, want := range map[uint32]bool{512: true, 800: true, 801: false, 1448: false} {
-		_, err := decodeImage(announcingPNG(side, side))
+	for size, want := range map[[2]uint32]bool{
+		{512, 512}: true, {800, 800}: true, {2000, 320}: true, {320, 2000}: true,
+		{801, 801}: false, {1448, 1448}: false, {2001, 1}: false, {17, 37_647}: false,
+	} {
+		_, err := decodeImage(announcingPNG(size[0], size[1]))
 		if refused := strings.Contains(fmt.Sprint(err), "refusing"); refused == want {
-			t.Errorf("%d by %d: %v", side, side, err)
+			t.Errorf("%v: %v", size, err)
 		}
 	}
 }
