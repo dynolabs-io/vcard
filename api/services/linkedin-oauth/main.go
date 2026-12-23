@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/files"
 	"github.com/dynolabs-io/api/shared/health"
 )
 
@@ -183,26 +184,29 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	clientID := os.Getenv("LINKEDIN_CLIENT_ID")
-	clientSecret := os.Getenv("LINKEDIN_CLIENT_SECRET")
+	app, err := linkedInApp()
+	if err != nil {
+		slog.Error("linkedin-oauth does not start", "err", err)
+		os.Exit(1)
+	}
 	callbackURL := getenv("LINKEDIN_CALLBACK_URL", "https://api.dynolabs.io/oauth/linkedin/callback")
-	stub := clientID == "" || clientSecret == ""
 
 	// The same secret vcard-api signs sessions with. Without it the profile
 	// can still prefill a card, but nobody can sign in with LinkedIn.
 	var assertionKey []byte
-	if secret, err := hex.DecodeString(os.Getenv("VCARD_HMAC_SECRET")); err != nil {
-		slog.Error("VCARD_HMAC_SECRET must be hex", "err", err)
+	if secret, err := files.SigningValue(); err != nil {
+		slog.Error("linkedin-oauth does not start", "err", err)
 		os.Exit(1)
-	} else if len(secret) == 0 {
+	} else if secret == nil {
 		slog.Error("VCARD_HMAC_SECRET not set — LinkedIn sign-in is disabled")
 	} else {
 		assertionKey = assertion.DeriveKey(secret)
 	}
 
 	store := newStateStore()
-	mux := newMux(store, stub, clientID, callbackURL, assertionKey,
+	mux := newMux(store, app, callbackURL, assertionKey,
 		func(ctx context.Context, code string) (*linkedInProfile, error) {
+			clientID, clientSecret := app()
 			return exchangeAndFetch(ctx, clientID, clientSecret, callbackURL, code)
 		})
 
@@ -213,7 +217,7 @@ func main() {
 	defer stop()
 	go store.clean(ctx)
 	go func() {
-		slog.Info("linkedin-oauth listening", "addr", addr, "version", version, "stub", stub, "callback", callbackURL)
+		slog.Info("linkedin-oauth listening", "addr", addr, "version", version, "stub", stub(app), "callback", callbackURL)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("listen failed", "err", err)
 			os.Exit(1)
@@ -226,20 +230,49 @@ func main() {
 	_ = srv.Shutdown(shutCtx)
 }
 
-func newMux(store *stateStore, stub bool, clientID, callbackURL string, assertionKey []byte,
+// credentials are the client id and secret of our LinkedIn app, empty while
+// there are none.
+type credentials func() (clientID, clientSecret string)
+
+// linkedInApp takes them from files that are read at every use, or once from
+// the older variables.
+func linkedInApp() (credentials, error) {
+	feature, err := files.NewFeature("LinkedIn sign-in", "LINKEDIN_ENABLED", "linkedin-id", "linkedin-value")
+	if err != nil {
+		return nil, err
+	}
+	if feature == nil {
+		id, secret := os.Getenv("LINKEDIN_CLIENT_ID"), os.Getenv("LINKEDIN_CLIENT_SECRET")
+		return func() (string, string) { return id, secret }, nil
+	}
+	return func() (string, string) {
+		if v := feature.Values(); v != nil {
+			return v[0], v[1]
+		}
+		return "", ""
+	}, nil
+}
+
+func stub(app credentials) bool {
+	clientID, clientSecret := app()
+	return clientID == "" || clientSecret == ""
+}
+
+func newMux(store *stateStore, app credentials, callbackURL string, assertionKey []byte,
 	exchange func(ctx context.Context, code string) (*linkedInProfile, error)) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("linkedin-oauth", version))
 	mux.Handle("GET /oauth/healthz", health.Handler("linkedin-oauth", version))
 	readyz := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, stub)
+		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, stub(app))
 	}
 	mux.HandleFunc("GET /readyz", readyz)
 	mux.HandleFunc("GET /oauth/readyz", readyz)
 
 	mux.HandleFunc("GET /oauth/linkedin/authorize", func(w http.ResponseWriter, r *http.Request) {
-		if stub {
+		clientID, clientSecret := app()
+		if clientID == "" || clientSecret == "" {
 			http.Error(w, `{"error":"stub-mode: LinkedIn OAuth app not yet configured"}`, http.StatusServiceUnavailable)
 			return
 		}
@@ -274,7 +307,7 @@ func newMux(store *stateStore, stub bool, clientID, callbackURL string, assertio
 	})
 
 	mux.HandleFunc("GET /oauth/linkedin/callback", func(w http.ResponseWriter, r *http.Request) {
-		if stub {
+		if stub(app) {
 			http.Error(w, `{"error":"stub-mode"}`, http.StatusServiceUnavailable)
 			return
 		}
