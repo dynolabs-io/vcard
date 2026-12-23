@@ -54,6 +54,7 @@ const stubs = {
     useEffect: fn => { hook(() => { queueMicrotask(fn); }); },
     useCallback: fn => fn,
     useMemo: fn => fn(),
+    Component: class { setState() {} },
   },
   'react/jsx-runtime': { jsx: element, jsxs: element, Fragment: 'Fragment' },
   'react-native': named({
@@ -871,6 +872,40 @@ test('Sync adds to an iPhone contact and takes nothing away; then the banner is 
   assert.equal(env.contactWrites[0].contactType, 'person');
   screen = await openTab('scanned');
   assert.equal(banner(), undefined);
+});
+
+// ── Inbox and error screen ───────────────────────────────────────────
+
+/** The Inbox of somebody whose cards nobody has scanned with the app. `opened`: how often each was opened. */
+const inbox = async opened => {
+  const cards = [CARD, { ...CARD, id: 'c2', slug: 'abd' }, { ...DRAFT, id: 'local-1' }];
+  await phone({ signedIn: true, cards, server: c => {
+    if (c.url.endsWith('/v1/scans/inbox')) return { body: { totalScans: 0, last7Days: 0, last30Days: 0, uniqueUsers: 0 } };
+    if (!c.url.includes('/v1/inbox/reach')) return { body: [] };
+    const n = opened[new URL(c.url).searchParams.get('slug')];
+    return n === undefined ? { status: 403 } : { body: { totals: { profile: n, vcf: 0, pkpass: 0 } } };
+  } });
+  const [screen, header] = [(await openTab('inbox'))()].flatMap(s => [s, nodes(s).find(n => n.type === 'FlatList')?.props.ListHeaderComponent]);
+  return { empty: /No activity yet/.test(text(screen)), views: nodes(header).find(n => n.props.label === 'Profile views')?.props.value };
+};
+
+for (const [what, opened, seen] of [
+  ['both cards were opened with the phone camera', { abc: 3, abd: 2 }, { empty: false, views: 5 }],
+  ['the server refuses the numbers of one card', { abd: 2 }, { empty: false, views: 2 }],
+  ['nobody has opened a card', { abc: 0, abd: 0 }, { empty: true, views: undefined }],
+]) {
+  test(`Inbox: ${what}`, async () => { assert.deepEqual(await inbox(opened), seen); });
+}
+
+test('error screen: the name in the address of a shared file stays out of the report', async () => {
+  await phone();
+  const { ErrorBoundary } = require(path.join(ROOT, 'components/ErrorBoundary.tsx'));
+  const [real, e] = [console.error, new Error('No such file: file:///cache/Ada-Lovelace.vcf')];
+  console.error = () => {};
+  try { new ErrorBoundary().componentDidCatch(e, { componentStack: 'in CardView' }); } finally { console.error = real; }
+  await quiet();
+  assert.match(env.logged, /No such file.*in CardView/s);
+  assert.doesNotMatch(env.logged, /Lovelace/);
 });
 
 // ── Session and account ──────────────────────────────────────────────

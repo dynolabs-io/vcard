@@ -64,6 +64,9 @@ func main() {
 
 func newMux(apiBase string) *http.ServeMux {
 	tmpl := template.Must(template.New("profile").Parse(profileHTML))
+	// Linked where a visitor of a card is asked for name and address. No default:
+	// whoever runs this service has to have the page first.
+	privacyURL := getenv("PRIVACY_URL", "")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("web-profile", version))
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +100,10 @@ func newMux(apiBase string) *http.ServeMux {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = tmpl.Execute(w, card)
+		_ = tmpl.Execute(w, struct {
+			*Card
+			PrivacyURL string
+		}{card, privacyURL})
 		// Fire-and-forget reach-analytics emission. Detached context so a
 		// slow vcard-api call doesn't extend the user-visible response.
 		go emitScanEvent(apiBase, slug, "profile", r.Header.Get("User-Agent"), clientIP(r))
@@ -387,7 +393,7 @@ const landingHTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dynolabs vCard — digital business cards with QR and Apple Wallet</title>
-  <meta name="description" content="Dynolabs vCard is a digital business card app: share your card by QR code or Apple Wallet pass, the other person saves it to their contacts in one tap with no app to install, and you see who scanned it. A product of Manassa.">
+  <meta name="description" content="Dynolabs vCard is a digital business card app: share your card by QR code or Apple Wallet pass, the other person saves it to their contacts in one tap with no app to install, and you see how often it was opened. A product of Manassa.">
   <link rel="canonical" href="https://dynolabs.io/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -439,8 +445,8 @@ const landingHTML = `<!doctype html>
     <div class="grid">
       <div class="f"><h3>QR sharing</h3><p>Show a QR code. Anyone with a phone camera opens your card.</p></div>
       <div class="f"><h3>Apple Wallet pass</h3><p>Your card in Apple Wallet, with your photo, logo and brand colour.</p></div>
-      <div class="f"><h3>Save to Contacts</h3><p>Every card has a web page at dynolabs.io/c/your-name with one-tap Save to Contacts.</p></div>
-      <div class="f"><h3>Scan inbox</h3><p>See when your card is scanned, and get call-back requests from the people you met.</p></div>
+      <div class="f"><h3>Save to Contacts</h3><p>Every card has its own web page with one-tap Save to Contacts.</p></div>
+      <div class="f"><h3>Scan inbox</h3><p>See how often your card was opened, and get call-back requests from the people you met.</p></div>
       <div class="f"><h3>Apple or LinkedIn sign-in</h3><p>Sign in with Apple or with your LinkedIn account.</p></div>
       <div class="f"><h3>Works offline</h3><p>Cards are stored on the phone and show without a connection.</p></div>
     </div>
@@ -475,6 +481,8 @@ const profileHTML = `<!doctype html>
     .row a{color:#fff;text-decoration:none;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .row .icon{width:32px;color:rgba(255,255,255,0.4);font-size:0.7rem;letter-spacing:0.1em;text-transform:uppercase}
     .save{display:block;margin:1.5rem 0 0;padding:1rem;border-radius:999px;background:#fff;color:#000;text-align:center;text-decoration:none;font-weight:600;font-size:1rem}
+    .note{font-size:.85rem;text-align:center;margin:1rem 0 0}
+    .note a{color:rgba(255,255,255,0.7)}
     .ghost{color:rgba(255,255,255,0.3);font-size:0.75rem;text-align:center;letter-spacing:0.08em;text-transform:uppercase;margin-top:2rem}
   </style>
 </head>
@@ -497,6 +505,7 @@ const profileHTML = `<!doctype html>
           <textarea name="message" maxlength="2000" placeholder="Quick message" rows="3"></textarea>
           <button type="submit">Send</button>
         </form>
+        {{ if .PrivacyURL }}<p class="note"><a href="{{ .PrivacyURL }}">How these details are used</a></p>{{ end }}
       </details>
     </div>
     <p class="ghost">Powered by Dynolabs<br>a product of <a href="https://manassa.om" style="color:inherit">Manassa</a></p>
