@@ -64,7 +64,11 @@ Backend operator tooling (not a service — invoked by humans, lives under `api/
 | `api/services/vcard-api/cmd/smoke-proxy/main.go` | Operator probe that GETs `https://api.ipify.org` through the iogrid client and fails LOUDLY if the proxied IP equals the local egress IP. Invoked as `make smoke-proxy`. Source-of-truth for [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path". |
 | `api/deploy/iogrid-proxy-creds.example.yaml` | Skeleton K8s `Secret` for `iogrid-proxy-creds` — empty values, instructional comments. Real values land out-of-band per [`SECURITY.md`](SECURITY.md). |
 
-Data plane: **CNPG Postgres** `vcard-postgres-rw` (DATABASE_URL via `vcard-postgres-app` secret); migrations are idempotent `IF NOT EXISTS` statements in `api/services/vcard-api/cards/migrations.go`. **MinIO** for avatar object storage (bucket `vcard-photos` per `api/services/photo-cdn/main.go:38`).
+Data plane: **CNPG Postgres** `vcard-postgres-rw` (DATABASE_URL via `vcard-postgres-app` secret); migrations are idempotent `IF NOT EXISTS` statements (`Migrate` in `api/services/vcard-api/cards`), run by each `vcard-api` replica when it starts. A Postgres advisory lock lets one replica migrate at a time; the others wait. **MinIO** for avatar object storage (bucket `vcard-photos`, env `S3_BUCKET` of `photo-cdn`).
+
+**One-time clean-up.** `leads`, `scan_events` and `wallet_registrations` have a foreign key to the card (`ON DELETE CASCADE`). The first start of the version that adds these keys deletes the rows whose card no longer exists. This cannot be undone: back up the database before that rollout.
+
+**Photos of deleted cards.** `photo_deletions` is a transactional outbox: the statement that deletes a card also queues the removal of its images. `PhotoCleaner` in `vcard-api` works the queue off and deletes a row only when `photo-cdn` has confirmed (at least once; removing twice is harmless). A failed try is repeated after 30 to 60 seconds, then after twice as long each time, up to an hour. Any number of replicas may run it: a row is claimed with `SKIP LOCKED` by moving its next try into the future. How the request is signed: [`SECURITY.md`](SECURITY.md).
 
 ## Deploy
 

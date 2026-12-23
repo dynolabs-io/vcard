@@ -9,9 +9,11 @@
 | **Apple Sign-In** (primary on iOS) | The `identityToken` JWS shipped by the SIWA system framework | `api/services/vcard-api/auth/apple.go` — server fetches Apple's JWKS, verifies the JWS (RS256, as Apple signs), checks `aud == APPLE_BUNDLE_ID` and the `sub` claim. Email may be a relay address (per Apple); accepted. |
 | **LinkedIn OAuth** (secondary) | An assertion signed by `linkedin-oauth` after the server-side code exchange | `linkedin-oauth` returns `{profile, assertion}` to the app; the app posts only the assertion to `vcard-api /v1/auth/linkedin`, which checks its HMAC and 5-minute expiry (`api/shared/assertion`). Identity fields sent by the app are ignored. The key is derived from `VCARD_HMAC_SECRET`, so both services must mount the `vcard-hmac` secret. |
 
-After either path succeeds, `vcard-api` issues its own HS256 JWT (`SessionClaims` in `api/services/vcard-api/auth/apple.go:51`) signed with `VCARD_HMAC_SECRET` (32-byte hex secret, K8s secret `vcard-hmac`). All `/v1/*` endpoints that require auth (`/users/me`, `/cards*`, `/scans*`, `/leads*`, `/cards/claim`, `/enrich/linkedin`) use the same `Authorization: Bearer …` header.
+After either path succeeds, `vcard-api` issues its own HS256 JWT (type `SessionClaims` in `api/services/vcard-api/auth`) signed with `VCARD_HMAC_SECRET` (32-byte hex secret, K8s secret `vcard-hmac`). All `/v1/*` endpoints that require auth (`/users/me`, `/cards*`, `/scans*`, `/leads*`, `/cards/claim`, `/enrich/linkedin`) use the same `Authorization: Bearer …` header.
 
-A session whose account no longer exists gets 401 on every route that needs a session, and on `POST /v1/cards`. The app then signs itself out; the cards and scans on the phone stay.
+A session whose account no longer exists gets 401 on every route that needs a session, and on `POST /v1/cards`. The app then signs itself out, and the cards and scans on the phone stay: an expired session gets the same 401 as a deleted account, so a 401 alone is no order to erase anything. If another account signs in on that phone later, it receives the scans.
+
+There is one exception. The app stores that it has sent `DELETE /v1/users/me` before it sends it. If the answer never arrives, also across a restart, the next 401 means that the deletion worked: the app then removes the account's cards and all scans from the phone and tells the user. If the account answers instead, the mark is removed.
 
 **Device identity.** An app that is not signed in proves which cards are its own with its device id, in the header `X-Device-Id` and nowhere else: never in an address, because addresses end up in access logs. The id is a random UUID from the operating system, made at the first start. An id from an older build stays as it is: with a new one its owner would lose the cards. The server never returns it to other callers.
 
@@ -23,10 +25,11 @@ All under ns `dynolabs` on the production cluster. Source-of-truth for refs is e
 
 | Secret | Consumed by | Purpose | Provisioned? |
 |---|---|---|---|
-| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens; the signed LinkedIn assertion between the two | Yes for `vcard-api`; `linkedin-oauth` needs it since 2026-12-23 ([`RUNBOOKS.md`](RUNBOOKS.md)) |
+| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens. Two more keys are derived from it, one per purpose: for the LinkedIn assertion between the two services, and for the request of `vcard-api` to remove the photos of a deleted card | Yes for `vcard-api`; `linkedin-oauth` needs it since 2026-12-23 ([`RUNBOOKS.md`](RUNBOOKS.md)) |
 | `vcard-postgres-app` (CNPG-issued) | `vcard-api` env `DATABASE_URL` | PG connection string | Yes (CNPG-managed) |
 | `iogrid-proxy-creds` | `vcard-api` env `IOGRID_API_KEY` / `IOGRID_WORKSPACE` / `IOGRID_PROXY_URL` | iogrid customer auth for LinkedIn-vanity enrichment | Yes (minted 2026-05-21). Canonical empty-shape lives in-tree at `api/deploy/iogrid-proxy-creds.example.yaml` (PR #3, 2026-05-22) — committed with empty values so the shape is discoverable without leaking real keys |
 | `minio-root-credentials` | `photo-cdn` env `S3_*` | MinIO root creds for the `vcard-photos` bucket | Yes (MinIO StatefulSet) |
+| the wallet web-service secret | `vcard-api` and `pass-signer`, env `WALLET_WEBSERVICE_TOKEN` (the same value in both) | The key for the token of each Wallet pass is derived from it. The value itself is never in a pass | Not checked. While it is unset, the wallet web-service is closed |
 | `ghcr-pull` | every `Deployment` `imagePullSecrets` | Pull `ghcr.io/dynolabs-io/vcard/api/*` images | Yes |
 | `dynolabs-apple-pass` | `pass-signer` | Apple Pass Type ID `.p12` + key + WWDR cert | Yes (see [`STATUS.md`](STATUS.md)) |
 | LinkedIn OAuth app | `linkedin-oauth` env `LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET` | Production OAuth app credentials | Yes (see [`STATUS.md`](STATUS.md)) |
@@ -57,10 +60,10 @@ The iOS release has its own secrets, in this GitHub repository: the App Store Co
 | `GET /v1/cards` | Listing someone else's cards | The session's own cards, plus the unclaimed cards of the device in `X-Device-Id`. There is no query parameter for the device. |
 | `POST /v1/enrich/linkedin` | Vanity-scrape abuse | Auth required (`Bearer` session token); rate-limit not yet wired (Phase 1). |
 | Anyone with a profile slug | Lead leakage via `GET /c/<slug>` | Lead-form submissions land in `leads` table scoped to the card owner; `scan_events` (page views) is anonymous low-cardinality (city/country/ua_family only). |
-| Photo upload / delete | Replacing someone else's photo; malicious payloads | `photo-cdn` asks `vcard-api /v1/c/{slug}/access` whether the caller owns the card, and refuses if it cannot ask. Size cap + content sniff; bucket is private. |
+| Photo upload / delete | Replacing someone else's photo; malicious payloads | `photo-cdn` asks `vcard-api /v1/c/{slug}/access` whether the caller owns the card, and refuses if it cannot ask. When a card is deleted there is no owner left to ask about: `vcard-api` then signs the removal itself, with a key derived from `vcard-hmac`, for one card and one minute. `photo-cdn` holds no key; it hands the signature to the same access check, which accepts it only while that removal is still open. Size cap + content sniff; bucket is private. |
 | Card image URLs | Owner points `photoUrl` at an in-cluster address, or a file path of the phone ends up in a public card | An image address in a card must be https, else 400; the app never sends a `file:` address. `pass-signer` fetches images over https from public addresses only (`fetch.go`). |
 | `POST /v1/internal/scan-events` | Inflated reach numbers | Refused when the request came through the ingress. |
-| Wallet web-service | Forged registrations | Needs `WALLET_WEBSERVICE_TOKEN`; closed while that is unset. Issuing a pass (`GET /pass/apple`) is public by design: it holds the same data as the public profile. |
+| Wallet web-service | Forged registrations | Each pass has its own token: an HMAC over its serial number, with a key derived from `WALLET_WEBSERVICE_TOKEN`. Anyone can download a pass and read its token, so that token opens only this one pass. Closed while the variable is unset. Issuing a pass (`GET /pass/apple`) is public by design: it holds the same data as the public profile. |
 
 ## Audit + GDPR posture
 

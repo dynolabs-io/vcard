@@ -30,7 +30,7 @@ As of 2026-12-23:
 | 2 | Apple refuses the team's API calls until an agreement is accepted, at developer.apple.com/account or in App Store Connect under Business. Until then no app of the team can be released. | Apple Account Holder |
 | 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's shared certificate there: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". | Whoever holds its private key |
 | 4 | Roll the five services to the new SHA, then start the iOS release by hand, in this order. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
-| 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab do nothing yet. App Store review needs both. | Founder (text) |
+| 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
 | 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
 
 ## Open blockers — operator actions
