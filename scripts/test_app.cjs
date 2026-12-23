@@ -118,7 +118,11 @@ const stubs = {
     removeItem: k => { env.storage.delete(k); },
   }) },
   'expo-file-system': { Paths: { cache: 'cache' }, File: class { constructor(dir, name) { this.uri = `file:///${dir}/${name}`; } create() {} write() {} } },
-  'expo-sharing': { shareAsync: async uri => { if (env.shareFails) throw new Error(`The file "${uri}" could not be opened`); } },
+  'expo-sharing': { shareAsync: async uri => {
+    // As iOS: once the address, once the name as Files shows it, without the ending.
+    if (env.shareFails) throw new Error(`The file "${uri}" could not be opened. “${path.parse(uri).name}” is damaged`);
+  } },
+  'react-native-view-shot': { captureRef: async () => 'cG5n' },
   '@/components/CropScreen': named({}),
   '@/components/CardView': named({}),
 };
@@ -731,16 +735,30 @@ test('sharing a card writes no contact details into the log', async () => {
   assert.doesNotMatch(env.logged, /Ada|Engines|example\.com|5550100/);
 });
 
-test('a share that fails does not write the name of the card into the log', async () => {
-  await phone();
+for (const [how, name, inLog] of [['Share as vCard', 'Ada Lovelace', /Ada|Lovelace/], ['Share as QR image', 'Ada Lovelace', /Ada|Lovelace/], ['Share as vCard', 'Zoë', /Zo/]]) {
+  test(`${how} of ${name} fails: the name is not in the log, with or without the ending of the file`, async () => {
+    await phone();
+    env.shareFails = true;
+    nodes(cardView({ ...DRAFT, name })).find(n => n.props.testID === 'card-action-share').props.onPress();
+    await answer(how);
+    await quiet();
+    assert.equal(env.alerts.at(-1).title, 'Share failed');
+    assert.match(env.logged, /could not be opened.*is damaged/);
+    assert.match(env.logged, /share-(vcard|qr)/);
+    assert.doesNotMatch(env.logged, inLog);
+  });
+}
+
+test('a name without letters of the alphabet leaves the log readable', async () => {
+  const p = await phone();
   env.shareFails = true;
-  const card = { ...DRAFT, name: 'Ada Lovelace' };
-  nodes(cardView(card)).find(n => n.props.testID === 'card-action-share').props.onPress();
-  await answer('Share as vCard');
-  await quiet();
-  assert.equal(env.alerts.at(-1).title, 'Share failed');
-  assert.match(env.logged, /could not be opened/);
-  assert.doesNotMatch(env.logged, /Ada|Lovelace/);
+  await p.lib('telemetry').trace('share-vcard', {}, () => p.lib('share').shareVCard({ ...DRAFT, name: '李' })).catch(() => {});
+  await p.lib('telemetry').postCrash({ where: 'edit_card' });
+  assert.match(env.logged, /edit_card/);
+});
+
+test('a file name in the stack of an error stays out of the log', async () => {
+  await phone();
   const failed = Object.assign(new Error('no space'), { stack: 'at write\nAda_Lovelace.png:1' });
   await require(path.join(ROOT, 'lib/telemetry.ts')).trace('share-qr', {}, async () => { throw failed; }).catch(() => {});
   assert.match(env.logged, /share-qr.*no space/);
