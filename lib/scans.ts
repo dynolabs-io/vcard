@@ -9,6 +9,8 @@ import { api } from './api';
 import { getAuthSnapshot } from './auth';
 
 const KEY = 'dynolabs.scans.v1';
+/** The account whose session was refused while its scans were on this phone. */
+const LEFT_BY_KEY = 'dynolabs.scans.leftBy';
 
 export type ScanRecord = {
   id: string;             // local UUID; replaced with server id once uploaded
@@ -148,6 +150,23 @@ export async function clearScans(): Promise<void> {
   await AsyncStorage.removeItem(KEY);
 }
 
+/** The session of this account was refused; its scans stay on the phone. */
+export async function scansLeftBy(userId: string): Promise<void> {
+  await AsyncStorage.setItem(LEFT_BY_KEY, userId);
+}
+
+/** Someone has signed in after that. In another account the server ids of the
+ *  old one mean nothing: without them the scans are sent like new ones. The same
+ *  account (its session had only expired) has them already and keeps the ids. */
+async function takeOverScans(): Promise<void> {
+  const leftBy = await AsyncStorage.getItem(LEFT_BY_KEY);
+  if (leftBy === null) return;
+  if (leftBy !== getAuthSnapshot().user?.id) {
+    await writeAll((await readAll()).map(s => ({ ...s, serverId: undefined })));
+  }
+  await AsyncStorage.removeItem(LEFT_BY_KEY);
+}
+
 /** Merge the user's server scans into local store (run after sign-in). */
 export async function pullServerScans(): Promise<{ added: number }> {
   if (!getAuthSnapshot().signedIn) return { added: 0 };
@@ -184,6 +203,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
 /** Push any local-only scans (no serverId) to the server. */
 export async function pushLocalScans(): Promise<{ pushed: number }> {
   if (!getAuthSnapshot().signedIn) return { pushed: 0 };
+  await takeOverScans();
   const all = await readAll();
   let pushed = 0;
   for (const rec of all) {

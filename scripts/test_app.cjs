@@ -542,6 +542,107 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+/** Account deleted, or not (`gone`), while the answer got lost. Any session is refused afterwards if it is gone. */
+async function lostDeletion({ gone }) {
+  const state = { gone, sent: false };
+  const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: c => {
+    if (c.method === 'DELETE' && !state.sent) { state.sent = true; throw new TypeError('Network request failed'); }
+    return state.gone ? { status: 401 } : { body: { id: 'u1' } };
+  } });
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  const press = async () => {
+    screen();
+    await settle();
+    button(screen(), 'Delete account').onPress();
+    await answer('Delete account');
+  };
+  await press();
+  assert.equal(p.signedIn(), true);
+  assert.equal(env.alerts.at(-1).title, 'Account not deleted');
+  return { p, press, state };
+}
+const SCAN = { id: 's1', serverId: 'r1', targetSlug: 'other', cardSnapshot: { name: 'Third Party' }, tags: [] };
+const erased = async p => {
+  assert.deepEqual(await p.lib('scans').listScans(), []);
+  assert.equal(p.cards().length, 0);
+  assert.equal(p.signedIn(), false);
+  assert.equal(env.keychain.size, 0);
+  assert.equal(env.alerts.at(-1).title, 'Account deleted');
+};
+
+test('delete account, answer lost: the second try finishes on the phone and says so', async () => {
+  const { p, press } = await lostDeletion({ gone: true });
+  await press();
+  await erased(p);
+});
+
+test('delete account, answer lost, app started again: finishes by itself and says so once', async () => {
+  const { p } = await lostDeletion({ gone: true });
+  const before = env.alerts.length;
+  restart();
+  await p.lib('auth').bootAuth();
+  p.lib('api').api.scansList().catch(() => {});
+  await quiet();
+  await erased(p);
+  assert.equal(env.alerts.length, before + 1);
+});
+
+test('delete account, answer lost: a card that was never sent is not published afterwards', async () => {
+  const { p } = await lostDeletion({ gone: true });
+  await p.lib('storage').saveCard({ ...DRAFT, id: 'local-1' });
+  env.calls = [];
+  const real = globalThis.fetch;
+  // As the real server: the list falls back to the device, a new card is refused, without a session it is made.
+  globalThis.fetch = (url, init = {}) => {
+    const call = `${init.method ?? 'GET'} ${init.headers?.Authorization ? 'session' : 'phone'}`;
+    if (call === 'GET session') return Promise.resolve(new Response('[]'));
+    if (call === 'POST phone' && !String(url).endsWith('/v1/crash')) { env.calls.push({ method: 'POST', published: true }); return Promise.resolve(new Response('{}', { status: 201 })); }
+    return real(url, init);
+  };
+  const { notice } = await p.lib('sync').listCardsRemoteOrLocal();
+  await erased(p);
+  assert.equal(notice, undefined);
+  assert.ok(!env.calls.some(c => c.published));
+});
+
+test('delete account, the request got lost: the account is still there, a much later 401 erases nothing', async () => {
+  const { p, state } = await lostDeletion({ gone: false });
+  restart();
+  await p.lib('auth').bootAuth();
+  await quiet();
+  state.gone = true; // the session has expired
+  await p.lib('api').api.scansList().catch(() => {});
+  assert.equal(p.signedIn(), false);
+  assert.equal(p.cards().length, 1);
+  assert.equal((await p.lib('scans').listScans()).length, 1);
+});
+
+test('delete account, first try answered with 401: not taken for a deletion', async () => {
+  const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: refuses(401) });
+  await assert.rejects(p.lib('auth').deleteAccount());
+  assert.equal(p.signedIn(), false);
+  assert.equal(p.cards().length, 1);
+  assert.equal((await p.lib('scans').listScans()).length, 1);
+});
+
+for (const [who, id, sent] of [['another account', 'u2', 1], ['the same account', 'u1', 0]]) {
+  test(`scans kept after a 401, then ${who} signs in: sent ${sent} times`, async () => {
+    const p = await phone({ signedIn: true, scans: [SCAN], server: c => {
+      if (c.headers.Authorization === 'Bearer tok') return { status: 401 };
+      if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id } } };
+      if (c.url.endsWith('/v1/scans')) return c.method === 'POST' ? { status: 201, body: { id: 'r9' } } : { body: [] };
+      return { body: {} };
+    } });
+    await p.lib('api').api.scansInbox().catch(() => {});
+    assert.equal(p.signedIn(), false);
+    await p.lib('auth').signInWithApple();
+    await p.lib('scans').pushLocalScans();
+    const posts = p.calls('POST').filter(c => c.url.endsWith('/v1/scans'));
+    assert.deepEqual(posts.map(c => c.body.targetSlug), sent ? ['other'] : []);
+    assert.equal((await p.lib('scans').listScans())[0].serverId, sent ? 'r9' : 'r1');
+  });
+}
+
 // ── Device id ────────────────────────────────────────────────────────
 
 test('a new device id comes from the native random source', async () => {
