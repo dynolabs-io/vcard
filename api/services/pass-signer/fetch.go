@@ -16,9 +16,10 @@ import (
 	"time"
 )
 
-// The outside servers whose addresses the app itself writes into cards:
-// LinkedIn's for photos, and the logo service. PICTURE_HOSTS replaces them.
-const outsideHosts = "media.licdn.com,logo.clearbit.com"
+// The outside server whose addresses the app itself writes into cards:
+// LinkedIn's for photos. PICTURE_HOSTS replaces it. Older builds also wrote
+// logo.clearbit.com, which no longer exists.
+const outsideHosts = "media.licdn.com"
 
 // pictureTime is for all pictures of a card together. Whoever waits for them
 // holds one of the few places in work.

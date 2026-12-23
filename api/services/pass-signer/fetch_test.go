@@ -120,8 +120,8 @@ func TestOnlyKnownServersAreAsked(t *testing.T) {
 	for address, want := range map[string]string{
 		"https://cdn.example/p/abcd2345?v=1":          "cdn.example:443",
 		"https://media.licdn.com/dms/image/x?e=1&t=2": "media.licdn.com:443",
-		"https://logo.clearbit.com/example.com":       "logo.clearbit.com:443",
-		"https://LOGO.clearbit.com:443/example.com":   "LOGO.clearbit.com:443",
+		"https://MEDIA.licdn.com:443/dms/image/x":     "MEDIA.licdn.com:443",
+		"https://logo.clearbit.com/example.com":       "",
 		"https://a.many.example/x":                    "a.many.example:443",
 		"https://many.example/x":                      "",
 		"https://notmany.example/x":                   "",
@@ -197,7 +197,7 @@ func TestPicturesShareOneTimeLimit(t *testing.T) {
 		_, _ = w.Write([]byte(r.URL.Path))
 	}
 	outside(t, outsideHosts, both)
-	if got := fetchPictures(context.Background(), "https://cdn.example/photo", "https://logo.clearbit.com/logo"); string(got[0]) != "/photo" || string(got[1]) != "/logo" {
+	if got := fetchPictures(context.Background(), "https://cdn.example/photo", "https://media.licdn.com/logo"); string(got[0]) != "/photo" || string(got[1]) != "/logo" {
 		t.Errorf("one after the other: %q", got)
 	}
 
