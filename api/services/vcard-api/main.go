@@ -24,6 +24,7 @@ import (
 	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/dynolabs-io/api/shared/files"
 	"github.com/dynolabs-io/api/shared/health"
+	"github.com/dynolabs-io/api/shared/limit"
 )
 
 // version is injected at link time via -ldflags "-X main.version=<sha>".
@@ -42,6 +43,10 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("vcard-api", version))
 
+	perMinute, err := limit.FromEnv()
+	if err != nil {
+		refuseToStart(err)
+	}
 	// Postgres is wired in if there is an address for it. If absent (e.g.
 	// unit-test runs of this binary), we skip wiring the cards endpoints and
 	// /readyz reports DB:disabled — the pod still passes liveness.
@@ -87,7 +92,7 @@ func main() {
 		verifier := auth.New(bundleID, secret)
 		usersRepo := users.NewRepo(db)
 		cardsRepo := cards.NewRepo(db)
-		handler = door.wrap(verifier.Sessions(usersRepo, mux))
+		handler = door.wrap(verifier.Sessions(usersRepo, limitStrangers(mux, perMinute)))
 		photos = &cards.PhotoCleaner{
 			DB:       db,
 			PhotoCDN: getenv("PHOTO_CDN_URL", "http://photo-cdn.dynolabs.svc"),
@@ -170,6 +175,26 @@ func main() {
 func refuseToStart(err error) {
 	slog.Error("vcard-api does not start", "err", err)
 	os.Exit(1)
+}
+
+const scanEvents = "POST /v1/internal/scan-events"
+
+// limitStrangers bounds the writes that need no session, each route for itself.
+func limitStrangers(mux *http.ServeMux, perMinute int) http.Handler {
+	limits := map[string]*limit.Writes{}
+	for _, route := range []string{"POST /v1/cards", "POST /v1/leads", scanEvents} {
+		limits[route] = limit.New(route, perMinute)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, route := mux.Handler(r)
+		// A scan event from outside is refused by its handler. It must not use
+		// up what our own services may send.
+		outside := route == scanEvents && r.Header.Get("X-Forwarded-For") != ""
+		if auth.UserID(r) == "" && !outside && limits[route].Refuse(w) {
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func getenv(k, def string) string {

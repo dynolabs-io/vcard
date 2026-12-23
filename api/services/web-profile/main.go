@@ -133,6 +133,10 @@ func newMux(apiBase string) *http.ServeMux {
 		case res.StatusCode == http.StatusBadRequest:
 			http.Error(w, "please give an email or a phone number, and keep the message short", http.StatusBadRequest)
 			return
+		case res.StatusCode == http.StatusTooManyRequests:
+			w.Header().Set("Retry-After", res.Header.Get("Retry-After"))
+			http.Error(w, "too many messages right now, please try again in a minute", http.StatusTooManyRequests)
+			return
 		case res.StatusCode >= 300:
 			slog.Error("send lead failed", "slug", slug, "status", res.StatusCode)
 			http.Error(w, "submit failed", http.StatusBadGateway)

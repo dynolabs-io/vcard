@@ -26,10 +26,11 @@ import (
 var testSecret = []byte("0123456789abcdef0123456789abcdef")
 
 type env struct {
-	t  *testing.T
-	db *sql.DB
-	h  http.Handler
-	v  *auth.Verifier
+	t   *testing.T
+	db  *sql.DB
+	h   http.Handler
+	mux *http.ServeMux // behind h, without the sessions
+	v   *auth.Verifier
 
 	photos      *photoCDN
 	cleanPhotos func() // works off the image deletions that are due
@@ -115,7 +116,7 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	e := &env{t: t, db: db, v: auth.New("io.dynolabs.vcard", testSecret)}
+	e := &env{t: t, db: db, mux: mux, v: auth.New("io.dynolabs.vcard", testSecret)}
 	e.photos = newPhotoCDN(t, func() http.Handler { return e.h })
 	cleaner := &cards.PhotoCleaner{DB: db, PhotoCDN: e.photos.URL, Key: assertion.DerivePhotoKey(testSecret)}
 	e.cleanPhotos = func() { cleaner.CleanDue(context.Background()) }

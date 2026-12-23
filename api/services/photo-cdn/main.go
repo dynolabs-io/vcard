@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/dynolabs-io/api/shared/health"
+	"github.com/dynolabs-io/api/shared/limit"
 	"github.com/minio/minio-go/v7"
 )
 
@@ -35,6 +36,11 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	perMinute, err := limit.FromEnv()
+	if err != nil {
+		slog.Error("photo-cdn does not start", "err", err)
+		os.Exit(1)
+	}
 	photos, endpoint, ours, err := openStore()
 	if err != nil {
 		slog.Error("photo-cdn does not start", "err", err)
@@ -46,7 +52,8 @@ func main() {
 
 	mux := newMux(photos,
 		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
-		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
+		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"),
+		limit.New("POST /p/{slug}", perMinute))
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -171,14 +178,17 @@ func readiness(photos store) http.HandlerFunc {
 	}
 }
 
-// ownerCheck asks vcard-api whether the caller may change the card. It
-// returns the HTTP status to answer with; anything but 204 means no.
-func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
+// ownerRule tells whether the caller may change the card, and whether they are
+// signed in. code is the HTTP status to answer with; anything but 204 means no.
+type ownerRule func(r *http.Request, slug string) (code int, signedIn bool)
+
+// ownerCheck leaves the decision to vcard-api.
+func ownerCheck(apiBase string) ownerRule {
 	client := &http.Client{Timeout: 5 * time.Second}
-	return func(r *http.Request, slug string) int {
+	return func(r *http.Request, slug string) (int, bool) {
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, apiBase+"/v1/c/"+slug+"/access", nil)
 		if err != nil {
-			return http.StatusBadGateway
+			return http.StatusBadGateway, false
 		}
 		for _, k := range []string{"Authorization", "X-Device-Id"} {
 			if v := r.Header.Get(k); v != "" {
@@ -188,20 +198,21 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 		res, err := client.Do(req)
 		if err != nil {
 			slog.Error("owner check failed", "slug", slug, "err", err)
-			return http.StatusBadGateway
+			return http.StatusBadGateway, false
 		}
 		res.Body.Close()
 		switch res.StatusCode {
 		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
-			return res.StatusCode
+			return res.StatusCode, res.Header.Get(limit.SessionHeader) != ""
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
-		return http.StatusBadGateway
+		return http.StatusBadGateway, false
 	}
 }
 
 // newMux serves the photos under publicBase, the address they have for readers.
-func newMux(photos store, owner func(r *http.Request, slug string) int, publicBase string) *http.ServeMux {
+// strangers bounds the uploads of callers who are not signed in.
+func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.Writes) *http.ServeMux {
 	publicBase = strings.TrimRight(publicBase, "/")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
@@ -213,8 +224,12 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
-		if code := owner(r, cardSlug(slug)); code != http.StatusNoContent {
+		code, signedIn := owner(r, cardSlug(slug))
+		if code != http.StatusNoContent {
 			denied(w, code)
+			return
+		}
+		if !signedIn && strangers.Refuse(w) {
 			return
 		}
 		// Read full body up to maxPhotoSize (image upload)
@@ -244,7 +259,7 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 		// because the photo may be stored all the same.
 		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancelAfter()
-		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
+		if code, _ := owner(r.WithContext(after), cardSlug(slug)); code == http.StatusNotFound {
 			if err := photos.Delete(after, objectKey(slug)); err != nil {
 				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
 			}
@@ -295,7 +310,7 @@ func newMux(photos store, owner func(r *http.Request, slug string) int, publicBa
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
-		if code := owner(r, slug); code != http.StatusNoContent {
+		if code, _ := owner(r, slug); code != http.StatusNoContent {
 			denied(w, code)
 			return
 		}
