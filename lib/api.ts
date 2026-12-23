@@ -273,3 +273,14 @@ export const api = {
 export function profileUrl(slug: string): string {
   return `${config.webBase}/c/${slug}`;
 }
+
+const CARD_LINK = new RegExp(
+  `(?:^|[\\s:])(?:${[`${config.webBase}/c/`, `${config.apiBase}/v/`]
+    .map(base => base.replace(/^https?/, 'https?').replace(/\./g, '\\.')).join('|')})([a-z2-9-]+)(?![^\\s/?#])`, 'i',
+);
+
+/** The code of the card whose address this text is or has in it: its page, or the
+ *  link of its QR code. '' if there is none; the same path elsewhere is not ours. */
+export function slugIn(text: string): string {
+  return CARD_LINK.exec(text)?.[1] ?? '';
+}

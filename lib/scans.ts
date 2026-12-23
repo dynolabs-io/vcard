@@ -3,18 +3,26 @@
 // Anonymous flow: scans live in AsyncStorage only. Signing in later
 // uploads them via POST /v1/scans and they become part of the user's
 // account-bound rolodex (synced across devices).
+//
+// What does not reach the server is sent by the next pushLocalScans: new scans
+// and deletions. A scan of something else than a Dynolabs card has no
+// targetSlug and never leaves the phone.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { getAuthSnapshot } from './auth';
+import { inTurn } from './storage';
 
 const KEY = 'dynolabs.scans.v1';
+/** Scans deleted on this phone that the server may still have. */
+const DELETED_KEY = 'dynolabs.scans.deleted.v1';
 /** The account whose session was refused while its scans were on this phone. */
 const LEFT_BY_KEY = 'dynolabs.scans.leftBy';
 
 export type ScanRecord = {
   id: string;             // local UUID; replaced with server id once uploaded
   serverId?: string;      // server id once synced
+  account?: string;       // the account it was made in, or that has it on the server
   targetSlug: string;
   /** Snapshot of the card at scan time. We DON'T use this to display
    *  in the rolodex — we always fetch the latest from the server. This
@@ -51,15 +59,17 @@ function freshId(): string {
   return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function readAll(): Promise<ScanRecord[]> {
+async function read<T>(key: string): Promise<T[]> {
   try {
-    const raw = await AsyncStorage.getItem(KEY);
+    const raw = await AsyncStorage.getItem(key);
     if (!raw) return [];
-    return JSON.parse(raw) as ScanRecord[];
+    return JSON.parse(raw) as T[];
   } catch {
     return [];
   }
 }
+
+const readAll = () => read<ScanRecord>(KEY);
 
 async function writeAll(scans: ScanRecord[]): Promise<void> {
   await AsyncStorage.setItem(KEY, JSON.stringify(scans));
@@ -82,46 +92,71 @@ export async function createScan(
   const now = new Date().toISOString();
   const rec: ScanRecord = {
     id: freshId(),
+    account: getAuthSnapshot().user?.id,
     createdAt: now,
     updatedAt: now,
     ...input,
   };
-  const all = await readAll();
-  all.push(rec);
-  await writeAll(all);
-  // Best-effort sync to server when signed in.
-  if (getAuthSnapshot().signedIn) {
-    try {
-      const remote = await api.scansCreate({
-        targetSlug: rec.targetSlug,
-        notes: rec.notes,
-        tags: rec.tags,
-        lat: rec.lat,
-        lon: rec.lon,
-        placeName: rec.placeName,
-        eventName: rec.eventName,
-        reveal: rec.reveal,
-        scannedAt: rec.scannedAt,
-      });
-      rec.serverId = remote.id;
-      await writeAll(all);
-    } catch { /* offline ok */ }
+  await inTurn(async () => writeAll([...await readAll(), rec]));
+  await send(rec.id);
+  return (await getScan(rec.id)) ?? rec;
+}
+
+/** Scans on their way to the server: two screens may ask for the same one. */
+const sending = new Set<string>();
+
+/** Put a scan on the server, if somebody is signed in and it is not there yet. */
+async function send(id: string): Promise<boolean> {
+  const { signedIn, user } = getAuthSnapshot();
+  if (!signedIn || sending.has(id)) return false;
+  sending.add(id);
+  try {
+    const rec = await getScan(id);
+    if (!rec || rec.serverId || !rec.targetSlug) return false;
+    // Whoever made the scan wanted to be seen, not the next one to sign in here.
+    const reveal = rec.account === undefined || rec.account === user?.id ? rec.reveal : false;
+    const { id: serverId } = await api.scansCreate({
+      targetSlug: rec.targetSlug,
+      notes: rec.notes,
+      tags: rec.tags,
+      lat: rec.lat,
+      lon: rec.lon,
+      placeName: rec.placeName,
+      eventName: rec.eventName,
+      reveal,
+      scannedAt: rec.scannedAt,
+    });
+    const kept = await inTurn(async () => {
+      const all = (await readAll()).filter(s => s.serverId !== serverId); // pullServerScans may have been faster
+      const now = all.find(s => s.id === id);
+      if (now) await writeAll(all.map(s => (s === now ? { ...s, serverId, account: user?.id, reveal } : s)));
+      else await queueDeletion({ serverId, account: user?.id }); // deleted while it was on its way
+      return !!now;
+    });
+    if (!kept) await sendDeletions();
+    return kept;
+  } catch {
+    return false; // offline ok
+  } finally {
+    sending.delete(id);
   }
-  return rec;
 }
 
 export async function updateScan(id: string, patch: Partial<ScanRecord>): Promise<ScanRecord | null> {
-  const all = await readAll();
-  const idx = all.findIndex(s => s.id === id);
-  if (idx < 0) return null;
-  const next: ScanRecord = {
-    ...all[idx],
-    ...patch,
-    id: all[idx].id,
-    updatedAt: new Date().toISOString(),
-  };
-  all[idx] = next;
-  await writeAll(all);
+  const next = await inTurn(async () => {
+    const all = await readAll();
+    const idx = all.findIndex(s => s.id === id);
+    if (idx < 0) return null;
+    all[idx] = {
+      ...all[idx],
+      ...patch,
+      id: all[idx].id,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeAll(all);
+    return all[idx];
+  });
+  if (!next) return null;
   if (next.serverId && getAuthSnapshot().signedIn) {
     try {
       await api.scansUpdate(next.serverId, {
@@ -136,18 +171,60 @@ export async function updateScan(id: string, patch: Partial<ScanRecord>): Promis
 }
 
 export async function deleteScan(id: string): Promise<void> {
-  const all = await readAll();
-  const rec = all.find(s => s.id === id);
-  const next = all.filter(s => s.id !== id);
-  await writeAll(next);
-  if (rec?.serverId && getAuthSnapshot().signedIn) {
-    try { await api.scansDelete(rec.serverId); } catch {}
+  await inTurn(async () => {
+    const all = await readAll();
+    const rec = all.find(s => s.id === id);
+    if (rec?.serverId) {
+      const account = rec.account ?? getAuthSnapshot().user?.id; // records of older versions do not say it
+      await queueDeletion({ serverId: rec.serverId, account });
+    }
+    await writeAll(all.filter(s => s.id !== id));
+  });
+  await sendDeletions();
+}
+
+type Deletion = { serverId: string; account?: string };
+
+/** Deleted since the app was started: a list from the server that was on its way
+ *  at that moment must not bring them back. */
+const deletedNow = new Set<string>();
+
+/** Only inside inTurn, like every change of what is stored. */
+async function queueDeletion(d: Deletion): Promise<void> {
+  deletedNow.add(d.serverId);
+  await AsyncStorage.setItem(DELETED_KEY, JSON.stringify([...await read<Deletion>(DELETED_KEY), d]));
+}
+
+/** Delete on the server what was deleted here. It may hold the name the user had
+ *  revealed, so this is repeated until the server has answered. */
+async function sendDeletions(): Promise<void> {
+  for (const { serverId, account } of await read<Deletion>(DELETED_KEY)) {
+    const { signedIn, user } = getAuthSnapshot();
+    if (!signedIn) return;
+    if (account && account !== user?.id) continue; // only that account can do it
+    deletedNow.add(serverId);
+    try {
+      await api.scansDelete(serverId);
+    } catch (e) {
+      if (!(e instanceof ApiError)) return; // no connection
+      if (e.status !== 404) continue;
+    }
+    await inTurn(async () => {
+      const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId !== serverId);
+      await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
+    });
   }
 }
 
 /** Forget every scanned contact on this phone (account deletion). */
 export async function clearScans(): Promise<void> {
-  await AsyncStorage.removeItem(KEY);
+  const me = getAuthSnapshot().user?.id;
+  await inTurn(async () => {
+    await AsyncStorage.removeItem(KEY);
+    // The server has erased the scans of this account. Another one still has its own.
+    const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.account && d.account !== me);
+    await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
+  });
 }
 
 /** The session of this account was refused; its scans stay on the phone. */
@@ -162,68 +239,56 @@ async function takeOverScans(): Promise<void> {
   const leftBy = await AsyncStorage.getItem(LEFT_BY_KEY);
   if (leftBy === null) return;
   if (leftBy !== getAuthSnapshot().user?.id) {
-    await writeAll((await readAll()).map(s => ({ ...s, serverId: undefined })));
+    await inTurn(async () => writeAll((await readAll()).map(s => ({ ...s, serverId: undefined, account: s.account ?? leftBy }))));
   }
   await AsyncStorage.removeItem(LEFT_BY_KEY);
 }
 
 /** Merge the user's server scans into local store (run after sign-in). */
 export async function pullServerScans(): Promise<{ added: number }> {
-  if (!getAuthSnapshot().signedIn) return { added: 0 };
+  const { signedIn, user } = getAuthSnapshot();
+  if (!signedIn) return { added: 0 };
   try {
     const remote = await api.scansList();
-    const local = await readAll();
-    const haveServerIds = new Set(local.map(s => s.serverId).filter(Boolean));
-    let added = 0;
-    for (const r of remote) {
-      if (haveServerIds.has(r.id)) continue;
-      local.push({
-        id: freshId(),
-        serverId: r.id,
-        targetSlug: r.targetSlug,
-        notes: r.notes ?? '',
-        tags: r.tags ?? [],
-        lat: r.lat,
-        lon: r.lon,
-        placeName: r.placeName,
-        eventName: r.eventName,
-        scannedAt: r.scannedAt,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      });
-      added++;
-    }
-    if (added > 0) await writeAll(local);
-    return { added };
+    return await inTurn(async () => {
+      const local = await readAll();
+      const deleted = await read<Deletion>(DELETED_KEY);
+      const known = new Set([...local, ...deleted].map(s => s.serverId));
+      let added = 0;
+      for (const r of remote) {
+        if (known.has(r.id) || deletedNow.has(r.id)) continue;
+        local.push({
+          id: freshId(),
+          serverId: r.id,
+          account: user?.id,
+          targetSlug: r.targetSlug,
+          notes: r.notes ?? '',
+          tags: r.tags ?? [],
+          lat: r.lat,
+          lon: r.lon,
+          placeName: r.placeName,
+          eventName: r.eventName,
+          scannedAt: r.scannedAt,
+          createdAt: r.createdAt,
+          updatedAt: r.updatedAt,
+        });
+        added++;
+      }
+      if (added > 0) await writeAll(local);
+      return { added };
+    });
   } catch {
     return { added: 0 };
   }
 }
 
-/** Push any local-only scans (no serverId) to the server. */
+/** Push what the server has not heard of: scans without a serverId, and deletions. */
 export async function pushLocalScans(): Promise<{ pushed: number }> {
   if (!getAuthSnapshot().signedIn) return { pushed: 0 };
   await takeOverScans();
-  const all = await readAll();
   let pushed = 0;
-  for (const rec of all) {
-    if (rec.serverId) continue;
-    try {
-      const remote = await api.scansCreate({
-        targetSlug: rec.targetSlug,
-        notes: rec.notes,
-        tags: rec.tags,
-        lat: rec.lat,
-        lon: rec.lon,
-        placeName: rec.placeName,
-        eventName: rec.eventName,
-        scannedAt: rec.scannedAt,
-      });
-      rec.serverId = remote.id;
-      pushed++;
-    } catch {}
-  }
-  if (pushed > 0) await writeAll(all);
+  for (const { id } of await readAll()) if (await send(id)) pushed++;
+  await sendDeletions();
   return { pushed };
 }
 
