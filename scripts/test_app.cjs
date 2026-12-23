@@ -41,6 +41,11 @@ const permission = (what, answer) => ({
   get: async () => ({ granted: false, status: 'undetermined', canAskAgain: env[answer] !== undefined }),
   request: async () => { env.asked.push(what); return { granted: env[answer], status: env[answer] ? 'granted' : 'denied' }; },
 });
+/** The phone takes its time to read and write, if the test says so (`env.slow`, in ms). */
+const slowly = o => Object.fromEntries(Object.entries(o).map(([k, f]) => [k, async (...a) => {
+  if (env.slow) await new Promise(r => { setTimeout(r, env.slow); });
+  return f(...a);
+}]));
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
 const stubs = {
   react: {
@@ -101,16 +106,16 @@ const stubs = {
     isAvailableAsync: async () => true, signInAsync: async () => ({ identityToken: 'apple' }), AppleAuthenticationScope: {},
   },
   'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'success', url: 'dynolabs-vcard://oauth/linkedin?code=ab' }) },
-  'expo-secure-store': {
-    getItemAsync: async k => env.keychain.get(k) ?? null,
-    setItemAsync: async (k, v) => { env.keychain.set(k, v); },
-    deleteItemAsync: async k => { env.keychain.delete(k); },
-  },
-  '@react-native-async-storage/async-storage': { __esModule: true, default: {
-    getItem: async k => env.storage.get(k) ?? null,
-    setItem: async (k, v) => { env.storage.set(k, v); },
-    removeItem: async k => { env.storage.delete(k); },
-  } },
+  'expo-secure-store': slowly({
+    getItemAsync: k => env.keychain.get(k) ?? null,
+    setItemAsync: (k, v) => { env.keychain.set(k, v); },
+    deleteItemAsync: k => { env.keychain.delete(k); },
+  }),
+  '@react-native-async-storage/async-storage': { __esModule: true, default: slowly({
+    getItem: k => env.storage.get(k) ?? null,
+    setItem: (k, v) => { env.storage.set(k, v); },
+    removeItem: k => { env.storage.delete(k); },
+  }) },
   'expo-file-system': { Paths: { cache: 'cache' }, File: class { constructor(dir, name) { this.uri = `file:///${dir}/${name}`; } create() {} write() {} } },
   'expo-sharing': { shareAsync: async uri => { if (env.shareFails) throw new Error(`The file "${uri}" could not be opened`); } },
   '@/components/CropScreen': named({}),
@@ -166,6 +171,10 @@ async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev
 const settle = () => new Promise(r => { setImmediate(r); });
 /** Long enough for everything that does not wait for a server. */
 const quiet = async () => { for (let i = 0; i < 20; i++) await settle(); };
+/** Waits for something the test expects, 5 s at most. */
+const comes = async (what, there) => {
+  for (const end = Date.now() + 5000; !there(); await settle()) assert.ok(Date.now() < end, `never came: ${what}`);
+};
 const nodes = n => (Array.isArray(n) ? n.flatMap(nodes) : n?.props ? [n, ...nodes(n.props.children)] : []);
 const text = n => (Array.isArray(n) ? n.map(text).join('') : n?.props ? text(n.props.children) : typeof n === 'string' ? n : '');
 const mount = Component => {
@@ -979,6 +988,81 @@ test('delete account, answer lost: a card that was never sent is not published a
   assert.ok(!env.calls.some(c => c.published));
 });
 
+/** As the real server once the account is deleted: the list falls back to the device, a new
+ *  card is refused, and made without a session. `until`: what a refusal waits for. */
+const afterDeletion = until => {
+  const published = [];
+  const server = async c => {
+    if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: [] };
+    if (!c.headers.Authorization) { published.push(c.body); return { status: 201, body: { ...c.body, id: 'c9', slug: 'pub' } }; }
+    await until(c);
+    return { status: 401 };
+  };
+  return { published, server };
+};
+const LOCAL = [CARD, { ...CARD, id: 'c2', slug: 'abd' }, { ...CARD, id: 'c3', slug: 'abe' }, { ...DRAFT, id: 'local-1', name: 'Never sent' }];
+
+test('delete account, answer lost, app started again: two requests are refused together, nothing is published', async () => {
+  let posted;
+  const post = new Promise(r => { posted = r; });
+  // The answer about the account arrives just before the one about the new card.
+  const s = afterDeletion(c => (c.method === 'POST' ? (posted(), settle()) : post));
+  const p = await phone({ signedIn: true, cards: LOCAL, scans: [SCAN], server: s.server });
+  env.keychain.set('dynolabs.session.deletion', '1');
+  env.slow = 2;
+  restart();
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await p.lib('auth').bootAuth();
+  await list;
+  await erased(p);
+  assert.deepEqual(s.published, []);
+  assert.deepEqual(env.alerts.map(a => a.title), ['Account deleted']);
+});
+
+for (const [how, lost, left] of [['answered', false, []], ['answer lost', true, ['Never sent']]]) {
+  test(`account being deleted while a new card is sent, ${how}: the card is not published`, async () => {
+    let go;
+    const s = afterDeletion(c => c.method === 'DELETE' && new Promise((r, no) => { go = lost ? () => no(new TypeError('Network request failed')) : r; }));
+    const p = await phone({ signedIn: true, cards: LOCAL.slice(3), server: async c => {
+      const refused = await s.server(c);
+      return c.method === 'DELETE' ? { status: 204 } : refused;
+    } });
+    env.slow = 2;
+    const gone = p.lib('auth').deleteAccount().catch(e => e.message);
+    await comes('the deletion on the server', () => go);
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await comes('the refusal of the card', () => !p.signedIn()); // the deletion is not answered yet
+    go();
+    assert.equal(await gone, lost ? 'Network request failed' : undefined);
+    const { notice } = await list;
+    assert.deepEqual(s.published, []);
+    assert.deepEqual(p.cards().map(c => c.name), left);
+    assert.equal(!!notice, lost); // still on the phone: then the user is told that it is only there
+    env.slow = 0; // openTab waits for a fast phone only; what is left would run into the next test
+    await openTab('index');
+    assert.deepEqual(s.published, []);
+  });
+}
+
+test('Cards tab open while the deletion ends: its cards leave the screen', async () => {
+  const s = afterDeletion(() => new Promise(r => { setTimeout(r, 30); }));
+  const p = await phone({ signedIn: true, cards: LOCAL.slice(0, 3), server: s.server });
+  env.keychain.set('dynolabs.session.deletion', '1');
+  env.slow = 2;
+  restart();
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/index.tsx')).default);
+  const shown = () => nodes(screen()).find(n => n.type === 'FlatList')?.props.data.length ?? 0;
+  shown();
+  const booted = p.lib('auth').bootAuth();
+  await comes('the cards', shown);
+  assert.equal(shown(), 3);
+  await booted;
+  await comes('the message', () => env.alerts.length);
+  await new Promise(r => { setTimeout(r, 20); });
+  await erased(p);
+  assert.equal(shown(), 0);
+});
+
 test('delete account, the request got lost: the account is still there, a much later 401 erases nothing', async () => {
   const { p, state } = await lostDeletion({ gone: false });
   restart();
@@ -1016,6 +1100,24 @@ for (const [who, id, sent] of [['another account', 'u2', 1], ['the same account'
     assert.equal((await p.lib('scans').listScans())[0].serverId, sent ? 'r9' : 'r1');
   });
 }
+
+test('another account signs in, its claim fails: its own scans are not sent a second time', async () => {
+  const own = [{ id: 'x', targetSlug: 'x' }, { id: 'y', targetSlug: 'y' }];
+  const p = await phone({ signedIn: true, scans: [SCAN], server: c => {
+    if (c.headers.Authorization === 'Bearer tok') return { status: 401 };
+    if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id: 'u2' } } };
+    if (c.url.endsWith('/v1/cards/claim')) return { status: 503 };
+    if (c.url.endsWith('/v1/scans')) return c.method === 'POST' ? { status: 201, body: { id: 'r9' } } : { body: own };
+    return { body: [] };
+  } });
+  await p.lib('api').api.scansInbox().catch(() => {});
+  await p.lib('auth').signInWithApple().catch(() => {});
+  assert.equal(p.signedIn(), true);
+  await p.lib('scans').pullServerScans();
+  await p.lib('scans').pushLocalScans();
+  assert.deepEqual(p.calls('POST').filter(c => c.url.endsWith('/v1/scans')).map(c => c.body.targetSlug), ['other']);
+  assert.deepEqual((await p.lib('scans').listScans()).map(x => x.serverId).sort(), ['r9', 'x', 'y']);
+});
 
 // ── Device id ────────────────────────────────────────────────────────
 

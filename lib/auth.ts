@@ -23,6 +23,8 @@ let cachedUser: User | null = null;
 /** The deletion of this account was sent and the answer never came. It may have
  *  happened: then the server answers the next request with 401. */
 let deletionOpen = false;
+/** The last request to delete the account, until it is answered and this phone is cleaned up. */
+let deleting: Promise<unknown> = Promise.resolve();
 const subscribers = new Set<(s: AuthState) => void>();
 
 export type AuthState = {
@@ -73,15 +75,21 @@ export async function bootAuth(): Promise<void> {
   if (deletionOpen) api.me().then(() => setDeletionOpen(false)).catch(() => {});
 }
 
-/** The server no longer accepts the session. */
-async function sessionRefused(): Promise<void> {
+let ending: Promise<void> | undefined;
+/** The server no longer accepts the session. Requests that hear it together wait
+ *  for the same clean-up: one that went on earlier would still find a card of the
+ *  deleted account and send it again. */
+function sessionRefused(): Promise<void> {
+  return ending ??= endSession().finally(() => { ending = undefined; });
+}
+
+async function endSession(): Promise<void> {
   if (!deletionOpen) {
     // Only the session ends. The cards and scans stay on the phone: the account
     // may well exist, and a 401 is no order to erase anything.
     await scansLeftBy(cachedUser?.id ?? '');
     return signOut();
   }
-  deletionOpen = false; // a second 401 at the same moment must not tell it twice
   await forgetAccount();
   Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned are now gone from this phone too.');
 }
@@ -269,7 +277,20 @@ export async function signOut(): Promise<void> {
 /** Delete the account on the server, then its cards and all scanned contacts
  *  on this device. Throws if the server call fails, leaving the user signed in
  *  so they can retry (unless the session itself was refused). */
-export async function deleteAccount(): Promise<void> {
+export function deleteAccount(): Promise<void> {
+  const done = askForDeletion();
+  deleting = done.catch(() => {});
+  return done;
+}
+
+/** For a card that was refused with 401: a deletion on its way may be the reason.
+ *  Waits for its answer. True if it never came: the account may be gone. */
+export async function accountMayBeGone(): Promise<boolean> {
+  await deleting;
+  return deletionOpen;
+}
+
+async function askForDeletion(): Promise<void> {
   const sentBefore = deletionOpen;
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});

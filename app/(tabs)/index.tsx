@@ -10,7 +10,7 @@
 // here — so the header is just title + add button.
 
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, AppState, FlatList, Pressable, StyleSheet, Text, View,
   type NativeScrollEvent, type NativeSyntheticEvent, useWindowDimensions,
@@ -18,7 +18,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import { CardView } from '@/components/CardView';
+import { subscribe } from '@/lib/auth';
 import { pushLocalScans } from '@/lib/scans';
+import { listCards } from '@/lib/storage';
 import { listCardsRemoteOrLocal } from '@/lib/sync';
 import type { Card } from '@/lib/types';
 
@@ -53,6 +55,9 @@ export default function CardsScreen() {
     const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
     return () => app.remove();
   }, [load]));
+
+  // The cards of a deleted account leave the phone while this tab may be open.
+  useEffect(() => subscribe(s => { if (!s.signedIn) void listCards().then(setCards); }), []);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const idx = Math.round(e.nativeEvent.contentOffset.x / pageWidth);

@@ -248,6 +248,7 @@ async function takeOverScans(): Promise<void> {
 export async function pullServerScans(): Promise<{ added: number }> {
   const { signedIn, user } = getAuthSnapshot();
   if (!signedIn) return { added: 0 };
+  await takeOverScans(); // first, or the ids of this account's own scans would go too
   try {
     const remote = await api.scansList();
     return await inTurn(async () => {

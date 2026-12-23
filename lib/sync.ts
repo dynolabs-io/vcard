@@ -3,6 +3,7 @@
 // we refresh the local cache.
 
 import { api, ApiError } from './api';
+import { accountMayBeGone } from './auth';
 import { getDeviceId } from './device';
 import { uploadPhoto } from './photo';
 import { changeCard, getCard, listCards as listLocal, saveCard as saveLocal, deleteCard as deleteLocal } from './storage';
@@ -98,9 +99,10 @@ async function create(card: Card): Promise<Card> {
   };
   // 401: the account behind the session is gone and the app has just signed
   // itself out. The card then belongs to this device, like any other, unless the
-  // user has deleted that account: then the card has left the phone with it.
+  // user has deleted that account: then the card has left the phone with it, or
+  // it stays here unsent because nobody knows whether the deletion worked.
   const saved = await api.createCard(body).catch(async e => {
-    if (e instanceof ApiError && e.status === 401 && await getCard(card.id)) return api.createCard(body);
+    if (e instanceof ApiError && e.status === 401 && !(await accountMayBeGone()) && await getCard(card.id)) return api.createCard(body);
     throw e;
   });
   return replaceLocal(card, saved);
