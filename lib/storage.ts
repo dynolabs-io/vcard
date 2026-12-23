@@ -13,16 +13,21 @@ export async function listCards(): Promise<Card[]> {
   try {
     const raw = await AsyncStorage.getItem(KEY_CARDS);
     if (!raw) return [];
-    return JSON.parse(raw) as Card[];
+    return (JSON.parse(raw) as Card[]).map(withoutDeadLogo);
   } catch {
     return [];
   }
 }
 
+/** The LinkedIn import used to take logos from logo.clearbit.com, which no longer
+ *  exists. A card that still has such an address has no logo. */
+const withoutDeadLogo = (c: Card): Card =>
+  (c.brandLogoUrl?.startsWith('https://logo.clearbit.com/') ? { ...c, brandLogoUrl: null } : c);
+
 // Every write reads the whole list and stores it again. They run one after the
 // other, or a picture that goes up in the background would undo a Save.
 let writes: Promise<unknown> = Promise.resolve();
-function inTurn<T>(write: () => Promise<T>): Promise<T> {
+export function inTurn<T>(write: () => Promise<T>): Promise<T> {
   const done = writes.then(write);
   writes = done.catch(() => {});
   return done;
