@@ -182,3 +182,12 @@ func TestFeature(t *testing.T) {
 	}
 	said("VCARD_FILES_DIR is not set")
 }
+
+func TestStrict(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "0": false, "false": false, "1": true, "true": true, "yes": true} {
+		t.Setenv("VCARD_STRICT", v)
+		if Strict() != want {
+			t.Errorf("VCARD_STRICT=%q: %v", v, !want)
+		}
+	}
+}

@@ -23,6 +23,7 @@ type vcard struct {
 	photo  []byte
 	broken string
 	unborn int // probes answered with 503 first
+	full   int // new cards answered with 429 first
 	asked  []string
 }
 
@@ -41,6 +42,10 @@ func (v *vcard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			v.unborn--
 			http.Error(w, "not yet", http.StatusServiceUnavailable)
 		}
+	case route == "POST /v1/cards" && (v.broken == "busy" || v.full > 0):
+		v.full--
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "busy", http.StatusTooManyRequests)
 	case route == "POST /v1/cards":
 		var c struct{ Name, DeviceID string }
 		if json.NewDecoder(r.Body).Decode(&c) != nil || c.DeviceID != device || c.DeviceID == "" {
@@ -112,7 +117,7 @@ func run(t *testing.T, v *vcard) error {
 }
 
 func TestAllIsWell(t *testing.T) {
-	v := &vcard{unborn: 3}
+	v := &vcard{unborn: 3, full: 1}
 	if err := run(t, v); err != nil || len(v.cards) != 0 {
 		t.Fatalf("%v, %d cards left", err, len(v.cards))
 	}
@@ -128,6 +133,7 @@ func TestEveryFaultIsFound(t *testing.T) {
 	}{
 		"ready":               {"not ready", 0},
 		"answer of create":    {"make a card", 0},
+		"busy":                {"make a card", 0},
 		"store":               {"store a picture", 0},
 		"picture":             {"read the picture", 0},
 		"page":                {"open the public page", 0},

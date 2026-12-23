@@ -36,8 +36,13 @@ const (
 // ErrMissing is a file that does not exist or is empty.
 var ErrMissing = errors.New("missing or empty")
 
-// Strict reports whether a service must refuse to start without its files.
-func Strict() bool { return os.Getenv("VCARD_STRICT") == "1" }
+// Strict reports whether a service must refuse to start without its files. A
+// word that is neither yes nor no counts as yes, the safe side.
+func Strict() bool {
+	v := os.Getenv("VCARD_STRICT")
+	on, err := strconv.ParseBool(v)
+	return v != "" && (on || err != nil)
+}
 
 // Read returns what a file holds, without one trailing line break.
 func Read(dir, name string) (string, error) {
@@ -79,6 +84,7 @@ func SigningValue() ([]byte, error) {
 		if Strict() || !errors.Is(err, ErrMissing) {
 			return nil, err
 		}
+		slog.Warn("no signing value from a file, looking for VCARD_HMAC_SECRET", "err", err)
 	}
 	secret, err := hex.DecodeString(os.Getenv("VCARD_HMAC_SECRET"))
 	if err != nil {

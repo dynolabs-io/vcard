@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -180,26 +181,45 @@ func (t *tester) cleanUp(ctx context.Context) error {
 	return err
 }
 
-// call makes one request. Any status but want is an error.
+// call makes one request. Any status but want is an error. Strangers may have
+// used up this minute's writes: then it waits once, as long as the answer says.
 func (t *tester) call(ctx context.Context, method, address string, body []byte, want int) ([]byte, error) {
+	answer, wait, err := t.once(ctx, method, address, body, want)
+	if wait == 0 {
+		return answer, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, err
+	case <-time.After(wait):
+	}
+	answer, _, err = t.once(ctx, method, address, body, want)
+	return answer, err
+}
+
+func (t *tester) once(ctx context.Context, method, address string, body []byte, want int) (answer []byte, wait time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("X-Device-Id", t.device)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err // names the method and the address
+		return nil, 0, err // names the method and the address
 	}
 	defer res.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	answer, err = io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, address, err)
+		return nil, 0, fmt.Errorf("%s %s: %w", method, address, err)
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+		wait = time.Duration(seconds) * time.Second
 	}
 	if res.StatusCode != want {
-		return nil, fmt.Errorf("%s %s: HTTP %d instead of %d: %.200q", method, address, res.StatusCode, want, answer)
+		return nil, wait, fmt.Errorf("%s %s: HTTP %d instead of %d: %.200q", method, address, res.StatusCode, want, answer)
 	}
-	return answer, nil
+	return answer, 0, nil
 }
 
 // smallPicture is a real PNG of one pixel in a random colour.
