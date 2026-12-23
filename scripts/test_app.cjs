@@ -51,6 +51,7 @@ const stubs = {
     useColorScheme: () => 'light',
   }),
   'react-native-safe-area-context': named({}),
+  'expo-linking': named({}),
   'expo-symbols': named({}),
   'expo-router': {
     useLocalSearchParams: () => env.params,
