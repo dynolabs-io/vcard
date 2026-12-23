@@ -6,7 +6,7 @@
 
 ## What this is
 
-Go microservices backend serving the Dynolabs vCard mobile app (`io.dynolabs.vcard`), the public web profile pages (`dynolabs.io/c/<slug>`), the photo CDN, the LinkedIn OAuth handshake, and Apple Wallet / Google Wallet pass signing. Each service is an independent Go module aggregated via a single workspace (`go.work`), built as a distroless static binary, deployed via Flux from `openova-private/clusters/contabo-mkt/apps/dynolabs/`.
+Go microservices backend serving the Dynolabs vCard mobile app (`io.dynolabs.vcard`), the public web profile pages (`dynolabs.io/c/<slug>`), the photo CDN, the LinkedIn OAuth handshake, and Apple Wallet / Google Wallet pass signing. Each service is an independent Go module aggregated via a single workspace (`go.work`), built as a distroless static binary, deployed by Flux from a private deployment repository.
 
 ## What lives in this repo
 
@@ -28,7 +28,7 @@ Go microservices backend serving the Dynolabs vCard mobile app (`io.dynolabs.vca
 - PostgreSQL source-of-truth + NATS for replication (CAP-AP, eventual consistency)
 - Stub-mode flags allow deployment before external creds (Apple Pass cert, LinkedIn OAuth, Google Wallet issuer) are provisioned
 - Container registry: `ghcr.io/dynolabs-io/vcard/api/<service>:<sha>` (was `.../api/<svc>` pre-merge)
-- Deploy: Flux on contabo-mkt under `openova-private/clusters/contabo-mkt/apps/dynolabs/`
+- Deploy: Flux, from manifests that pin the image SHA
 
 ## Development workflow
 
@@ -38,16 +38,15 @@ cd services/vcard-api
 go run .
 curl localhost:8080/healthz
 
-# Build all services
-go build ./...
-
-# Workspace tests
-go test ./...
+# From api/: build, vet and test all services
+make build
+make vet
+make test   # the database tests skip without TEST_DATABASE_URL
 ```
 
 ## CI/CD
 
-Push to `dynolabs-io/vcard:main` touching `api/**` → `.github/workflows/api-build.yml` runs a matrix build of all 5 services → SHA-tagged images land at `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` → manual bump of the SHA in `openova-private/clusters/contabo-mkt/apps/dynolabs/<svc>.yaml` → Flux reconciles. (The pre-merge auto-bump workflow `dynolabs-bump-sha.yml` never landed on openova-private — see `dynolabs-io/vcard#2` for follow-ups.)
+Push to `dynolabs-io/vcard:main` touching `api/**` → `.github/workflows/api-build.yml` runs a matrix build of all 5 services → SHA-tagged images land at `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (there is no `:latest`) → manual bump of the SHA in the deployment manifests → Flux reconciles. (There is no automatic bump — see `dynolabs-io/vcard#2` for follow-ups.)
 
 ## Tracking
 
