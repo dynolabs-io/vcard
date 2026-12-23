@@ -7,6 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -15,10 +19,49 @@ import (
 // limits this service would request any in-cluster address on their behalf.
 // It connects to public addresses only, checked after DNS so a hostname
 // cannot hide a private target, and follows redirects over https only.
-var imageClient = newImageClient(getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"))
+var imageClient = newImageClient(ownCDN.trusted())
+
+// ownCDN is our photo-cdn. With PHOTO_CDN_URL set its pictures are fetched at
+// that address: from inside the namespace the public one may not be reachable.
+var ownCDN = cdn{host: getenv("PHOTO_CDN_HOST", "cdn.dynolabs.io"), url: os.Getenv("PHOTO_CDN_URL")}
+
+type cdn struct {
+	host string // where readers find it
+	url  string // where we do, "" for the same place
+}
+
+// trusted is the host imageClient may reach at an internal address. When we
+// have an address of our own for photo-cdn there is no need for one.
+func (c cdn) trusted() string {
+	if c.url != "" {
+		return ""
+	}
+	return c.host
+}
+
+// inside translates the public address of a picture of ours. Only its name is
+// taken over, whatever path the public address has in front of /p/, so a card
+// cannot choose what else we ask for.
+func (c cdn) inside(public *url.URL) (inside *url.URL, ours bool, err error) {
+	if c.url == "" || !strings.EqualFold(public.Hostname(), c.host) {
+		return nil, false, nil
+	}
+	front, name := path.Split(public.Path)
+	if !strings.HasSuffix(front, "/p/") || name == "" {
+		return nil, true, errors.New("no picture of photo-cdn")
+	}
+	inside, err = url.Parse(strings.TrimRight(c.url, "/") + "/p/" + url.PathEscape(name))
+	return inside, true, err
+}
+
+// insideClient asks photo-cdn, which never sends us elsewhere.
+var insideClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // newImageClient exempts trustedHost, our own CDN, which cluster DNS may
-// resolve to an internal address.
+// resolve to an internal address. "" exempts nobody, also not an address that
+// has no host: that one would lead to ourselves.
 func newImageClient(trustedHost string) *http.Client {
 	plain := &net.Dialer{Timeout: 5 * time.Second}
 	guarded := &net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}
@@ -26,7 +69,7 @@ func newImageClient(trustedHost string) *http.Client {
 		Transport: &http.Transport{
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if host, _, err := net.SplitHostPort(addr); err == nil && host == trustedHost {
+				if host, _, err := net.SplitHostPort(addr); err == nil && host != "" && host == trustedHost {
 					return plain.DialContext(ctx, network, addr)
 				}
 				return guarded.DialContext(ctx, network, addr)

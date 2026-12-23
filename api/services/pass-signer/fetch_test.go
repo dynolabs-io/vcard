@@ -45,4 +45,10 @@ func TestImageFetchStaysOutside(t *testing.T) {
 	if hit {
 		t.Error("the internal server was reached")
 	}
+
+	// With PHOTO_CDN_URL no host is exempt. "https://:443/" has none either.
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "https://"), ":")
+	if _, err := newImageClient("").Get("https://:" + port + "/"); err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Errorf("an address without a host: %v", err)
+	}
 }

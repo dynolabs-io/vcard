@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/dynolabs-io/api/services/pass-signer/pkpass"
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/files"
 	"github.com/dynolabs-io/api/shared/health"
 	qrcode "github.com/skip2/go-qrcode"
 	"golang.org/x/image/font"
@@ -166,7 +168,13 @@ func main() {
 	keyPath := getenv("APPLE_PASS_KEY_PATH", "/etc/dynolabs-apple-pass/passkey.pem")
 	wwdrPath := getenv("APPLE_PASS_WWDR_PATH", "/etc/dynolabs-apple-pass/wwdr.pem")
 
-	if !stub {
+	var err error
+	s.wallet, err = files.NewFeature("Apple Wallet", "WALLET_ENABLED", walletFiles...)
+	if err != nil {
+		slog.Error("pass-signer does not start", "err", err)
+		os.Exit(1)
+	}
+	if s.wallet == nil && !stub {
 		certPEM, err1 := os.ReadFile(certPath)
 		keyPEM, err2 := os.ReadFile(keyPath)
 		wwdrPEM, err3 := os.ReadFile(wwdrPath)
@@ -192,7 +200,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", s.signer == nil, "passTypeID", s.passTypeID)
+		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", s.stub(), "passTypeID", s.passTypeID)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("listen failed", "err", err)
 			os.Exit(1)
@@ -216,6 +224,10 @@ func limitMemory() {
 
 type server struct {
 	signer *pkpass.Signer // nil in stub mode: no Apple passes
+	// wallet, when set, goes before signer and walletToken: see signing.
+	wallet *files.Feature
+	mu     sync.Mutex // guards signer and loaded once wallet is set
+	loaded []string
 
 	apiBase    string
 	passTypeID string
@@ -231,6 +243,46 @@ type server struct {
 	// reach). The token must match WALLET_WEBSERVICE_TOKEN there: each
 	// pass carries one derived from it.
 	walletBase, walletToken string
+}
+
+// walletFiles in the order signing expects them.
+var walletFiles = []string{"passcert.pem", "passkey.pem", "wwdr.pem", "wallet-updates"}
+
+// signing returns what signs a pass and the secret behind its web-service
+// token. The signer is nil while there are no Apple passes. A renewed
+// certificate counts from the next pass on; one that cannot be used leaves the
+// signer in place that worked.
+func (s *server) signing() (*pkpass.Signer, string) {
+	if s.wallet == nil {
+		return s.signer, s.walletToken
+	}
+	v := s.wallet.Values()
+	if v == nil {
+		return nil, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(v[:3], s.loaded) {
+		s.loaded = v[:3]
+		signer, err := pkpass.LoadSigner([]byte(v[0]), []byte(v[1]), []byte(v[2]))
+		if err == nil && !signer.PassKey.PublicKey.Equal(signer.PassCert.PublicKey) {
+			err = errors.New("passkey.pem does not belong to passcert.pem")
+		}
+		if err != nil {
+			slog.Error("the files for Apple Wallet cannot be used", "err", err, "olderSigner", s.signer != nil)
+		} else {
+			s.signer = signer
+			slog.Info("pass-signer loaded",
+				"subject", signer.PassCert.Subject.CommonName,
+				"wwdr", signer.WWDR.Subject.CommonName)
+		}
+	}
+	return s.signer, v[3]
+}
+
+func (s *server) stub() bool {
+	signer, _ := s.signing()
+	return signer == nil
 }
 
 // rendering lets one request at a time work on pictures. A decoded picture
@@ -256,13 +308,12 @@ func takePlace(w http.ResponseWriter) (done func(), ok bool) {
 }
 
 func (s *server) mux() *http.ServeMux {
-	stub := s.signer == nil
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("pass-signer", version))
 	mux.Handle("GET /pass/healthz", health.Handler("pass-signer", version))
 	readyz := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, stub)
+		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, s.stub())
 	}
 	mux.HandleFunc("GET /readyz", readyz)
 	mux.HandleFunc("GET /pass/readyz", readyz)
@@ -271,7 +322,8 @@ func (s *server) mux() *http.ServeMux {
 	// simplest mobile-side path: app calls Linking.openURL with the URL
 	// and iOS handles the rest.
 	applePass := func(w http.ResponseWriter, r *http.Request) {
-		if stub {
+		signer, walletToken := s.signing()
+		if signer == nil {
 			http.Error(w, `{"error":"stub-mode: Apple Pass Type ID cert not yet provisioned"}`, http.StatusServiceUnavailable)
 			return
 		}
@@ -357,12 +409,12 @@ func (s *server) mux() *http.ServeMux {
 		}
 
 		pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
-		if s.walletToken != "" {
+		if walletToken != "" {
 			pass.WebServiceURL = s.walletBase
-			pass.AuthenticationToken = assertion.WalletToken(s.walletToken, pass.SerialNumber)
+			pass.AuthenticationToken = assertion.WalletToken(walletToken, pass.SerialNumber)
 		}
 
-		out, err := s.signer.Build(pass, passAssets(c, photoBytes, brandLogoBytes))
+		out, err := signer.Build(pass, passAssets(c, photoBytes, brandLogoBytes))
 		if err != nil {
 			slog.Error("build pass failed", "err", err)
 			http.Error(w, `{"error":"sign failed"}`, http.StatusInternalServerError)
@@ -936,6 +988,7 @@ func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
 // JPG inside a .png file works too — Wallet auto-detects).
 //
 // The URL comes from the card, so any user can choose it: see imageClient.
+// A picture of our own CDN is asked from photo-cdn, see ownCDN.
 func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -946,7 +999,13 @@ func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
 	if req.URL.Scheme != "https" {
 		return nil, fmt.Errorf("refusing %q image URL", req.URL.Scheme)
 	}
-	res, err := imageClient.Do(req)
+	client := imageClient
+	if inside, ours, err := ownCDN.inside(req.URL); err != nil {
+		return nil, err
+	} else if ours {
+		req.URL, req.Host, client = inside, "", insideClient
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
