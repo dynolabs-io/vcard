@@ -6,8 +6,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,9 +21,8 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/users"
 	"github.com/dynolabs-io/api/services/vcard-api/wallet"
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/files"
 	"github.com/dynolabs-io/api/shared/health"
-
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // version is injected at link time via -ldflags "-X main.version=<sha>".
@@ -35,47 +32,49 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("vcard-api", version))
 
-	// Postgres is wired in if DATABASE_URL is set. If absent (e.g. unit-test
-	// runs of this binary), we skip wiring the cards endpoints and
+	// Postgres is wired in if there is an address for it. If absent (e.g.
+	// unit-test runs of this binary), we skip wiring the cards endpoints and
 	// /readyz reports DB:disabled — the pod still passes liveness.
-	dbURL := getenv("DATABASE_URL", "")
-	var db *sql.DB
+	address, bound, err := databaseAddress()
+	if err != nil {
+		refuseToStart(err)
+	}
+	door := &gate{}
+	door.open.Store(address == "")
 	var handler http.Handler = mux
 	var photos *cards.PhotoCleaner
-	if dbURL != "" {
-		var err error
-		db, err = openDB(dbURL)
+	if address != "" {
+		db, err := openDB(address)
 		if err != nil {
-			slog.Error("postgres open failed", "err", err)
-			os.Exit(1)
+			refuseToStart(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := cards.Migrate(ctx, db); err != nil {
-			cancel()
-			slog.Error("migrate failed", "err", err)
-			os.Exit(1)
+		door.db = db
+		if !bound {
+			// An address in DATABASE_URL has to work at the start. A database
+			// the platform makes for us may come up later, see gate.await.
+			if err := prepare(ctx, db); err != nil {
+				refuseToStart(err)
+			}
+			door.open.Store(true)
 		}
-		cancel()
 
 		// Sign-in with Apple: optional. Bundle ID identifies the iOS
-		// app; HMAC secret signs our own session tokens (32 bytes hex).
+		// app; the signing value signs our own session tokens.
 		// Falls back to an ephemeral secret with a warning so the pod
 		// boots even before the K8s secret is wired — auth simply won't
 		// survive a pod restart in that fallback.
 		bundleID := getenv("APPLE_BUNDLE_ID", "io.dynolabs.vcard")
-		secretHex := getenv("VCARD_HMAC_SECRET", "")
-		var secret []byte
-		if secretHex != "" {
-			s, err := hex.DecodeString(secretHex)
-			if err != nil {
-				slog.Error("VCARD_HMAC_SECRET must be hex", "err", err)
-				os.Exit(1)
-			}
-			secret = s
-		} else {
+		secret, err := files.SigningValue()
+		if err != nil {
+			refuseToStart(err)
+		}
+		if secret == nil {
 			secret = make([]byte, 32)
 			_, _ = rand.Read(secret)
 			slog.Warn("VCARD_HMAC_SECRET not set — using ephemeral secret; sessions WILL invalidate on pod restart",
@@ -84,7 +83,7 @@ func main() {
 		verifier := auth.New(bundleID, secret)
 		usersRepo := users.NewRepo(db)
 		cardsRepo := cards.NewRepo(db)
-		handler = verifier.Sessions(usersRepo, mux)
+		handler = door.wrap(verifier.Sessions(usersRepo, mux))
 		photos = &cards.PhotoCleaner{
 			DB:       db,
 			PhotoCDN: getenv("PHOTO_CDN_URL", "http://photo-cdn.dynolabs.svc"),
@@ -103,10 +102,14 @@ func main() {
 		// pass-signer's /pass/apple endpoint — when iOS Wallet asks for
 		// a refreshed pass we proxy the call.
 		walletRepo := wallet.NewRepo(db)
-		walletToken := getenv("WALLET_WEBSERVICE_TOKEN", "")
+		walletFiles, err := files.NewFeature("wallet updates", "WALLET_ENABLED", "wallet-updates")
+		if err != nil {
+			refuseToStart(err)
+		}
 		(&wallet.Handlers{
 			Repo:        walletRepo,
-			AuthToken:   walletToken,
+			AuthToken:   getenv("WALLET_WEBSERVICE_TOKEN", ""),
+			Files:       walletFiles,
 			PassBuilder: wallet.PassSignerBuilder(getenv("PASS_SIGNER_URL", "http://pass-signer.dynolabs.svc")),
 		}).Mount(mux)
 		// LinkedIn vanity-page enrichment via the iogrid residential
@@ -125,19 +128,7 @@ func main() {
 		slog.Warn("DATABASE_URL not set — running without persistence")
 	}
 
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if db != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			if err := db.PingContext(ctx); err != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"ready":false,"db":"down"}`))
-				return
-			}
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ready":true}`))
-	})
+	mux.HandleFunc("GET /readyz", door.readyz)
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{
@@ -146,13 +137,10 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	photosDone := make(chan struct{})
 	go func() {
 		defer close(photosDone)
-		if photos != nil {
+		if photos != nil && door.await(ctx) {
 			photos.Run(ctx)
 		}
 	}()
@@ -170,25 +158,14 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
 	<-photosDone
-	if db != nil {
-		_ = db.Close()
+	if door.db != nil {
+		_ = door.db.Close()
 	}
 }
 
-func openDB(url string) (*sql.DB, error) {
-	db, err := sql.Open("pgx", url)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(10)
-	db.SetMaxIdleConns(2)
-	db.SetConnMaxLifetime(30 * time.Minute)
-	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		return nil, err
-	}
-	return db, nil
+func refuseToStart(err error) {
+	slog.Error("vcard-api does not start", "err", err)
+	os.Exit(1)
 }
 
 func getenv(k, def string) string {

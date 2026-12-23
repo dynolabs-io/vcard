@@ -107,7 +107,7 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if err := cards.Migrate(context.Background(), db); err != nil {
+	if err := prepare(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	// The tests share one database: start without images of earlier tests.

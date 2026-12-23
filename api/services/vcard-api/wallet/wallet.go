@@ -46,6 +46,7 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/files"
 )
 
 // PassSignerBuilder returns a PassBuilder that proxies to pass-signer's
@@ -177,7 +178,8 @@ func (r *Repo) PushTokensForSerial(ctx context.Context, passType, serial string)
 // given (passType, serial).
 type Handlers struct {
 	Repo        *Repo
-	AuthToken   string // secret the ApplePass tokens are derived from
+	AuthToken   string         // secret the ApplePass tokens are derived from
+	Files       *files.Feature // when set, holds that secret instead
 	PassBuilder func(ctx context.Context, passType, serial string) ([]byte, time.Time, error)
 }
 
@@ -189,14 +191,25 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/log", h.log)
 }
 
+func (h *Handlers) secret() string {
+	if h.Files == nil {
+		return h.AuthToken
+	}
+	if v := h.Files.Values(); v != nil {
+		return v[0]
+	}
+	return ""
+}
+
 func (h *Handlers) checkAuth(r *http.Request) bool {
-	if h.AuthToken == "" {
+	secret := h.secret()
+	if secret == "" {
 		// Without a token pass-signer issues passes that never call back
 		// here, so there is no legitimate caller to let in.
 		return false
 	}
 	got := r.Header.Get("Authorization")
-	expected := "ApplePass " + assertion.WalletToken(h.AuthToken, r.PathValue("serial"))
+	expected := "ApplePass " + assertion.WalletToken(secret, r.PathValue("serial"))
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
