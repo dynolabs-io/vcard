@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
@@ -63,7 +64,12 @@ type Repo struct{ db *sql.DB }
 
 func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
+// Create stores a scan, also of a card that has been deleted since.
+// ErrNotFound means that no card can have this slug.
 func (r *Repo) Create(ctx context.Context, userID string, s *Scan) error {
+	if len(s.TargetSlug) > cards.MaxSlug {
+		return ErrNotFound
+	}
 	tags, _ := json.Marshal(orEmpty(s.Tags))
 	const q = `
 		INSERT INTO scans (scanner_user_id, target_slug, notes, tags, lat, lon, place_name, event_name, reveal, scanned_at)

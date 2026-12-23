@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 	"github.com/dynolabs-io/api/shared/assertion"
 )
@@ -204,6 +205,10 @@ func (h *Handlers) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var body struct {
 		PushToken string `json:"pushToken"`
 	}
@@ -235,6 +240,10 @@ func (h *Handlers) unregister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err := h.Repo.Unregister(r.Context(),
 		r.PathValue("passType"), r.PathValue("serial"),
 		r.PathValue("deviceID"),
@@ -247,6 +256,10 @@ func (h *Handlers) unregister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) listForDevice(w http.ResponseWriter, r *http.Request) {
+	if err := cards.CheckDeviceID(r.PathValue("deviceID")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var since time.Time
 	if q := r.URL.Query().Get("passesUpdatedSince"); q != "" {
 		// Apple sends RFC3339-ish or Unix timestamp; try both.

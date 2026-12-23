@@ -37,15 +37,15 @@ func (h *Handlers) userID(r *http.Request) string {
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/cards", h.create)
-	mux.HandleFunc("GET /v1/cards", h.list)
-	mux.HandleFunc("GET /v1/cards/{id}", h.get)
-	mux.HandleFunc("PATCH /v1/cards/{id}", h.update)
-	mux.HandleFunc("DELETE /v1/cards/{id}", h.delete)
+	mux.HandleFunc("GET /v1/cards", checkDevice(h.list))
+	mux.HandleFunc("GET /v1/cards/{id}", checkDevice(h.get))
+	mux.HandleFunc("PATCH /v1/cards/{id}", checkDevice(h.update))
+	mux.HandleFunc("DELETE /v1/cards/{id}", checkDevice(h.delete))
 	// Public — recipients hitting the web-profile use this via web-profile's
 	// in-cluster fetch. Also useful for the direct integration tests.
 	mux.HandleFunc("GET /v1/c/{slug}", h.publicBySlug)
 	// Ownership check for photo-cdn: 204 if the caller may change this card.
-	mux.HandleFunc("GET /v1/c/{slug}/access", h.access)
+	mux.HandleFunc("GET /v1/c/{slug}/access", checkDevice(h.access))
 	// Mobile crash log sink — writes to slog so we can read in `kubectl logs`.
 	mux.HandleFunc("POST /v1/crash", h.crash)
 	// Anonymous reach analytics — web-profile + pass-signer fire-and-forget
@@ -348,7 +348,7 @@ func respondErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, ErrForbidden.Error())
 	case errors.Is(err, ErrNoAccount):
 		writeErr(w, http.StatusUnauthorized, ErrNoAccount.Error())
-	case errors.Is(err, ErrInvalidPatch), errors.Is(err, ErrImageAddress), errors.Is(err, ErrTooLong):
+	case errors.Is(err, ErrInvalidPatch), errors.Is(err, ErrImageAddress), errors.Is(err, ErrTooLong), errors.Is(err, ErrDeviceID):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	default:
 		// Database errors name tables and columns; keep them in the log.

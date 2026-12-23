@@ -20,6 +20,7 @@ var (
 	ErrInvalidPatch = errors.New("invalid patch")
 	ErrImageAddress = errors.New("photoUrl and brandLogoUrl must be https addresses")
 	ErrTooLong      = fmt.Errorf("a text of a card may have up to %d characters", maxText)
+	ErrDeviceID     = fmt.Errorf("a device id may have up to %d characters", maxDeviceID)
 	// ErrNoAccount means the account was deleted while its session was in use.
 	ErrNoAccount = errors.New("account no longer exists")
 

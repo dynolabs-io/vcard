@@ -13,6 +13,22 @@ import (
 // title taken from a LinkedIn headline, which has up to 220 characters.
 const maxText = 300
 
+// MaxSlug is the longest slug that can belong to a card: photo-cdn and
+// web-profile accept no longer one, and ours have 8 characters.
+const MaxSlug = 16
+
+// maxDeviceID is far above a real id: the app sends a UUID, Apple Wallet 32
+// characters.
+const maxDeviceID = 200
+
+// CheckDeviceID refuses an id that no device has.
+func CheckDeviceID(id string) error {
+	if utf8.RuneCountInString(id) > maxDeviceID {
+		return ErrDeviceID
+	}
+	return nil
+}
+
 type Social struct {
 	Kind string `json:"kind"`
 	URL  string `json:"url"`
@@ -39,9 +55,9 @@ type Card struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
-// Check refuses texts nobody could read and image addresses that are not
-// https: those are files on somebody's phone, or nothing a reader of the card
-// should open.
+// Check refuses texts nobody could read, ids no device has, and image
+// addresses that are not https: those are files on somebody's phone, or
+// nothing a reader of the card should open.
 func (c *Card) Check() error {
 	for _, s := range []string{c.Label, c.Name, c.Title, c.Company, c.Template, c.CustomColor, c.WalletStyle} {
 		if utf8.RuneCountInString(s) > maxText {
@@ -51,7 +67,7 @@ func (c *Card) Check() error {
 	if !validImage(c.PhotoURL) || !validImage(c.BrandLogoURL) {
 		return ErrImageAddress
 	}
-	return nil
+	return CheckDeviceID(c.DeviceID)
 }
 
 func validImage(address string) bool {

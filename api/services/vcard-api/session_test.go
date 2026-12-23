@@ -148,6 +148,42 @@ func TestCardLimits(t *testing.T) {
 	e.want(400, u, "PATCH", "/v1/cards/"+c.ID, list)
 }
 
+// The app sends a UUID, Apple Wallet 32 letters. An id of any length would end
+// up in an index, which takes 2,700 bytes.
+func TestDeviceIDLimit(t *testing.T) {
+	e := setup(t)
+	u := e.signIn("u")
+	fits, tooLong := strings.Repeat("é", 200), strings.Repeat("a", 201)
+	c := e.card(e.want(201, who{}, "POST", "/v1/cards", `{"name":"Ada","deviceId":"`+fits+`"}`))
+	e.want(200, who{device: fits}, "PATCH", "/v1/cards/"+c.ID, `{"title":"T"}`)
+	e.want(200, u, "POST", "/v1/cards/claim", `{"deviceId":"`+fits+`"}`)
+
+	e.want(400, who{}, "POST", "/v1/cards", `{"name":"Ada","deviceId":"`+tooLong+`"}`)
+	e.want(400, u, "POST", "/v1/cards", `{"name":"Ada","deviceId":"`+tooLong+`"}`)
+	e.want(400, u, "POST", "/v1/cards/claim", `{"deviceId":"`+tooLong+`"}`)
+	for _, w := range []who{{device: tooLong}, {device: tooLong, token: u.token}} {
+		e.want(400, w, "GET", "/v1/cards", ``)
+		e.want(400, w, "GET", "/v1/cards/"+c.ID, ``)
+		e.want(400, w, "PATCH", "/v1/cards/"+c.ID, `{"title":"X"}`)
+		e.want(400, w, "DELETE", "/v1/cards/"+c.ID, ``)
+		e.want(400, w, "GET", "/v1/c/"+c.Slug+"/access", ``)
+	}
+
+	serial := c.Slug + "-online"
+	for id, want := range map[string][3]int{strings.Repeat("a", 200): {201, 200, 200}, tooLong: {400, 400, 400}} {
+		path := "/v1/devices/" + id + "/registrations/pass"
+		for i, r := range [][2]string{{"POST", path + "/" + serial}, {"GET", path}, {"DELETE", path + "/" + serial}} {
+			req := httptest.NewRequest(r[0], r[1], strings.NewReader(`{"pushToken":"p"}`))
+			req.Header.Set("Authorization", "ApplePass "+walletToken(serial))
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			if rec.Code != want[i] {
+				t.Errorf("wallet %s with %d characters: %d, want %d", r[0], len(id), rec.Code, want[i])
+			}
+		}
+	}
+}
+
 func TestTwoFirstSignInsAtOnce(t *testing.T) {
 	e := setup(t)
 	for i := range 40 {

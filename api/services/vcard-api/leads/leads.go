@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
@@ -46,6 +47,11 @@ func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
 // Create stores a lead for an existing card: ErrNotFound otherwise.
 func (r *Repo) Create(ctx context.Context, l *Lead) error {
+	// Postgres writes the row before it looks for the card, and keeps the
+	// space of a refused one: a stranger could fill the disk with long slugs.
+	if len(l.TargetSlug) > cards.MaxSlug {
+		return ErrNotFound
+	}
 	const q = `
 		INSERT INTO leads (target_slug, from_name, from_email, from_phone, message)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''))

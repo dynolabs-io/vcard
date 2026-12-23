@@ -42,6 +42,17 @@ func (c Card) Public() Card {
 	return c
 }
 
+// checkDevice comes before every handler that reads DeviceHeader.
+func checkDevice(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := CheckDeviceID(r.Header.Get(DeviceHeader)); err != nil {
+			respondErr(w, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (h *Handlers) caller(r *http.Request) Caller {
 	return Caller{UserID: h.userID(r), DeviceID: r.Header.Get(DeviceHeader)}
 }

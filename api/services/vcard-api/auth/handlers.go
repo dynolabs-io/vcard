@@ -200,6 +200,10 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if err := cards.CheckDeviceID(req.DeviceID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	for _, c := range req.Conflicts {
 		if c.Local != nil && c.Winner != "remote" {
 			if err := c.Local.Check(); err != nil {

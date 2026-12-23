@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -202,6 +204,27 @@ func TestLeadLimits(t *testing.T) {
 	e.want(201, who{}, "POST", "/v1/leads", lead(strings.Repeat("ü", 2000), "Ada"))
 	e.want(400, who{}, "POST", "/v1/leads", lead(strings.Repeat("x", 2001), "Ada"))
 	e.want(400, who{}, "POST", "/v1/leads", lead("hi", strings.Repeat("x", 201)))
+}
+
+// Postgres writes a row before it checks the card, and keeps the space of a
+// refused one. So a slug no card can have must not get that far.
+func TestImpossibleSlugIsNotWritten(t *testing.T) {
+	e := setup(t)
+	u := e.signIn("u")
+	random := make([]byte, 400_000)
+	_, _ = rand.Read(random)
+	size := func() int {
+		return e.count(`SELECT pg_total_relation_size('leads') + pg_total_relation_size('scans')`)
+	}
+	before := size()
+	for _, slug := range []string{strings.Repeat("a", 17), hex.EncodeToString(random)} {
+		e.want(404, who{}, "POST", "/v1/leads", `{"targetSlug":"`+slug+`","fromEmail":"a@example.com"}`)
+		e.want(404, u, "POST", "/v1/scans", `{"targetSlug":"`+slug+`"}`)
+	}
+	if grown := size() - before; grown > 100_000 {
+		t.Errorf("refused requests left %d bytes behind", grown)
+	}
+	e.want(201, u, "POST", "/v1/scans", `{"targetSlug":"abcd2345"}`)
 }
 
 func TestWalletRegistrationNeedsACard(t *testing.T) {
