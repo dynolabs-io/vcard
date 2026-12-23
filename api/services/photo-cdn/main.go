@@ -25,7 +25,6 @@ import (
 
 	"github.com/dynolabs-io/api/shared/health"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 var version = "dev"
@@ -36,38 +35,16 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	endpoint := strings.TrimPrefix(strings.TrimPrefix(getenv("S3_ENDPOINT", "http://minio.dynolabs.svc:9000"), "http://"), "https://")
-	useSSL := strings.HasPrefix(getenv("S3_ENDPOINT", ""), "https://")
-	bucket := getenv("S3_BUCKET", "vcard-photos")
-	accessKey := getenv("S3_ACCESS_KEY", "dynolabs-admin")
-	secretKey := getenv("S3_SECRET_KEY", "")
-
-	mc, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-		Secure: useSSL,
-	})
+	photos, endpoint, ours, err := openStore()
 	if err != nil {
-		slog.Error("minio client init failed", "err", err)
+		slog.Error("photo-cdn does not start", "err", err)
 		os.Exit(1)
 	}
-
-	// Ensure bucket exists. The MinIO admin we mounted has full access.
-	bctx, bcancel := context.WithTimeout(context.Background(), 10*time.Second)
-	exists, err := mc.BucketExists(bctx, bucket)
-	bcancel()
-	if err != nil {
-		slog.Warn("bucket-exists check failed (will retry on first request)", "err", err)
-	} else if !exists {
-		mctx, mcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := mc.MakeBucket(mctx, bucket, minio.MakeBucketOptions{}); err != nil {
-			slog.Warn("create bucket failed", "bucket", bucket, "err", err)
-		} else {
-			slog.Info("bucket created", "bucket", bucket)
-		}
-		mcancel()
+	if ours {
+		photos.makeBucket()
 	}
 
-	mux := newMux(minioStore{mc, bucket},
+	mux := newMux(photos,
 		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
 		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
 
@@ -76,7 +53,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		slog.Info("photo-cdn listening", "addr", addr, "version", version, "bucket", bucket, "endpoint", endpoint)
+		slog.Info("photo-cdn listening", "addr", addr, "version", version, "bucket", photos.bucket, "endpoint", endpoint)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("listen failed", "err", err)
 			os.Exit(1)
@@ -102,6 +79,25 @@ type store interface {
 type minioStore struct {
 	mc     *minio.Client
 	bucket string
+}
+
+// makeBucket ensures the bucket exists. The MinIO admin we mounted has full
+// access.
+func (s minioStore) makeBucket() {
+	bctx, bcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	exists, err := s.mc.BucketExists(bctx, s.bucket)
+	bcancel()
+	if err != nil {
+		slog.Warn("bucket-exists check failed (will retry on first request)", "err", err)
+	} else if !exists {
+		mctx, mcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := s.mc.MakeBucket(mctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+			slog.Warn("create bucket failed", "bucket", s.bucket, "err", err)
+		} else {
+			slog.Info("bucket created", "bucket", s.bucket)
+		}
+		mcancel()
+	}
 }
 
 func (s minioStore) Put(ctx context.Context, key, contentType string, body []byte) error {
