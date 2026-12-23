@@ -11,7 +11,7 @@ import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
-import { deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
+import { changeCard, deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
@@ -25,6 +25,8 @@ let cachedUser: User | null = null;
 let deletionOpen = false;
 /** The last request to delete the account, until it is answered and this phone is cleaned up. */
 let deleting: Promise<unknown> = Promise.resolve();
+/** The session of a deleted account, from the moment this phone is being cleaned up. */
+let forgotten: string | null = null;
 const subscribers = new Set<(s: AuthState) => void>();
 
 export type AuthState = {
@@ -53,6 +55,9 @@ export function subscribe(fn: (s: AuthState) => void): () => void {
 
 export function getAuthSnapshot(): AuthState { return snapshot(); }
 
+/** What was made in this session must not be published any more. */
+export const accountDeleted = (token: string | null): boolean => !!token && token === forgotten;
+
 /** Wire the token provider so all api.* calls send Authorization. */
 export async function bootAuth(): Promise<void> {
   // Pull the persisted token + user (if any) into memory.
@@ -67,7 +72,10 @@ export async function bootAuth(): Promise<void> {
   }
   setAuthTokenProvider(
     async () => cachedToken,
-    async rejected => { if (rejected === cachedToken) await sessionRefused(); },
+    async rejected => {
+      await deleting; // its answer tells whether the account is gone
+      if (rejected === cachedToken) await sessionRefused();
+    },
   );
   notify();
   // Ask now. If the account answers it was not deleted, and the mark must go: a
@@ -265,6 +273,13 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
 export async function signOut(): Promise<void> {
   // First, while it is known who that was: the next one to sign in is somebody else.
   if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
+  // Perhaps the account is gone. What was made in it and never sent must not be
+  // published by itself: the user has to save it once more.
+  if (deletionOpen) {
+    for (const { id } of await listLocal()) {
+      await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
+    }
+  }
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
@@ -285,13 +300,6 @@ export function deleteAccount(): Promise<void> {
   return done;
 }
 
-/** For a card that was refused with 401: a deletion on its way may be the reason.
- *  Waits for its answer. True if it never came: the account may be gone. */
-export async function accountMayBeGone(): Promise<boolean> {
-  await deleting;
-  return deletionOpen;
-}
-
 async function askForDeletion(): Promise<void> {
   const sentBefore = deletionOpen;
   // Stored before the request: the app may be closed before the answer.
@@ -300,7 +308,8 @@ async function askForDeletion(): Promise<void> {
     await api.deleteAccount();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
-      if (sentBefore) return; // that one worked; sessionRefused has done the rest
+      if (cachedToken) await sessionRefused();
+      if (sentBefore) return; // that one worked
     } else {
       await setDeletionOpen(true).catch(() => {});
     }
@@ -311,6 +320,7 @@ async function askForDeletion(): Promise<void> {
 
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
+  forgotten = cachedToken;
   for (const c of await listLocal()) {
     // No slug: made in this account but never sent. Kept, it would be sent later.
     if (c.userId || !c.slug) await deleteLocal(c.id);

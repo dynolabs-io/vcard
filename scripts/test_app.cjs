@@ -1328,7 +1328,7 @@ test('delete account, answer lost, app started again: two requests are refused t
   assert.deepEqual(env.alerts.map(a => a.title), ['Account deleted']);
 });
 
-for (const [how, lost, left] of [['answered', false, []], ['answer lost', true, ['Never sent']]]) {
+for (const [how, lost] of [['answered', false], ['answer lost', true]]) {
   test(`account being deleted while a new card is sent, ${how}: the card is not published`, async () => {
     let go;
     const s = afterDeletion(c => c.method === 'DELETE' && new Promise((r, no) => { go = lost ? () => no(new TypeError('Network request failed')) : r; }));
@@ -1340,13 +1340,16 @@ for (const [how, lost, left] of [['answered', false, []], ['answer lost', true, 
     const gone = p.lib('auth').deleteAccount().catch(e => e.message);
     await comes('the deletion on the server', () => go);
     const list = p.lib('sync').listCardsRemoteOrLocal();
-    await comes('the refusal of the card', () => !p.signedIn()); // the deletion is not answered yet
+    await comes('the new card on the server', () => p.calls('POST').length);
+    await new Promise(r => { setTimeout(r, 30); });
+    assert.equal(p.signedIn(), true); // the deletion is not answered yet
     go();
     assert.equal(await gone, lost ? 'Network request failed' : undefined);
     const { notice } = await list;
     assert.deepEqual(s.published, []);
-    assert.deepEqual(p.cards().map(c => c.name), left);
-    assert.equal(!!notice, lost); // still on the phone: then the user is told that it is only there
+    assert.deepEqual(p.cards(), []);
+    assert.equal(notice, undefined);
+    assert.deepEqual(env.alerts.map(a => a.title), lost ? ['Account deleted'] : []);
     env.slow = 0; // openTab waits for a fast phone only; what is left would run into the next test
     await openTab('index');
     assert.deepEqual(s.published, []);
@@ -1370,6 +1373,148 @@ test('Cards tab open while the deletion ends: its cards leave the screen', async
   await new Promise(r => { setTimeout(r, 20); });
   await erased(p);
   assert.equal(shown(), 0);
+});
+
+const UNSENT = n => ({ ...DRAFT, id: `local-${n}`, name: `Unsent ${n}` });
+/** The Account tab after a tap on "Delete account", on a server that has done it. `s.go()` ends
+ *  the request: with the answer 204, or with none. `rest`: other requests, if not refused. */
+async function tapDelete({ lost, rest = () => undefined, ...stored }) {
+  const s = afterDeletion(settle);
+  const p = await phone({ signedIn: true, ...stored, server: async c => {
+    if (c.method !== 'DELETE') return (await rest(c)) ?? s.server(c);
+    await new Promise((r, no) => { s.go = lost ? () => no(new TypeError('Network request failed')) : r; });
+    return { status: 204 };
+  } });
+  env.slow = 2;
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await quiet();
+  button(screen(), 'Delete account').onPress();
+  const done = answer('Delete account');
+  await comes('the deletion on the server', () => s.go);
+  return { s, p, screen, end: () => { s.go(); return done; } };
+}
+const pause = ms => new Promise(r => { setTimeout(r, ms); });
+
+for (const lost of [false, true]) {
+  const how = lost ? 'its answer gets lost' : 'it is answered';
+  test(`account being deleted, ${how}, two unsent cards: neither is published`, async () => {
+    const { s, p, end } = await tapDelete({ lost, cards: [CARD, UNSENT(1), UNSENT(2)] });
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await pause(50);
+    await end();
+    await list;
+    await pause(20);
+    assert.deepEqual([s.published, p.cards(), p.signedIn()], [[], [], false]);
+  });
+
+  test(`account being deleted, ${how}, the Inbox is refused before the Cards tab opens: nothing is published`, async () => {
+    const { s, p, end } = await tapDelete({ lost, cards: [CARD, UNSENT(1)] });
+    const inbox = p.lib('api').api.scansInbox().catch(() => {});
+    await pause(20);
+    if (lost) await end();
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await pause(50);
+    if (!lost) await end();
+    await Promise.all([list, inbox]);
+    assert.deepEqual([s.published, p.cards(), p.signedIn()], [[], [], false]);
+  });
+}
+
+test('account being deleted, a request is refused, the app is closed before the answer: the next start finishes it', async () => {
+  const { s, p } = await tapDelete({ lost: true, cards: [CARD, UNSENT(1)], scans: [SCAN] });
+  void p.lib('sync').listCardsRemoteOrLocal();
+  await pause(50);
+  restart();
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await p.lib('auth').bootAuth();
+  await list;
+  await comes('the message', () => env.alerts.some(a => a.title === 'Account deleted'));
+  await erased(p);
+  assert.deepEqual(s.published, []);
+});
+
+test('delete account, answer lost, then "Sign out": what was never sent stays here and is not published until it is saved again', async () => {
+  const { s, p, screen, end } = await tapDelete({ lost: true, cards: [CARD, UNSENT(1)] });
+  assert.equal(button(screen(), 'Sign out').disabled, true); // while nobody knows
+  await end();
+  assert.ok(!button(screen(), 'Sign out').disabled);
+  await button(screen(), 'Sign out').onPress();
+  env.slow = 0;
+  await openTab('index');
+  assert.deepEqual(s.published, []);
+  assert.deepEqual(p.cards().map(c => c.name), ['Ada', 'Unsent 1']);
+  await rename(await edit('local-1'), 'Unsent 1', 'Mine');
+  await openTab('index');
+  assert.deepEqual(s.published.map(c => c.name), ['Mine']);
+});
+
+test('delete account, answer lost while a request is refused: a later 401 of the next account erases nothing of it', async () => {
+  let expired = false;
+  const { p, end } = await tapDelete({ lost: true, cards: [CARD], rest: c => {
+    if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id: 'u2' } } };
+    if (c.url.endsWith('/v1/cards/claim')) return { body: { claimed: [], userCards: [{ ...CARD, id: 'n1', slug: 'new', userId: 'u2' }] } };
+    if (c.headers.Authorization === 'Bearer tok2') return expired ? { status: 401 } : { body: [] };
+  } });
+  const inbox = p.lib('api').api.scansInbox().catch(() => {});
+  await pause(20);
+  await end();
+  await inbox;
+  const told = env.alerts.length;
+  await p.lib('auth').signInWithApple();
+  expired = true;
+  await p.lib('api').api.scansInbox().catch(() => {});
+  assert.deepEqual(p.cards().map(c => c.slug), ['new']);
+  assert.equal(env.alerts.length, told);
+});
+
+test('delete account, answer lost, the phone is cleaned up at the next start and the list then fails: the Cards tab stays empty', async () => {
+  const p = await phone({ signedIn: true, cards: LOCAL.slice(0, 3), server: async c => {
+    if (c.url.endsWith('/v1/cards')) { await pause(100); return unreachable(); }
+    return { status: 401 };
+  } });
+  env.keychain.set('dynolabs.session.deletion', '1');
+  restart();
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/index.tsx')).default);
+  const shown = () => nodes(screen()).find(n => n.type === 'FlatList')?.props.data.length ?? 0;
+  shown();
+  await p.lib('auth').bootAuth();
+  await comes('the message', () => env.alerts.length);
+  await pause(150);
+  await erased(p);
+  assert.equal(shown(), 0);
+});
+
+for (const [how, reply] of [['gets no answer', unreachable], ['is answered', () => ({ body: CARD })]]) {
+  test(`the account is deleted while an edit is on its way, and that ${how}: the card does not come back`, async () => {
+    let go;
+    const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
+      if (c.method === 'DELETE') return { status: 204 };
+      await new Promise(r => { go = r; });
+      return reply();
+    } });
+    const saved = p.lib('sync').updateCardSynced({ ...CARD, name: 'Eve' }, CARD).catch(e => e);
+    await comes('the edit on the server', () => go);
+    await p.lib('auth').deleteAccount();
+    go();
+    await saved;
+    assert.deepEqual(p.cards(), []);
+  });
+}
+
+test('a card is saved in the form while the phone is cleaned up after a deletion: not published', async () => {
+  for (let at = 0; at < 60; at += 4) {
+    const s = afterDeletion(settle);
+    const p = await phone({ signedIn: true, cards: LOCAL.slice(0, 3), scans: [SCAN], server: c => (c.method === 'DELETE' ? { status: 204 } : s.server(c)) });
+    env.slow = 2;
+    const gone = p.lib('auth').deleteAccount();
+    await comes('the deletion on the server', () => p.calls('DELETE').length);
+    await pause(at);
+    const before = p.signedIn(); // after that it is a card of this phone
+    await p.lib('sync').createCardSynced(DRAFT).catch(() => {});
+    await gone;
+    if (before) assert.deepEqual([s.published, p.cards()], [[], []], `saved after ${at} ms`);
+  }
 });
 
 test('delete account, the request got lost: the account is still there, a much later 401 erases nothing', async () => {

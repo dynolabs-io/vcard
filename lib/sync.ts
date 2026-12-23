@@ -3,7 +3,7 @@
 // we refresh the local cache.
 
 import { api, ApiError } from './api';
-import { accountMayBeGone } from './auth';
+import { accountDeleted, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
 import { uploadPhoto } from './photo';
 import { changeCard, getCard, listCards as listLocal, saveCard as saveLocal, deleteCard as deleteLocal } from './storage';
@@ -18,12 +18,13 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // ALWAYS start from local cards so an offline-created card (saved when
   // the API was unreachable) doesn't disappear once the API comes back.
   // Then merge any new server cards that we don't already have locally.
+  const { token } = getAuthSnapshot();
   const local = await listLocal();
   let remote: Card[];
   try {
     remote = await api.listCards();
   } catch {
-    return { cards: local, source: 'local' };
+    return { cards: await listLocal(), source: 'local' }; // some may have left the phone since
   }
   // A card without a slug never reached the server, or the answer got lost.
   // In the second case the server has its twin: take that, else send the card.
@@ -32,7 +33,7 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
     const card = await getCard(id); // it may have changed since
     if (!card || card.slug || card.refused) continue;
     const at = remote.findIndex(r => sameDetails(r, card));
-    const reason = (await send(card, at < 0 ? undefined : remote.splice(at, 1)[0])).refused;
+    const reason = (await send(card, token, at < 0 ? undefined : remote.splice(at, 1)[0])).refused;
     if (reason && await changeCard(id, now => (now.refused ? undefined : { ...now, refused: reason }))) {
       refused.push(`"${card.name}" is on this phone only. ${reason} Edit the card and save it to send it again.`);
     }
@@ -61,9 +62,10 @@ export async function createCardSynced(input: Card): Promise<Card> {
   // API is unreachable. Generate a stable id if the input doesn't have
   // one (emptyCard sets id=''). A card the server did not take is sent
   // again when the Cards tab opens.
+  const { token } = getAuthSnapshot();
   const card: Card = { ...input, id: input.id || freshId(), createdAt: Date.now(), updatedAt: Date.now() };
   await saveLocal(card);
-  const saved = await send(card);
+  const saved = await send(card, token);
   if (saved.refused) {
     await deleteLocal(card.id);
     throw new Error(saved.refused);
@@ -75,12 +77,13 @@ export async function createCardSynced(input: Card): Promise<Card> {
 const sent = new Map<string, Promise<Card>>();
 
 /** Put a card of this phone on the server, or take its twin from there: once,
- *  also when two callers ask. Gives the card back as it was if the server did
- *  not answer, and with the reason in `refused` if it will never take it. */
-function send(card: Card, twin?: Card): Promise<Card> {
+ *  also when two callers ask. `madeIn` is the session it was made in. Gives the
+ *  card back as it was if the server did not answer, and with the reason in
+ *  `refused` if it will never take it. */
+function send(card: Card, madeIn: string | null, twin?: Card): Promise<Card> {
   let answer = sent.get(card.id);
   if (!answer) {
-    answer = (twin ? replaceLocal(card, twin) : create(card)).catch(e => {
+    answer = (twin ? replaceLocal(card, twin) : create(card, madeIn)).catch(e => {
       sent.delete(card.id);
       const never = e instanceof ApiError && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
       return never ? { ...card, refused: e.status === 401 ? refusal(e) : NOT_ACCEPTED } : card;
@@ -90,7 +93,7 @@ function send(card: Card, twin?: Card): Promise<Card> {
   return answer;
 }
 
-async function create(card: Card): Promise<Card> {
+async function create(card: Card, madeIn: string | null): Promise<Card> {
   const body = {
     ...card,
     id: undefined as unknown as string, // the server gives id and slug
@@ -99,10 +102,13 @@ async function create(card: Card): Promise<Card> {
   };
   // 401: the account behind the session is gone and the app has just signed
   // itself out. The card then belongs to this device, like any other, unless the
-  // user has deleted that account: then the card has left the phone with it, or
-  // it stays here unsent because nobody knows whether the deletion worked.
-  const saved = await api.createCard(body).catch(async e => {
-    if (e instanceof ApiError && e.status === 401 && !(await accountMayBeGone()) && await getCard(card.id)) return api.createCard(body);
+  // user has deleted that account: then the card has left the phone with it.
+  const post = async () => {
+    if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
+    return api.createCard(body);
+  };
+  const saved = await post().catch(async e => {
+    if (e instanceof ApiError && e.status === 401 && await getCard(card.id)) return post();
     throw e;
   });
   return replaceLocal(card, saved);

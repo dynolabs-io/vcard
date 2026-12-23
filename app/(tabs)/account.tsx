@@ -188,7 +188,7 @@ export default function AccountScreen() {
 
         {state.signedIn && (
           <View>
-            <Pressable onPress={signOut} style={styles.signOut}>
+            <Pressable onPress={signOut} disabled={busy} style={[styles.signOut, busy && styles.btnDisabled]}>
               <Text style={styles.signOutText}>Sign out</Text>
             </Pressable>
             <Pressable
