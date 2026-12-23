@@ -341,21 +341,8 @@ func (s *server) mux() *http.ServeMux {
 		// Fetch brand logo + profile photo BEFORE buildPass so the QR
 		// vCard can embed a small JPEG thumbnail of the photo (iOS Camera
 		// only saves embedded photos from a scanned QR, not remote URIs).
-		var brandLogoBytes, photoBytes []byte
-		if c.BrandLogoURL != "" && strings.HasPrefix(c.BrandLogoURL, "http") {
-			if b, err := fetchThumbnail(r.Context(), c.BrandLogoURL); err == nil && len(b) > 0 {
-				brandLogoBytes = b
-			} else if err != nil {
-				slog.Warn("brand logo fetch failed", "err", err, "url", c.BrandLogoURL)
-			}
-		}
-		if c.PhotoURL != "" && strings.HasPrefix(c.PhotoURL, "http") {
-			if p, err := fetchThumbnail(r.Context(), c.PhotoURL); err == nil && len(p) > 0 {
-				photoBytes = p
-			} else if err != nil {
-				slog.Warn("photo fetch failed", "err", err, "url", c.PhotoURL)
-			}
-		}
+		pictures := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
+		photoBytes, brandLogoBytes := pictures[0], pictures[1]
 
 		pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
 		if s.walletToken != "" {
@@ -421,15 +408,11 @@ func (s *server) mux() *http.ServeMux {
 		// pixels rendered), and the .vcf response is still tiny by web
 		// standards.
 		var photoEmbed []byte
-		if c.PhotoURL != "" && strings.HasPrefix(c.PhotoURL, "http") {
-			if raw, err := fetchThumbnail(r.Context(), c.PhotoURL); err == nil && len(raw) > 0 {
-				if enc, err := reencodeJPEG(raw, 512, 70); err == nil {
-					photoEmbed = enc
-				} else {
-					slog.Warn("vcf photo reencode failed", "err", err)
-				}
-			} else if err != nil {
-				slog.Warn("vcf photo fetch failed", "err", err, "url", c.PhotoURL)
+		if raw := fetchPictures(r.Context(), c.PhotoURL)[0]; raw != nil {
+			if enc, err := reencodeJPEG(raw, 512, 70); err == nil {
+				photoEmbed = enc
+			} else {
+				slog.Warn("vcf photo reencode failed", "err", err)
 			}
 		}
 		body := buildVCardWithEmbeddedPhoto(c, s.webBase, photoEmbed)
@@ -942,35 +925,6 @@ func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
 			})
 		}
 	}
-}
-
-// fetchThumbnail downloads the user's profile photo for embedding in the
-// pass bundle. Best-effort — if it fails, the pass still generates but
-// without the thumbnail. The photo-cdn returns the source bytes; we pass
-// them through (PNG container preferred for thumbnail.png filename, but
-// JPG inside a .png file works too — Wallet auto-detects).
-//
-// The URL comes from the card, so any user can choose it: see imageClient.
-func fetchThumbnail(ctx context.Context, url string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	if req.URL.Scheme != "https" {
-		return nil, fmt.Errorf("refusing %q image URL", req.URL.Scheme)
-	}
-	res, err := imageClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("photo-cdn %d", res.StatusCode)
-	}
-	// Cap at 500KB — Wallet rejects passes over ~640KB total.
-	return io.ReadAll(io.LimitReader(res.Body, 500*1024))
 }
 
 // errNoCard means vcard-api answered and has no such card.
