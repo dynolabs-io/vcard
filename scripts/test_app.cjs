@@ -36,16 +36,27 @@ const hook = init => {
   if (!(i in state)) state[i] = init();
   return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v; }];
 };
+/** iOS asks the user: `answer` is what they tap, undefined if they were asked before and said no. */
+const permission = (what, answer) => ({
+  get: async () => ({ granted: false, status: 'undetermined', canAskAgain: env[answer] !== undefined }),
+  request: async () => { env.asked.push(what); return { granted: env[answer], status: env[answer] ? 'granted' : 'denied' }; },
+});
+const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
 const stubs = {
   react: {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
     useRef: init => hook(() => ({ current: init }))[0],
     useEffect: fn => { hook(() => { queueMicrotask(fn); }); },
     useCallback: fn => fn,
+    useMemo: fn => fn(),
   },
   'react/jsx-runtime': { jsx: element, jsxs: element, Fragment: 'Fragment' },
   'react-native': named({
-    Alert: { alert: (title, text, buttons) => { env.alerts.push({ title, text, buttons }); } },
+    Alert: {
+      alert: (title, text, buttons) => { env.alerts.push({ title, text, buttons }); },
+      prompt: (title, text, buttons) => { buttons.at(-1).onPress(env.typed); },
+    },
+    AppState: { addEventListener: (_, fn) => { env.app.add(fn); return { remove: () => env.app.delete(fn) }; } },
     Keyboard: { dismiss() {} },
     Platform: { OS: 'ios' },
     StyleSheet: { create: s => s, hairlineWidth: 1 },
@@ -57,15 +68,39 @@ const stubs = {
   'expo-symbols': named({}),
   'expo-router': {
     useLocalSearchParams: () => env.params,
-    useRouter: () => ({ back: () => { env.left = true; }, dismissAll() {} }),
-    useFocusEffect: fn => { hook(() => { queueMicrotask(fn); }); },
+    useRouter: () => ({ back: () => { env.left = true; }, dismissAll() {}, replace: to => { env.went = to; } }),
+    useFocusEffect: fn => { hook(() => { queueMicrotask(() => { env.blur = fn(); }); }); },
+    Stack: { Screen: 'Screen' },
   },
-  'expo-constants': { __esModule: true, default: { expoConfig: { extra: { apiBase: API, cdnBase: CDN, webBase: 'https://web.test' } } } },
+  'expo-camera': { CameraView: 'CameraView', useCameraPermissions: () => [{ granted: true }, () => {}] },
+  'expo-location': {
+    Accuracy: {}, getForegroundPermissionsAsync: place.get, requestForegroundPermissionsAsync: place.request,
+    getCurrentPositionAsync: async () => ({ coords: { latitude: 1, longitude: 2 } }), reverseGeocodeAsync: async () => [{ city: 'London' }],
+  },
+  'expo-calendar': {
+    EntityTypes: {}, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
+    getCalendarsAsync: async () => [{ id: 'cal' }], getEventsAsync: async () => [{ title: 'Fair', startDate: 0, endDate: 0 }],
+  },
+  'expo-contacts': {
+    Fields: {}, ContactTypes: { Person: 'person' },
+    getPermissionsAsync: async () => ({ status: 'granted' }),
+    getContactsAsync: async () => ({ data: env.contacts }),
+    getContactByIdAsync: async id => env.contacts.find(c => c.id === id),
+    // As iOS: a field that is not named stays, a list is replaced as a whole.
+    updateContactAsync: async c => { env.contactWrites.push(c); Object.assign(env.contacts.find(x => x.id === c.id), c); },
+  },
+  'expo-image-picker': {
+    MediaTypeOptions: {}, requestMediaLibraryPermissionsAsync: async () => ({}),
+    launchImageLibraryAsync: async () => ({ assets: [{ uri: 'file:///picked.jpg' }] }),
+  },
+  'expo-image-manipulator': { SaveFormat: {}, manipulateAsync: async () => ({ uri: 'file:///cropped.jpg', width: 9, height: 9 }) },
+  'react-native-qrcode-svg': { __esModule: true, default: 'QRCode' },
+  'expo-constants': { __esModule: true, default: { platform: { ios: { buildNumber: '77' } }, expoConfig: { version: '1.2.3', extra: { apiBase: API, cdnBase: CDN, webBase: 'https://web.test' } } } },
   'expo-modules-core': { uuid: { v4: () => NATIVE_ID } },
   'expo-apple-authentication': {
     isAvailableAsync: async () => true, signInAsync: async () => ({ identityToken: 'apple' }), AppleAuthenticationScope: {},
   },
-  'expo-web-browser': {},
+  'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'success', url: 'dynolabs-vcard://oauth/linkedin?code=ab' }) },
   'expo-secure-store': {
     getItemAsync: async k => env.keychain.get(k) ?? null,
     setItemAsync: async (k, v) => { env.keychain.set(k, v); },
@@ -77,7 +112,7 @@ const stubs = {
     removeItem: async k => { env.storage.delete(k); },
   } },
   'expo-file-system': { Paths: { cache: 'cache' }, File: class { constructor(dir, name) { this.uri = `file:///${dir}/${name}`; } create() {} write() {} } },
-  'expo-sharing': { shareAsync: async () => {} },
+  'expo-sharing': { shareAsync: async uri => { if (env.shareFails) throw new Error(`The file "${uri}" could not be opened`); } },
   '@/components/CropScreen': named({}),
   '@/components/CardView': named({}),
 };
@@ -97,7 +132,10 @@ function restart() {
 /** A phone with these cards, a server that answers through `server`. */
 async function phone({ cards = [], scans = [], signedIn = false, deviceId = 'dev-1', server = () => ({}) } = {}) {
   restart();
-  env = { alerts: [], calls: [], params: {}, left: false, logged: '', storage: new Map(), keychain: new Map() };
+  env = {
+    alerts: [], calls: [], params: {}, left: false, logged: '', storage: new Map(), keychain: new Map(),
+    app: new Set(), asked: [], contacts: [], contactWrites: [],
+  };
   if (deviceId) env.storage.set('device.id', deviceId);
   env.storage.set('cards.v1', JSON.stringify(cards));
   env.storage.set('dynolabs.scans.v1', JSON.stringify(scans));
@@ -141,6 +179,10 @@ const button = (tree, label) => {
 };
 const answer = async label => { await env.alerts.at(-1).buttons.find(b => b.text === label).onPress(); };
 
+/** The card on the Cards tab. */
+const cardView = (card, onSend) => mount(() => require(path.join(ROOT, 'components/CardView.tsx'))
+  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 390, onSend }))();
+
 /** Opens the edit screen of a card the way the router does. */
 async function edit(id) {
   env.params = { id };
@@ -149,8 +191,9 @@ async function edit(id) {
   await settle();
   return mount(() => { const own = frame; const el = screen(); frame = own; return el.type(el.props); });
 }
+const input = (form, value) => nodes(form()).find(n => n.type === 'TextInput' && n.props.value === value)?.props;
 async function rename(form, from, to) {
-  nodes(form()).find(n => n.type === 'TextInput' && n.props.value === from).props.onChangeText(to);
+  input(form, from).onChangeText(to);
   await button(form(), 'Save changes').onPress();
 }
 
@@ -262,6 +305,62 @@ test('failed upload: no file: address leaves the phone, the rest is saved, the u
   assert.equal(p.cards()[0].name, 'Eve');
   assert.match(env.alerts.at(-1)?.text ?? '', /picture/);
 });
+
+test('a new picture goes up with Save, not when it is chosen: Cancel changes nothing for others', async () => {
+  const p = await phone({ cards: [CARD], server: c => (c.method === 'POST' ? { status: 201, body: { url: `${CDN}/p/abc` } } : patched(c)) });
+  const form = await edit('c1');
+  button(form(), 'Change photo').onPress();
+  await answer('Choose from library');
+  await nodes(form()).find(n => n.type === 'CropScreen').props.onDone({});
+  assert.deepEqual(p.calls('POST'), []);
+  await button(form(), 'Save changes').onPress();
+  assert.deepEqual(p.calls('POST').map(c => c.url), [`${CDN}/p/abc`]);
+  assert.match(p.cards()[0].photoUrl, /^https:.*v=/);
+});
+
+const DEAD = 'https://logo.clearbit.com/engines.example';
+
+test('a logo address at the service that no longer exists: no picture on the screen, gone with the next Save', async () => {
+  const p = await phone({ cards: [{ ...CARD, brandLogoUrl: DEAD }], server: patched });
+  const [card] = await p.lib('storage').listCards();
+  assert.doesNotMatch(JSON.stringify(nodes(cardView(card)).map(n => n.props.source ?? '')), /clearbit/);
+  const form = await edit('c1');
+  assert.doesNotMatch(JSON.stringify(nodes(form()).map(n => n.props.source ?? '')), /clearbit/);
+  await button(form(), 'Save changes').onPress();
+  assert.equal(p.calls('PATCH')[0].body.brandLogoUrl, null);
+});
+
+// ── LinkedIn on the form ─────────────────────────────────────────────
+
+test('import from LinkedIn: the link is in the form, no e-mail domain goes to a logo service', async () => {
+  const p = await phone({ cards: [{ ...CARD, brandLogoUrl: undefined }], server: c => (c.url.includes('/authorize') ? { body: { url: 'https://linkedin.test' } }
+    : c.url.includes('/result') ? { body: { sub: '1', name: 'Ada', email: 'ada@engines.example' } }
+      : c.url.endsWith('/v1/enrich/linkedin') ? { body: { company: 'Engines', companyDomain: 'engines.example', linkedinUrl: 'https://www.linkedin.com/in/ada' } }
+        : patched(c)) });
+  env.typed = 'https://www.linkedin.com/in/ada';
+  const form = await edit('c1');
+  await button(form(), 'Import from LinkedIn').onPress();
+  await button(form(), 'Save changes').onPress();
+  const { body } = p.calls('PATCH')[0];
+  assert.equal(body.company, 'Engines');
+  assert.deepEqual(body.socials, [{ kind: 'linkedin', url: 'https://www.linkedin.com/in/ada' }]);
+  assert.doesNotMatch(JSON.stringify(p.cards()) + JSON.stringify(body), /clearbit/);
+  assert.ok(input(form, 'https://www.linkedin.com/in/ada'), 'the link is not in the form');
+});
+
+for (const [typed, saved] of [['', undefined], ['  ', undefined], ['linkedin.com/in/eve/', 'https://www.linkedin.com/in/eve'], ['eve', 'https://www.linkedin.com/in/eve'],
+  ['linkedin.com/company/x', 'https://linkedin.com/company/x'], ['https://de.linkedin.com/in/eve', 'https://de.linkedin.com/in/eve']]) {
+  test(`LinkedIn link changed to "${typed}": saved as ${saved}, the other links stay`, async () => {
+    const site = { kind: 'website', url: 'https://ada.example' }, link = { kind: 'linkedin', url: 'https://www.linkedin.com/in/ada' };
+    const p = await phone({ cards: [{ ...CARD, socials: [link, site] }], server: patched });
+    const form = await edit('c1');
+    const field = input(form, link.url);
+    assert.ok(field, 'the link is not in the form');
+    field.onChangeText(typed);
+    await button(form(), 'Save changes').onPress();
+    assert.deepEqual(p.calls('PATCH')[0].body.socials, saved ? [site, { kind: 'linkedin', url: saved }] : [site]);
+  });
+}
 
 test('merge: the version of this phone is sent without its file: addresses and its times', async () => {
   const p = await phone({ signedIn: true, server: () => ({ body: { userCards: [] } }) });
@@ -477,6 +576,43 @@ test('offline card refused later: told once, kept, sent again only after an edit
   assert.equal(p.cards()[0].refused, undefined);
 });
 
+const appState = async s => { for (const fn of env.app) fn(s); await quiet(); };
+const list = screen => nodes(screen()).find(n => n.type === 'FlatList').props;
+for (const [how, wake] of [
+  ['the app comes back to the front', () => appState('active')],
+  ['a tap on "syncing"', async screen => { list(screen).renderItem({ item: list(screen).data[0] }).props.onSend(); await quiet(); }],
+]) {
+  test(`Cards tab open, ${how}: a card made offline is sent; nothing is asked after the tab was left`, async () => {
+    const { cards, server } = memory();
+    let online = false;
+    const p = await phone({ server: c => (online ? server(c) : unreachable()) });
+    await p.lib('sync').createCardSynced(DRAFT);
+    const screen = mount(require(path.join(ROOT, 'app/(tabs)/index.tsx')).default);
+    screen();
+    await quiet();
+    online = true;
+    await appState('background');
+    assert.equal(cards.length, 0);
+    await wake(screen);
+    assert.equal(cards.length, 1);
+    assert.equal(list(screen).data[0].slug, 's1');
+    env.blur();
+    const before = env.calls.length;
+    await appState('active');
+    assert.equal(env.calls.length, before);
+  });
+}
+
+test('"syncing" can be tapped to send the card now, "not sent" waits for an edit', async () => {
+  await phone();
+  let taps = 0;
+  const wallet = card => nodes(cardView(card, () => { taps++; })).find(n => n.props.testID === 'card-action-wallet').props;
+  assert.ok(!wallet(DRAFT).disabled, 'the button is off');
+  wallet(DRAFT).onPress();
+  assert.equal(taps, 1);
+  assert.equal(wallet({ ...DRAFT, refused: 'No.' }).disabled, true);
+});
+
 for (const status of [408, 429, 500]) {
   test(`new card, ${status}: kept and sent again later`, async () => {
     const { cards, server } = memory();
@@ -496,6 +632,236 @@ test('sharing a card writes no contact details into the log', async () => {
   await p.lib('share').shareVCard({ ...DRAFT, name: 'Ada Lovelace', company: 'Engines', emails: ['ada@example.com'], phones: ['+15550100'] });
   assert.match(env.logged, /share-vcard/);
   assert.doesNotMatch(env.logged, /Ada|Engines|example\.com|5550100/);
+});
+
+test('a share that fails does not write the name of the card into the log', async () => {
+  await phone();
+  env.shareFails = true;
+  const card = { ...DRAFT, name: 'Ada Lovelace' };
+  nodes(cardView(card)).find(n => n.props.testID === 'card-action-share').props.onPress();
+  await answer('Share as vCard');
+  await quiet();
+  assert.equal(env.alerts.at(-1).title, 'Share failed');
+  assert.match(env.logged, /could not be opened/);
+  assert.doesNotMatch(env.logged, /Ada|Lovelace/);
+  const failed = Object.assign(new Error('no space'), { stack: 'at write\nAda_Lovelace.png:1' });
+  await require(path.join(ROOT, 'lib/telemetry.ts')).trace('share-qr', {}, async () => { throw failed; }).catch(() => {});
+  assert.match(env.logged, /share-qr.*no space/);
+  assert.doesNotMatch(env.logged, /Ada|Lovelace/);
+});
+
+// ── Scanned contacts ─────────────────────────────────────────────────
+
+/** Holds the camera over a QR code and returns what the next screen gets. */
+async function scanCode(data) {
+  const screen = mount(require(path.join(ROOT, 'app/scan.tsx')).default);
+  await nodes(screen()).find(n => n.type === 'CameraView').props.onBarcodeScanned({ data });
+  return env.went?.params;
+}
+
+test('scan of a card whose photo was removed: no photo', async () => {
+  await phone({ server: () => ({ body: { ...CARD, photoUrl: undefined } }) });
+  const got = await scanCode('https://web.test/c/abc');
+  assert.equal(got.slug, 'abc');
+  assert.equal(got.photoUrl, '');
+});
+
+const VCARD = 'BEGIN:VCARD\r\nFN:Third Party\r\n';
+for (const [what, data, slug] of [
+  ['our card page', 'https://web.test/c/abc', 'abc'],
+  ['our QR code', 'https://api.test/v/abc', 'abc'],
+  ['a contact with our card page', `${VCARD}URL;TYPE=WORK:https://web.test/c/abc\r\nEND:VCARD`, 'abc'],
+  ['a contact with a page elsewhere', `${VCARD}URL:https://elsewhere.test/c/abc\r\nEND:VCARD`, ''],
+  ['a page elsewhere', 'https://elsewhere.test/c/abc', undefined],
+  ['a page elsewhere that names ours', 'https://elsewhere.test/?u=https://web.test/c/abc', undefined],
+]) {
+  test(`scan of ${what}: card code ${slug}`, async () => {
+    const p = await phone({ server: () => ({ body: CARD }) });
+    assert.equal((await scanCode(data))?.slug, slug);
+    if (!slug) assert.deepEqual(p.calls('GET'), []);
+  });
+}
+
+for (const [location, asked, shown] of [[false, ['place', 'calendar'], []], [undefined, ['calendar'], []], [true, ['place', 'calendar'], ['London']]]) {
+  test(`location ${location ? 'allowed' : location === false ? 'refused' : 'refused earlier'}: the calendar is asked for all the same`, async () => {
+    await phone();
+    Object.assign(env, { mayLocate: location, mayRead: true });
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    screen();
+    await quiet();
+    assert.deepEqual(env.asked, asked);
+    const texts = nodes(screen()).filter(n => n.type === 'Text').map(text);
+    for (const t of ['Fair', ...shown]) assert.ok(texts.includes(t), `"${t}" is not on the screen`);
+  });
+}
+
+const NEW_SCAN = { targetSlug: 'other', cardSnapshot: { name: 'Third Party' }, notes: '', tags: [], scannedAt: '2026-01-01T00:00:00Z' };
+/** The scans of one or more accounts on a server: `scans` is id -> [account, what was sent]. */
+function scanServer() {
+  const s = { online: true, scans: new Map(), hold: undefined };
+  s.server = async c => {
+    if (!s.online) unreachable();
+    if (c.url.endsWith('/v1/auth/apple')) return { body: { token: s.account, user: { id: s.account } } };
+    if (c.url.endsWith('/v1/cards')) return { body: [] };
+    if (!c.url.includes('/v1/scans')) return { body: {} };
+    const account = c.headers.Authorization === 'Bearer tok' ? 'u1' : c.headers.Authorization?.slice(7);
+    const id = c.url.split('/v1/scans/')[1];
+    if (c.method === 'POST') s.scans.set(`r${s.scans.size + 1}`, [account, c.body]);
+    const answer = c.method === 'POST' ? { status: 201, body: { id: `r${s.scans.size}` } }
+      : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b })) }
+        : { status: s.scans.get(id)?.[0] === account && s.scans.delete(id) ? 204 : 404 };
+    await s.hold?.(c);
+    return answer;
+  };
+  return s;
+}
+const openTab = async name => { const screen = mount(require(path.join(ROOT, `app/(tabs)/${name}.tsx`)).default); screen(); await quiet(); return screen; };
+
+test('a contact that is no card of ours is never sent', async () => {
+  const p = await phone({ signedIn: true, server: scanServer().server });
+  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: '' });
+  await openTab('scanned');
+  assert.deepEqual(p.calls('POST'), []);
+  assert.equal((await p.lib('scans').listScans()).length, 1);
+});
+
+for (const reveal of [true, false]) {
+  test(`scan without a connection, reveal ${reveal}: sent later, as it was`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: true, server: s.server });
+    s.online = false;
+    await p.lib('scans').createScan({ ...NEW_SCAN, reveal });
+    s.online = true;
+    await openTab('scanned');
+    await openTab('scanned');
+    assert.deepEqual([...s.scans.values()].map(([, b]) => b.reveal), [reveal]);
+  });
+}
+
+for (const [made, account, reveal] of [['in the account u1', 'u1', true], ['in the account u1', 'u2', false], ['signed out', 'u2', true]]) {
+  test(`"Reveal me" on a scan made ${made}, then ${account} signs in: name shown ${reveal}`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: made !== 'signed out', server: s.server });
+    s.online = false;
+    await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+    await p.lib('auth').signOut();
+    s.online = true;
+    s.account = account;
+    await p.lib('auth').signInWithApple();
+    assert.deepEqual([...s.scans.values()].map(([a, b]) => [a, b.reveal]), [[account, reveal]]);
+  });
+}
+
+for (const tab of ['scanned', 'index']) {
+  test(`scan deleted without a connection: gone on the server when the tab "${tab}" opens after a restart`, async () => {
+    const s = scanServer();
+    const p = await phone({ signedIn: true, server: s.server });
+    const { id } = await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+    s.online = false;
+    await p.lib('scans').deleteScan(id);
+    assert.equal(s.scans.size, 1);
+    s.online = true;
+    restart();
+    const opened = openTab(tab); // the tab is there before the root layout has booted
+    if (tab === 'scanned') await opened;
+    await p.lib('auth').bootAuth();
+    await opened;
+    if (tab === 'scanned') await openTab(tab);
+    await quiet();
+    assert.equal(s.scans.size, 0);
+    assert.deepEqual(await p.lib('scans').listScans(), []);
+    const before = p.calls('DELETE').length;
+    await openTab('scanned');
+    assert.equal(p.calls('DELETE').length, before);
+  });
+}
+
+test('scan deleted after signing out: gone on the server when that account signs in, another one does not end it', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  const { id } = await p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+  await p.lib('auth').signOut();
+  await p.lib('scans').deleteScan(id);
+  for (const account of ['u2', 'u1']) {
+    assert.equal(s.scans.size, 1);
+    s.account = account;
+    await p.lib('auth').signInWithApple();
+    if (account === 'u2') await p.lib('auth').signOut();
+  }
+  assert.equal(s.scans.size, 0);
+  assert.deepEqual(await p.lib('scans').listScans(), []);
+});
+
+test('scan deleted while it is being sent: neither here nor on the server', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  let go;
+  s.hold = c => c.method === 'POST' && new Promise(r => { go = r; });
+  const saved = p.lib('scans').createScan({ ...NEW_SCAN, reveal: true });
+  await quiet();
+  await p.lib('scans').deleteScan((await p.lib('scans').listScans())[0].id);
+  go();
+  await saved;
+  assert.equal(s.scans.size, 0);
+  assert.deepEqual(await p.lib('scans').listScans(), []);
+});
+
+test('scan deleted while the list is on its way: it does not come back', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  const { id } = await p.lib('scans').createScan(NEW_SCAN);
+  let go;
+  s.hold = c => c.method === 'GET' && new Promise(r => { go = r; });
+  const pull = p.lib('scans').pullServerScans();
+  await quiet();
+  await p.lib('scans').deleteScan(id);
+  go();
+  await pull;
+  assert.deepEqual(await p.lib('scans').listScans(), []);
+});
+
+test('two screens send the same scan at the same time: it is there once, also when the list was faster', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  s.online = false;
+  await p.lib('scans').createScan(NEW_SCAN);
+  s.online = true;
+  const answers = [];
+  s.hold = c => c.method === 'POST' && new Promise(r => { answers.push(r); });
+  const pushes = [p.lib('scans').pushLocalScans(), p.lib('scans').pushLocalScans()];
+  await quiet();
+  await p.lib('scans').pullServerScans();
+  for (const go of answers) go();
+  await Promise.all(pushes);
+  assert.equal(s.scans.size, 1);
+  assert.equal((await p.lib('scans').listScans()).length, 1);
+});
+
+// ── iPhone Contacts ──────────────────────────────────────────────────
+
+const LIVE = { ...CARD, name: 'Ada L', title: 'Engineer', company: 'Engines', phones: ['+44 20 5550100', '+44 20 5550199'], emails: ['Ada@example.com', 'ada@new.example'] };
+const contact = () => ({
+  id: 'k1', contactType: 'person', name: 'Ada', urlAddresses: [{ url: 'https://web.test/c/abc', label: 'profile' }],
+  phoneNumbers: [{ id: '1', number: '07700 900123', label: 'home' }, { id: '2', number: '0044 (20) 555-0100', label: 'mobile' }],
+  emails: [{ id: '3', email: 'ada@home.example', label: 'home' }, { id: '4', email: 'ada@example.com', label: 'work' }],
+  jobTitle: 'My sister',
+});
+
+test('Sync adds to an iPhone contact and takes nothing away; then the banner is gone', async () => {
+  await phone({ server: () => ({ body: LIVE }) });
+  env.contacts = [contact()];
+  let screen = await openTab('scanned');
+  const banner = () => nodes(screen()).filter(n => n.type === 'Pressable' && /need updating/.test(text(n)))[0];
+  await banner().props.onPress();
+  const was = contact(), [now] = env.contacts;
+  assert.deepEqual(now.phoneNumbers.map(p => [p.number, p.label]), [...was.phoneNumbers.map(p => [p.number, p.label]), ['+44 20 5550199', 'mobile']]);
+  assert.deepEqual(now.emails.map(e => [e.email, e.label]), [...was.emails.map(e => [e.email, e.label]), ['ada@new.example', 'work']]);
+  assert.equal(now.jobTitle, 'My sister');
+  assert.equal(now.company, 'Engines');
+  assert.deepEqual(Object.keys(env.contactWrites[0]).sort(), ['company', 'contactType', 'emails', 'id', 'phoneNumbers']);
+  assert.equal(env.contactWrites[0].contactType, 'person');
+  screen = await openTab('scanned');
+  assert.equal(banner(), undefined);
 });
 
 // ── Session and account ──────────────────────────────────────────────
@@ -540,6 +906,14 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.deepEqual(await p.lib('scans').listScans(), []);
   assert.equal(p.cards().length, 0);
   assert.equal(p.signedIn(), false);
+});
+
+test('Account tab: the real version, and no switch that does nothing', async () => {
+  await phone();
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default)();
+  assert.match(text(screen), /Version1\.2\.3 \(77\)/);
+  assert.equal(nodes(screen).filter(n => n.type === 'Switch').length, 0);
+  assert.doesNotMatch(text(screen), /contacts current/i);
 });
 
 /** Account deleted, or not (`gone`), while the answer got lost. Any session is refused afterwards if it is gone. */
@@ -627,7 +1001,7 @@ test('delete account, first try answered with 401: not taken for a deletion', as
 
 for (const [who, id, sent] of [['another account', 'u2', 1], ['the same account', 'u1', 0]]) {
   test(`scans kept after a 401, then ${who} signs in: sent ${sent} times`, async () => {
-    const p = await phone({ signedIn: true, scans: [SCAN], server: c => {
+    const p = await phone({ signedIn: true, scans: [{ ...SCAN, reveal: true }], server: c => {
       if (c.headers.Authorization === 'Bearer tok') return { status: 401 };
       if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id } } };
       if (c.url.endsWith('/v1/scans')) return c.method === 'POST' ? { status: 201, body: { id: 'r9' } } : { body: [] };
@@ -638,7 +1012,7 @@ for (const [who, id, sent] of [['another account', 'u2', 1], ['the same account'
     await p.lib('auth').signInWithApple();
     await p.lib('scans').pushLocalScans();
     const posts = p.calls('POST').filter(c => c.url.endsWith('/v1/scans'));
-    assert.deepEqual(posts.map(c => c.body.targetSlug), sent ? ['other'] : []);
+    assert.deepEqual(posts.map(c => [c.body.targetSlug, c.body.reveal]), sent ? [['other', false]] : []); // u1 wanted to be seen, not u2
     assert.equal((await p.lib('scans').listScans())[0].serverId, sent ? 'r9' : 'r1');
   });
 }
