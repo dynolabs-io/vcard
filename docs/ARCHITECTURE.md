@@ -15,8 +15,8 @@ TestFlight (iOS) ──► Expo Router app  ──HTTPS──►  api.dynolabs.i
                                                   │
                                               CNPG Postgres (vcard-postgres) + MinIO
                                                   │
-                                              Flux reconciles from openova-private
-                                              (clusters/contabo-mkt/apps/dynolabs/)
+                                              Flux reconciles from the private
+                                              deployment repository
 ```
 
 Polyglot monorepo: the Expo/RN mobile app at the repo root, the Go backend microservices under `api/`. Subtree-merged 2026-05-21 from the now-archived `dynolabs-io/api` repo (commit `29b944d`; rationale in [`adr/0001-subtree-merge-api.md`](adr/0001-subtree-merge-api.md)).
@@ -41,7 +41,7 @@ Polyglot monorepo: the Expo/RN mobile app at the repo root, the Go backend micro
 | Maestro E2E flows | `.maestro/` |
 | EAS build config | `eas.json`, `app.json` |
 
-Stack: Expo SDK 54 + React Native 0.81 + TypeScript + expo-router (file-based, typed routes) + `react-native-mmkv` (offline) + `react-native-qrcode-svg` (QR render) + `expo-camera` (QR scan). Bundle ID `io.dynolabs.vcard` on iOS + Android. Apple Developer Team `77GHJHUGD4`, ASC Apple ID `hatyil@gmail.com`.
+Stack: Expo SDK 54 + React Native 0.81 + TypeScript + expo-router (file-based, typed routes) + `react-native-mmkv` (offline) + `react-native-qrcode-svg` (QR render) + `expo-camera` (QR scan). Bundle ID `io.dynolabs.vcard` on iOS + Android. Apple Developer Team `77GHJHUGD4`.
 
 ## Backend (Go microservices)
 
@@ -68,9 +68,9 @@ Data plane: **CNPG Postgres** `vcard-postgres-rw` (DATABASE_URL via `vcard-postg
 
 ## Deploy
 
-CI publishes images to `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` via `.github/workflows/api-build.yml` (paths-filtered to `api/**`). Flux reconciles from `openova-io/openova-private` at `clusters/contabo-mkt/apps/dynolabs/<svc>.yaml`. Image SHA bumps in those manifests are **manual today** — see [`RUNBOOKS.md`](RUNBOOKS.md) `### Bump backend image SHA` and the auto-bump workflow gap in [`STATUS.md`](STATUS.md).
+CI publishes images to `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` + `:latest` via `.github/workflows/api-build.yml` (paths-filtered to `api/**`). Flux reconciles from the private deployment repository, one manifest per service. Image SHA bumps in those manifests are **manual today** — see [`RUNBOOKS.md`](RUNBOOKS.md) `### Bump backend image SHA` and the auto-bump workflow gap in [`STATUS.md`](STATUS.md).
 
-iOS builds: GitHub Actions workflow `.github/workflows/ios.yml` → auto-signing via App Store Connect API key (fastlane cert + sigh) → Maestro E2E gate on iOS Simulator → archive → TestFlight upload → optionally `asc-assign-build.yml` (`workflow_dispatch`) assigns to the Founders group.
+iOS builds: `.github/workflows/ios.yml` has two jobs. `simulator` runs the Maestro gate on every push to `main` that touches the app. `release` is started by hand after the server is live: it signs with the team's shared certificate, uploads to TestFlight and assigns the Founders group. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order".
 
 ## External integrations
 

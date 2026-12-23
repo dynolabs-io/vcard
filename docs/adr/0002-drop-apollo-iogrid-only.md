@@ -39,6 +39,6 @@ Apollo is added to [`GLOSSARY.md`](../GLOSSARY.md) banned-terms.
 ## Receipts
 
 - vcard commit `9eaf9a2` — `feat(enrich): drop Apollo, route LinkedIn enrichment via iogrid only` (516 lines removed)
-- openova-private commit `b2be7bdb` — `deploy(dynolabs): bump to 9eaf9a2 (drop Apollo, iogrid-only enrichment)` (also removed `APOLLO_API_KEY` env)
+- deployment repository, commit `b2be7bdb` — `deploy(dynolabs): bump to 9eaf9a2 (drop Apollo, iogrid-only enrichment)` (also removed `APOLLO_API_KEY` env)
 - Smoke (2026-05-21): in-cluster `POST /v1/enrich/email` → 404 ✓ ; `POST /v1/enrich/linkedin` → 401 unauthenticated ✓
 - Related: [ADR 0003](0003-linkedin-vanity-via-url-prompt.md) (vanity capture mechanism, since OIDC won't give us one)

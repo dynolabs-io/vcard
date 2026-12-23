@@ -9,7 +9,7 @@ Apollo was treated as the **primary** provider. The iogrid LinkedIn-vanity fetch
 ## What we observed
 
 - Apollo's free tier (50 lookups/month) **returns 200 with an empty `person` object** for the addresses we tested — no title, no company, no fields.
-- Tested founder's `hatyil@gmail.com` (consumer domain) and a couple of work-domain emails. All empty.
+- Tested a consumer-domain address and a couple of work-domain emails. All empty.
 - A paid plan is north of $100/mo and out of scope for Phase 0.
 - Because Apollo was the primary, the iogrid chain never got invoked even after we wired it. The user saw "imported name + email + photo, but nothing else" indefinitely.
 - Founder direction 2026-05-21: *"you told me apollo was already useless!!! you were supposed to remove it"*.

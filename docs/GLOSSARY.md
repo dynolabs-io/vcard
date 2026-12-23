@@ -12,7 +12,7 @@
 | **iogrid** | The founder's separate product (`iogrid/iogrid` repo) — a residential-bandwidth proxy mesh. vCard is iogrid's **first paying customer** (per PR #3, 2026-05-22). Outbound LinkedIn fetches tunnel through `proxy.iogrid.org:443` (SOCKS5 inside TLS). |
 | **smoke-proxy** | The operator probe at `api/services/vcard-api/cmd/smoke-proxy/main.go`, invoked as `make smoke-proxy` from `api/`. GETs `https://api.ipify.org` through the iogrid client and fails non-zero if the proxied IP equals the local egress IP. The paired "loud" complement to LinkedIn-enrichment's graceful-skip contract — see [`PRINCIPLES.md`](PRINCIPLES.md) "Graceful-skip needs a loud smoke probe". |
 | **iogridd** | The provider-side daemon installed on home machines (e.g. the founder's Mac) that provides the actual residential IP. One-shot installer at `iogrid/installer/macos/install-iogridd.sh`. |
-| **Sovereign** | A deployed OpenOva instance (kind B in user-global §0). The contabo-mkt cluster (45.151.123.50) is the Sovereign that hosts `dynolabs`-namespaced workloads. |
+| **Sovereign** | A deployed OpenOva instance (kind B in user-global §0). One of them hosts the `dynolabs` namespace. |
 | **CNPG** | CloudNativePG operator. `vcard-postgres` is a CNPG `Cluster` resource; the application-facing creds come from the `vcard-postgres-app` Secret it issues. |
 | **pkpass** | Apple Wallet pass file (Content-Type `application/vnd.apple.pkpass`). Built by `pass-signer` (`api/services/pass-signer/main.go buildPass`). |
 | **Hero strip** | The 1125×432 image at the top of an Apple Wallet pass. Per [`PRINCIPLES.md`](PRINCIPLES.md), it ALWAYS packs photo + brand logo + brand color — never gated on a style picker. |
@@ -28,8 +28,8 @@
 | **TestFlight** | Apple's external-tester distribution channel. Founder installs vCard builds from here. The iOS CI workflow uploads to TestFlight and assigns to the `Founders` beta group. |
 | **Founders group** | The internal-tester group in App Store Connect. New uploads are auto-assigned by `ios.yml` (or manually re-assigned via `asc-assign-build.yml`). |
 | **GHCR** | GitHub Container Registry — `ghcr.io/dynolabs-io/vcard/api/<svc>:<sha>`. The pre-merge path was `ghcr.io/dynolabs-io/api/<svc>:<sha>` until the 2026-05-21 subtree merge. |
-| **Flux** | The GitOps reconciler that watches `openova-io/openova-private` and applies the manifests under `clusters/contabo-mkt/apps/dynolabs/` to the contabo cluster. |
-| **fastlane cert / sigh** | Apple-portal automation used inside `ios.yml`: `cert` mints / reuses a Distribution certificate; `sigh` regenerates the App Store provisioning profile pinned to that exact cert ID. |
+| **Flux** | The GitOps reconciler that watches the private deployment repository and applies its manifests to the cluster. |
+| **fastlane sigh** | Apple-portal automation used inside `ios.yml`: renews vCard's own App Store provisioning profile, bound to the shared certificate. `fastlane cert` is not used: no workflow creates or revokes a certificate. |
 
 ## Banned terms — DO NOT use in code, commits, docs, or chat
 
