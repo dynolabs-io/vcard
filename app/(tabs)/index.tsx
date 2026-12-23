@@ -12,12 +12,13 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
-  Alert, FlatList, Pressable, StyleSheet, Text, View,
+  Alert, AppState, FlatList, Pressable, StyleSheet, Text, View,
   type NativeScrollEvent, type NativeSyntheticEvent, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import { CardView } from '@/components/CardView';
+import { pushLocalScans } from '@/lib/scans';
 import { listCardsRemoteOrLocal } from '@/lib/sync';
 import type { Card } from '@/lib/types';
 
@@ -35,14 +36,23 @@ export default function CardsScreen() {
   const [qrModeByCard, setQrModeByCard] = useState<Record<string, 'offline' | 'online'>>({});
   const listRef = useRef<FlatList<Card>>(null);
 
-  useFocusEffect(useCallback(() => {
-    let cancelled = false;
+  const latest = useRef(0);
+  /** Shows the cards, and sends what was made or deleted without a connection. */
+  const load = useCallback(() => {
+    const mine = ++latest.current;
     listCardsRemoteOrLocal().then(r => {
-      if (!cancelled) setCards(r.cards);
+      if (mine === latest.current) setCards(r.cards);
       if (r.notice) Alert.alert('Card not published', r.notice); // told once, on whatever tab
+      void pushLocalScans();
     });
-    return () => { cancelled = true; };
-  }, []));
+  }, []);
+
+  // When the tab opens, and when the app comes back while it is open.
+  useFocusEffect(useCallback(() => {
+    load();
+    const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
+    return () => app.remove();
+  }, [load]));
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const idx = Math.round(e.nativeEvent.contentOffset.x / pageWidth);
@@ -105,6 +115,7 @@ export default function CardsScreen() {
                 qrMode={qrModeByCard[item.id] ?? 'online'}
                 onQrModeChange={setMode(item.id)}
                 pageWidth={pageWidth}
+                onSend={load}
               />
             )}
             getItemLayout={(_, i) => ({ length: pageWidth, offset: pageWidth * i, index: i })}

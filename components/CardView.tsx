@@ -26,6 +26,7 @@ type Action = {
   a11y: string;
   onPress: () => void;
   disabled?: boolean;
+  dimmed?: boolean;
 };
 
 export function CardView({
@@ -33,11 +34,14 @@ export function CardView({
   qrMode,
   onQrModeChange,
   pageWidth,
+  onSend,
 }: {
   card: Card;
   qrMode: 'offline' | 'online';
   onQrModeChange: (m: 'offline' | 'online') => void;
   pageWidth: number;
+  /** Try again to send a card that is not on the server yet. */
+  onSend: () => void;
 }) {
   const router = useRouter();
   const { width: screenWidth } = useWindowDimensions();
@@ -99,9 +103,10 @@ export function CardView({
     id: 'wallet', symbol: 'wallet.pass.fill',
     label: card.slug ? 'wallet' : card.refused ? 'not sent' : 'syncing',
     a11y: card.slug ? 'Wallet' : card.refused ? 'Not sent' : 'Syncing',
-    disabled: !card.slug,
+    dimmed: !card.slug,
+    disabled: !card.slug && !!card.refused,
     onPress: () => {
-      if (!card.slug) return;
+      if (!card.slug) return onSend();
       const url = api.applePassUrl(card.slug, effectiveMode);
       trace('wallet-open', { cardId: card.id, slug: card.slug, mode: effectiveMode, url },
         () => Linking.openURL(url))
@@ -189,7 +194,7 @@ export function CardView({
                 <View style={[
                   styles.actionCircle,
                   { backgroundColor: isLight(accent) ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.18)',
-                    opacity: a.disabled ? 0.4 : 1 },
+                    opacity: a.dimmed ? 0.4 : 1 },
                 ]}>
                   <SymbolView name={a.symbol} tintColor={fgOnBrand} resizeMode="scaleAspectFit"
                     weight="semibold" style={styles.actionSymbol} />
