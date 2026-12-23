@@ -177,11 +177,12 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 
 // belongsToCard ties a table to cards.slug with ON DELETE CASCADE. Until
 // December 2026 there was no such key, so rows of deleted cards stayed
-// behind: they are removed once, when the key is added.
+// behind: they are removed once, when the key is added. cards is locked too, or
+// an old replica could delete a card in between and leave rows the key refuses.
 func belongsToCard(table, column string) string {
 	return fmt.Sprintf(`DO $$ BEGIN
 		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '%[1]s_card_fk' AND conrelid = '%[1]s'::regclass) THEN
-			LOCK TABLE %[1]s IN SHARE ROW EXCLUSIVE MODE;
+			LOCK TABLE cards, %[1]s IN SHARE ROW EXCLUSIVE MODE;
 			DELETE FROM %[1]s t WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.slug = t.%[2]s);
 			ALTER TABLE %[1]s ADD CONSTRAINT %[1]s_card_fk
 				FOREIGN KEY (%[2]s) REFERENCES cards(slug) ON DELETE CASCADE;

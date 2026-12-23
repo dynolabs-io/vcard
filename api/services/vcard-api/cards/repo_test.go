@@ -120,6 +120,43 @@ func TestMigrateRemovesOrphans(t *testing.T) {
 	}
 }
 
+// An old replica deletes a card while the new one removes the orphans: the
+// clean-up has to wait for it, or a lead without a card refuses the new key.
+func TestCleanUpWaitsForACardBeingDeleted(t *testing.T) {
+	db := migrated(t)
+	exec(t, db, `ALTER TABLE leads DROP CONSTRAINT leads_card_fk`)
+	exec(t, db, `INSERT INTO cards (slug, name) VALUES ('kept2345', 'Kept'), ('gone2345', 'Gone')`)
+	exec(t, db, `INSERT INTO leads (target_slug, from_email) VALUES ('kept2345', 'a'), ('gone2345', 'a')`)
+	old, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Rollback()
+	if _, err := old.Exec(`DELETE FROM cards WHERE slug = 'gone2345'`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(belongsToCard("leads", "target_slug"))
+		done <- err
+	}()
+	for range 1000 { // until it waits
+		if count(t, db, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := old.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT count(*) FROM leads`); n != 1 {
+		t.Errorf("%d leads, want the one of the living card", n)
+	}
+}
+
 // The images of a deleted card are public under its slug until they are gone.
 func TestSlugIsNotReusedWhileItsImagesExist(t *testing.T) {
 	db := migrated(t)
