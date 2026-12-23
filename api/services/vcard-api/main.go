@@ -43,6 +43,8 @@ func main() {
 	// /readyz reports DB:disabled — the pod still passes liveness.
 	dbURL := getenv("DATABASE_URL", "")
 	var db *sql.DB
+	var handler http.Handler = mux
+	var photos *cards.PhotoCleaner
 	if dbURL != "" {
 		var err error
 		db, err = openDB(dbURL)
@@ -82,17 +84,21 @@ func main() {
 		verifier := auth.New(bundleID, secret)
 		usersRepo := users.NewRepo(db)
 		cardsRepo := cards.NewRepo(db)
-		deletePhotos := cards.PhotoDeleter(getenv("PHOTO_CDN_URL", "http://photo-cdn.dynolabs.svc"))
-		(&cards.Handlers{Repo: cardsRepo, AuthVerify: verifier.UserIDFromBearer, DeletePhotos: deletePhotos}).Mount(mux)
+		handler = verifier.Sessions(usersRepo, mux)
+		photos = &cards.PhotoCleaner{
+			DB:       db,
+			PhotoCDN: getenv("PHOTO_CDN_URL", "http://photo-cdn.dynolabs.svc"),
+			Key:      assertion.DerivePhotoKey(secret),
+		}
+		(&cards.Handlers{Repo: cardsRepo, AuthVerify: auth.UserID, PhotoKey: photos.Key}).Mount(mux)
 		(&auth.Handlers{
 			V: verifier, Users: usersRepo, Cards: cardsRepo,
-			LinkedInKey:  assertion.DeriveKey(secret),
-			DeletePhotos: deletePhotos,
+			LinkedInKey: assertion.DeriveKey(secret),
 		}).Mount(mux)
 		scansRepo := scans.NewRepo(db)
-		(&scans.Handlers{Repo: scansRepo, AuthVerify: verifier.UserIDFromBearer}).Mount(mux)
+		(&scans.Handlers{Repo: scansRepo, AuthVerify: auth.UserID}).Mount(mux)
 		leadsRepo := leads.NewRepo(db)
-		(&leads.Handlers{Repo: leadsRepo, AuthVerify: verifier.UserIDFromBearer}).Mount(mux)
+		(&leads.Handlers{Repo: leadsRepo, AuthVerify: auth.UserID}).Mount(mux)
 		// Apple Wallet web-service. PassBuilder is a passthrough to
 		// pass-signer's /pass/apple endpoint — when iOS Wallet asks for
 		// a refreshed pass we proxy the call.
@@ -112,7 +118,7 @@ func main() {
 		// non-200 — endpoint still 200s with an empty Result.
 		(&enrich.Handlers{
 			LinkedIn:   enrich.LinkedInFromEnv(),
-			AuthVerify: verifier.UserIDFromBearer,
+			AuthVerify: auth.UserID,
 		}).Mount(mux)
 		slog.Info("postgres + cards + auth + scans + leads + wallet + enrich mounted", "bundle", bundleID)
 	} else {
@@ -136,13 +142,20 @@ func main() {
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           http.MaxBytesHandler(mux, 1<<20), // JSON only; photos go to photo-cdn
+		Handler:           http.MaxBytesHandler(handler, 1<<20), // JSON only; photos go to photo-cdn
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	photosDone := make(chan struct{})
+	go func() {
+		defer close(photosDone)
+		if photos != nil {
+			photos.Run(ctx)
+		}
+	}()
 	go func() {
 		slog.Info("vcard-api listening", "addr", addr, "version", version)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -156,6 +169,7 @@ func main() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+	<-photosDone
 	if db != nil {
 		_ = db.Close()
 	}

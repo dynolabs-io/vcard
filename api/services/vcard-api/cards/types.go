@@ -3,7 +3,15 @@
 // the same JSON shape.
 package cards
 
-import "time"
+import (
+	"net/url"
+	"time"
+	"unicode/utf8"
+)
+
+// maxText bounds each text field of a card. The longest real one is a job
+// title taken from a LinkedIn headline, which has up to 220 characters.
+const maxText = 300
 
 type Social struct {
 	Kind string `json:"kind"`
@@ -29,4 +37,30 @@ type Card struct {
 	UserID       string    `json:"userId,omitempty"` // set when the card is attached to a signed-in user
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// Check refuses texts nobody could read and image addresses that are not
+// https: those are files on somebody's phone, or nothing a reader of the card
+// should open.
+func (c *Card) Check() error {
+	for _, s := range []string{c.Label, c.Name, c.Title, c.Company, c.Template, c.CustomColor, c.WalletStyle} {
+		if utf8.RuneCountInString(s) > maxText {
+			return ErrTooLong
+		}
+	}
+	if !validImage(c.PhotoURL) || !validImage(c.BrandLogoURL) {
+		return ErrImageAddress
+	}
+	return nil
+}
+
+func validImage(address string) bool {
+	if address == "" {
+		return true
+	}
+	if len(address) > 2048 {
+		return false
+	}
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "https" && u.Hostname() != ""
 }
