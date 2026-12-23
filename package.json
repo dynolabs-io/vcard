@@ -61,6 +61,7 @@
     "typescript": "~5.9.2"
   },
   "overrides": {
+    "css-select": "^7.0.0",
     "glob@13": "^14.0.6",
     "minimatch@>=9": "^11.0.8",
     "plist": "^5.2.2",
