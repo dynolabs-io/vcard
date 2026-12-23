@@ -1,10 +1,14 @@
 appId: io.dynolabs.vcard
 ---
-# Delete card — Apple Contacts pattern: destructive lives inside Edit.
-# Tap Edit (header right) → scroll to "Delete card" → confirm.
+# Delete the card that this run created. The build of the gate has no server
+# (ios.yml points it at a closed port), so the card was never sent: this proves
+# the delete on the phone, not on the server. It can only be ours: 01-launch
+# cleared the app and saw "No cards yet", 02-create-card then made the one card.
+# Apple Contacts pattern: destructive lives inside Edit.
 - launchApp:
     stopApp: false
-- tapOn: "Maestro Edited"
+- assertVisible: "Your cards"
+- assertVisible: "Maestro (Tester|Edited)"
 - tapOn: "Edit"
 - assertVisible: "Edit Card"
 - waitForAnimationToEnd:
@@ -13,15 +17,8 @@ appId: io.dynolabs.vcard
     element: "Delete card"
     direction: DOWN
 - tapOn: "Delete card"
-- assertVisible:
-    text: "^Delete$"
+# The dialog names the card. Go on only when it is the test card.
+- assertVisible: 'Remove "Work: Maestro (Tester|Edited)"\?'
 - tapOn:
     text: "^Delete$"
-- runFlow:
-    when:
-      notVisible: "Your cards"
-    commands:
-      - tapOn:
-          id: "card-back"
-- assertVisible: "Your cards"
-- assertNotVisible: "Maestro Edited"
+- assertVisible: "No cards yet"

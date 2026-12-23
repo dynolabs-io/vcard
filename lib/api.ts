@@ -26,11 +26,34 @@ export class TimeoutError extends Error {
   constructor() { super('request timed out'); }
 }
 
-// Auth token provider — set once at app boot. Anonymous callers leave
-// this as the no-op default and the Authorization header is omitted.
-let authTokenProvider: () => Promise<string | null> = async () => null;
-export function setAuthTokenProvider(fn: () => Promise<string | null>): void {
+// Auth token provider — set once at app boot, when the stored session has been
+// read. A request made before that waits: the Cards tab is on the screen first,
+// and without the session the server would show it an anonymous phone's cards.
+let booted!: () => void;
+const boot = new Promise<void>(done => { booted = done; });
+let authTokenProvider: () => Promise<string | null> = () => boot.then(() => authTokenProvider());
+let onTokenRejected: (token: string) => Promise<void> = async () => {};
+/** `rejected` hears about a token the server no longer accepts (401): it has
+ *  expired, or its account was deleted. */
+export function setAuthTokenProvider(
+  fn: () => Promise<string | null>,
+  rejected: (token: string) => Promise<void>,
+): void {
   authTokenProvider = fn;
+  onTokenRejected = rejected;
+  booted();
+}
+
+/** A card as the server takes it. A picture needs an https address; one that is
+ *  still a file on this phone is left out. null (removed) goes through. The two
+ *  times are the server's own: this phone keeps them as numbers, and the server
+ *  refuses the whole card for that. */
+function cardJSON(body: unknown): string {
+  return JSON.stringify(body, (key, value) => {
+    if (key === 'createdAt' || key === 'updatedAt') return undefined;
+    if ((key === 'photoUrl' || key === 'brandLogoUrl') && typeof value === 'string' && !value.startsWith('https:')) return undefined;
+    return value;
+  });
 }
 
 /** Proof of who is calling: the session when signed in, and the device id,
@@ -62,6 +85,9 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFA
     const text = await res.text();
     let body: unknown;
     try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    if (res.status === 401 && owner.Authorization) {
+      await onTokenRejected(owner.Authorization.slice('Bearer '.length));
+    }
     if (!res.ok) throw new ApiError(res.status, body, `${res.status} ${url}`);
     return body as T;
   } catch (err: unknown) {
@@ -145,9 +171,9 @@ export type RevealedScanner = {
 export const api = {
   healthz: () => request<{ status: string; service: string; version: string; time: string }>('/healthz'),
   createCard: (card: Partial<Card> & { name: string; deviceId: string }) =>
-    request<Card>('/v1/cards', { method: 'POST', body: JSON.stringify(card) }),
-  listCards: (deviceId: string) =>
-    request<Card[]>(`/v1/cards?device_id=${encodeURIComponent(deviceId)}`),
+    request<Card>('/v1/cards', { method: 'POST', body: cardJSON(card) }),
+  /** The cards of this device and of the signed-in user (see ownerHeaders). */
+  listCards: () => request<Card[]>('/v1/cards'),
   getCard: (id: string) =>
     request<Card>(`/v1/cards/${encodeURIComponent(id)}`),
   /** Public lookup by slug — no auth, used by the Scanned tab to
@@ -155,9 +181,9 @@ export const api = {
   publicCard: (slug: string) =>
     request<Card>(`/v1/c/${encodeURIComponent(slug)}`),
   updateCard: (id: string, patch: Partial<Card>) =>
-    request<Card>(`/v1/cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+    request<Card>(`/v1/cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: cardJSON(patch) }),
   deleteCard: (id: string) =>
-    request<null>(`/v1/cards/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    request<null>(`/v1/cards/${encodeURIComponent(id)}`, { method: 'DELETE' }, 20_000),
 
   // Auth.
   appleSignIn: (identityToken: string, name?: string, email?: string) =>
@@ -200,7 +226,7 @@ export const api = {
   claim: (deviceId: string, conflicts?: ConflictResolution[]) =>
     request<ClaimResponse>('/v1/cards/claim', {
       method: 'POST',
-      body: JSON.stringify({ deviceId, conflicts: conflicts ?? [] }),
+      body: cardJSON({ deviceId, conflicts: conflicts ?? [] }),
     }, 15_000),
 
   // Rolodex (scans) — all require signed-in auth, used by lib/scans.ts.

@@ -14,11 +14,11 @@
 | `dynolabs-io/vcard` | `81b8da7` | Pass LinkedIn vanity through to vcard-api at sign-in |
 | `dynolabs-io/vcard` | `9eaf9a2` | **Drop Apollo, route enrichment via iogrid only** (URL-prompt flow) |
 | `dynolabs-io/vcard` | `c28c023` | CLAUDE.md: builds run on GitHub Actions |
-| `openova-private` | `0811450e` | Wire `iogrid-proxy-creds` env on vcard-api |
-| `openova-private` | `554c5ecf` | Bump image to `e80cfcf` (initial) |
-| `openova-private` | `207b0199` | Cut over to `ghcr.io/dynolabs-io/vcard/api/*` (post-merge) |
-| `openova-private` | `87da551f` | Bump 5 services to `85d932b` |
-| `openova-private` | `b2be7bdb` | Bump to `9eaf9a2` + drop `APOLLO_API_KEY` env |
+| deployment repository | `0811450e` | Wire `iogrid-proxy-creds` env on vcard-api |
+| deployment repository | `554c5ecf` | Bump image to `e80cfcf` (initial) |
+| deployment repository | `207b0199` | Cut over to `ghcr.io/dynolabs-io/vcard/api/*` (post-merge) |
+| deployment repository | `87da551f` | Bump 5 services to `85d932b` |
+| deployment repository | `b2be7bdb` | Bump to `9eaf9a2` + drop `APOLLO_API_KEY` env |
 
 ## Substrate touch
 
@@ -52,6 +52,6 @@
 - iogrid-side: resolve [iogrid/iogrid#414](https://github.com/iogrid/iogrid/issues/414) + [#350](https://github.com/iogrid/iogrid/issues/350) (Traefik vs IngressRouteTCP TLS-passthrough on `proxy.iogrid.org:443`).
 - iogrid-side: daemon BidiStream to `workloads-svc.Dispatch` — provider rows heartbeat fine but no dispatch stream is open per 2026-05-22 in-cluster Go smoke evidence.
 - iogrid-side: wire `ValidateApiKey` Connect RPC so `proxy-gateway` stops using `DEV_API_KEYS`.
-- openova-private: file the missing `dynolabs-bump-sha.yml` workflow so image SHA bumps stop being silently manual.
+- Deployment repository: file the missing `dynolabs-bump-sha.yml` workflow so image SHA bumps stop being silently manual.
 
 See [`STATUS.md`](../STATUS.md) for the live truth of each blocker.

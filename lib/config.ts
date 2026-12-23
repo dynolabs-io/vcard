@@ -16,10 +16,14 @@ type Extra = {
 
 const extra = (Constants.expoConfig?.extra ?? {}) as Partial<Extra>;
 
+const webBase = extra.webBase ?? 'https://dynolabs.io';
+
 export const config = {
   apiBase: extra.apiBase ?? 'https://api.dynolabs.io',
   cdnBase: extra.cdnBase ?? 'https://cdn.dynolabs.io',
-  webBase: extra.webBase ?? 'https://dynolabs.io',
+  webBase,
+  privacyUrl: `${webBase}/vcard/privacy/`,
+  supportUrl: `${webBase}/vcard/support/`,
 } as const;
 
 export type Config = typeof config;
