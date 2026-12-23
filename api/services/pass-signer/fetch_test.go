@@ -138,6 +138,7 @@ func TestOnlyKnownServersAreAsked(t *testing.T) {
 		"https://media.licdn.com.slow.example/x":      "",
 		"https://media.licdn.com@slow.example/x":      "",
 		"https://xmedia.licdn.com/x":                  "",
+		"https://media.l\u0130cdn.com/x":              "", // the name service is asked for another name
 		"https://media.licdn.com:8443/x":              "",
 		"https://cdn.example:81/x":                    "",
 		"http://cdn.example/x":                        "",

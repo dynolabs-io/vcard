@@ -143,7 +143,14 @@ func withPort(host string) string {
 	if _, _, err := net.SplitHostPort(host); err != nil {
 		host = net.JoinHostPort(host, "443")
 	}
-	return strings.ToLower(host)
+	// Not strings.ToLower: it makes an i of \u0130, and the name service is
+	// asked for another name than the one we compared.
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}, host)
 }
 
 // fetchPictures downloads pictures of a card at the same time. In place of one
