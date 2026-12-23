@@ -17,12 +17,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
-var ErrNotFound = errors.New("scan not found")
+var (
+	ErrNotFound = errors.New("scan not found")
+	// ErrNoAccount means the account was deleted while its session was in use.
+	ErrNoAccount = errors.New("account no longer exists")
+	errBadUserID = errors.New("userId is not an id")
+)
 
 type Scan struct {
 	ID         string    `json:"id"`
@@ -65,9 +73,16 @@ func (r *Repo) Create(ctx context.Context, userID string, s *Scan) error {
 	if !s.ScannedAt.IsZero() {
 		scannedAt = &s.ScannedAt
 	}
-	return r.db.QueryRowContext(ctx, q,
+	err := r.db.QueryRowContext(ctx, q,
 		userID, s.TargetSlug, s.Notes, tags, s.Lat, s.Lon, s.PlaceName, s.EventName, s.Reveal, scannedAt,
 	).Scan(&s.ID, &s.ScannedAt, &s.CreatedAt, &s.UpdatedAt)
+	if pgerr.NoParent(err) {
+		return ErrNoAccount
+	}
+	if err != nil {
+		return fmt.Errorf("create scan: %w", err)
+	}
+	return nil
 }
 
 // ConnectionsFor returns the list of scanners (Dynolabs users) who
@@ -111,7 +126,12 @@ func (r *Repo) Block(ctx context.Context, ownerUserID, blockedUserID string) err
 		`INSERT INTO blocks (owner_user_id, blocked_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 		ownerUserID, blockedUserID,
 	)
-	if err != nil {
+	switch {
+	case pgerr.BadID(err):
+		return errBadUserID
+	case pgerr.NoParent(err):
+		return ErrNotFound
+	case err != nil:
 		return fmt.Errorf("block: %w", err)
 	}
 	return nil
@@ -122,7 +142,7 @@ func (r *Repo) Unblock(ctx context.Context, ownerUserID, blockedUserID string) e
 		`DELETE FROM blocks WHERE owner_user_id = $1 AND blocked_user_id = $2`,
 		ownerUserID, blockedUserID,
 	)
-	if err != nil {
+	if err != nil && !pgerr.BadID(err) { // what is no id cannot be blocked
 		return fmt.Errorf("unblock: %w", err)
 	}
 	return nil
@@ -198,7 +218,7 @@ func (r *Repo) Update(ctx context.Context, userID string, s *Scan) error {
 		RETURNING updated_at`
 	if err := r.db.QueryRowContext(ctx, q,
 		s.Notes, tags, s.PlaceName, s.EventName, s.ID, userID).Scan(&s.UpdatedAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || pgerr.BadID(err) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("update scan: %w", err)
@@ -208,6 +228,9 @@ func (r *Repo) Update(ctx context.Context, userID string, s *Scan) error {
 
 func (r *Repo) Delete(ctx context.Context, userID, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM scans WHERE id = $1 AND scanner_user_id = $2`, id, userID)
+	if pgerr.BadID(err) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("delete scan: %w", err)
 	}
@@ -268,7 +291,7 @@ func (h *Handlers) connections(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Repo.ConnectionsFor(r.Context(), uid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	if out == nil {
@@ -285,7 +308,7 @@ func (h *Handlers) listBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	ids, err := h.Repo.ListBlocks(r.Context(), uid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	if ids == nil {
@@ -308,7 +331,7 @@ func (h *Handlers) block(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Repo.Block(r.Context(), uid, body.UserID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -321,7 +344,7 @@ func (h *Handlers) unblock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Repo.Unblock(r.Context(), uid, r.PathValue("userId")); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -350,7 +373,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Repo.Create(r.Context(), uid, &s); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, s)
@@ -364,7 +387,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Repo.ListByUser(r.Context(), uid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	if out == nil {
@@ -387,11 +410,7 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ID = id
 	if err := h.Repo.Update(r.Context(), uid, &s); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s)
@@ -405,11 +424,7 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := h.Repo.Delete(r.Context(), uid, id); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -423,10 +438,25 @@ func (h *Handlers) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Repo.InboxFor(r.Context(), uid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		respondErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// respondErr answers with a fixed text; what the database said is logged.
+func respondErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrNoAccount):
+		writeErr(w, http.StatusUnauthorized, ErrNoAccount.Error())
+	case errors.Is(err, errBadUserID):
+		writeErr(w, http.StatusBadRequest, errBadUserID.Error())
+	default:
+		slog.Error("scans request failed", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

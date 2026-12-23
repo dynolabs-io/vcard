@@ -13,12 +13,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
-var ErrNotFound = errors.New("lead not found")
+var ErrNotFound = errors.New("card not found")
+
+// Anyone can post a lead, so its size is bounded.
+const (
+	maxField   = 200
+	maxMessage = 2000
+)
 
 type Lead struct {
 	ID         string    `json:"id"`
@@ -34,13 +44,21 @@ type Repo struct{ db *sql.DB }
 
 func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
+// Create stores a lead for an existing card: ErrNotFound otherwise.
 func (r *Repo) Create(ctx context.Context, l *Lead) error {
 	const q = `
 		INSERT INTO leads (target_slug, from_name, from_email, from_phone, message)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''))
 		RETURNING id, created_at`
-	return r.db.QueryRowContext(ctx, q, l.TargetSlug, l.FromName, l.FromEmail, l.FromPhone, l.Message).
+	err := r.db.QueryRowContext(ctx, q, l.TargetSlug, l.FromName, l.FromEmail, l.FromPhone, l.Message).
 		Scan(&l.ID, &l.CreatedAt)
+	if pgerr.NoParent(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("create lead: %w", err)
+	}
+	return nil
 }
 
 // ListForUser returns leads on cards owned by the user.
@@ -95,8 +113,22 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "fromEmail or fromPhone required")
 		return
 	}
+	for _, f := range []string{l.FromName, l.FromEmail, l.FromPhone} {
+		if utf8.RuneCountInString(f) > maxField {
+			writeErr(w, http.StatusBadRequest, "name, email or phone too long")
+			return
+		}
+	}
+	if utf8.RuneCountInString(l.Message) > maxMessage {
+		writeErr(w, http.StatusBadRequest, "message too long")
+		return
+	}
 	if err := h.Repo.Create(r.Context(), &l); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		internalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, l)
@@ -113,7 +145,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Repo.ListForUser(r.Context(), uid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		internalErr(w, err)
 		return
 	}
 	if out == nil {
@@ -127,6 +159,13 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
 }
+
+// internalErr logs what went wrong and tells the caller only that it did.
+func internalErr(w http.ResponseWriter, err error) {
+	slog.Error("leads request failed", "err", err)
+	writeErr(w, http.StatusInternalServerError, "internal error")
+}
+
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
