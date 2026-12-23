@@ -19,6 +19,18 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run lint
+      - run: node --test scripts/test_app.cjs
+
+  ios-signing:
+    # The signing check runs for real only in a release: prove it here first.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyjwt cryptography
+      - run: python3 -m unittest test_ios_signing
+        working-directory: scripts
 
   api:
     runs-on: ubuntu-latest
