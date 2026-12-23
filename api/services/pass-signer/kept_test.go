@@ -71,7 +71,7 @@ func TestAnswerIsMadeOnce(t *testing.T) {
 	for i := range 8 {
 		<-ask(t, p, fmt.Sprint("other", i))
 	}
-	for _, path := range append(paths, "/pass/apple?cardId=x") {
+	for _, path := range append(paths, "/pass/apple?cardId=x", "/pass/apple?slug=abcd2345&mode=anything") {
 		if rec := get(s, path); rec.Code != 200 || first[path] != nil && !bytes.Equal(rec.Body.Bytes(), first[path]) {
 			t.Errorf("%s again: %d, not the same answer", path, rec.Code)
 		}

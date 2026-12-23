@@ -445,17 +445,24 @@ func passAssets(c *card, photoBytes, brandLogoBytes []byte) map[string][]byte {
 	return assets
 }
 
-// reporting has a slot for each scan report under way.
-var reporting = make(chan struct{}, 16)
+// reporting has a slot for each scan report under way, reports one for each
+// that waits as well.
+var (
+	reporting = make(chan struct{}, 16)
+	reports   = make(chan struct{}, 1000)
+)
 
-// reportScan sends the report in the background. One that finds no slot is left
-// out: when vcard-api hangs, a lost count is better than a full memory.
+// reportScan sends the report in the background, sixteen at a time. When a
+// thousand wait, vcard-api hangs: a lost count is better than a full memory.
 func reportScan(apiBase, slug, kind, userAgent string) {
+	family := uaFamilyPS(userAgent) // short, the header may not be
 	select {
-	case reporting <- struct{}{}:
+	case reports <- struct{}{}:
 		go func() {
+			defer func() { <-reports }()
+			reporting <- struct{}{}
 			defer func() { <-reporting }()
-			emitScanEventPS(apiBase, slug, kind, userAgent)
+			emitScanEventPS(apiBase, slug, kind, family)
 		}()
 	default:
 	}
@@ -466,9 +473,9 @@ func reportScan(apiBase, slug, kind, userAgent string) {
 // wire: User-Agent is bucketed via uaFamilyPS before leaving this
 // process. City/country resolution deferred. Failure is logged, never
 // surfaced to the caller's response.
-func emitScanEventPS(apiBase, slug, kind, userAgent string) {
+func emitScanEventPS(apiBase, slug, kind, uaFamily string) {
 	body := fmt.Sprintf(`{"targetSlug":%q,"kind":%q,"uaFamily":%q}`,
-		slug, kind, uaFamilyPS(userAgent))
+		slug, kind, uaFamily)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", apiBase+"/v1/internal/scan-events", strings.NewReader(body))

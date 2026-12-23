@@ -87,10 +87,10 @@ func TestCardThatCannotBeRead(t *testing.T) {
 	}
 }
 
-// Each pass and contact file that went out is counted, not one for a caller who
-// is asked to come back. Reports that hang do not pile up.
+// Each pass and contact file that went out is counted, also when many go out at
+// the same moment, but not one for a caller who is asked to come back.
 func TestScansAreReported(t *testing.T) {
-	var reports atomic.Int32
+	var arrived atomic.Int32
 	kinds, hang := make(chan string, 10), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/internal/scan-events" {
@@ -99,14 +99,13 @@ func TestScansAreReported(t *testing.T) {
 		}
 		var report struct{ TargetSlug, Kind, UAFamily string }
 		_ = json.NewDecoder(r.Body).Decode(&report)
-		if reports.Add(1) <= 3 {
+		if arrived.Add(1) <= 3 {
 			kinds <- report.TargetSlug + " " + report.Kind
 			return
 		}
 		<-hang
 	}))
 	defer api.Close()
-	defer close(hang)
 	p := inWorkFor(t, newPlaces(1, 1, 64, 50*time.Millisecond))
 	mux := (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux()
 
@@ -131,13 +130,14 @@ func TestScansAreReported(t *testing.T) {
 		}
 	}
 
-	eventually(t, "the slots are free again", func() bool { return len(reporting) == 0 })
-	for range 100 {
+	for range 40 {
 		if rec := get(mux, "/v/abcd2345"); rec.Code != 200 {
-			t.Fatal(rec.Code)
+			t.Error(rec.Code)
 		}
 	}
-	eventually(t, "sixteen are under way", func() bool { return reports.Load() == 3+16 })
+	eventually(t, "sixteen are under way", func() bool { return arrived.Load() >= 3+16 })
+	close(hang)
+	eventually(t, "all arrived", func() bool { return arrived.Load() == 3+40 && len(reporting) == 0 && len(reports) == 0 })
 }
 
 // A pass is public, so the token in it must open that pass only.
@@ -266,6 +266,11 @@ func TestPicturesAreDrawnInTurn(t *testing.T) {
 		go func() { codes <- get(s, path).Code }()
 	}
 	eventually(t, "both wait for their turn", func() bool { return drawing.waiting() == 2 })
+	drawing.mu.Lock()
+	if drawing.cards["abcd2345 online"] == nil || drawing.cards["abcd2345 contact file"] == nil {
+		t.Errorf("not by card and kind: %v", drawing.cards)
+	}
+	drawing.mu.Unlock()
 	drawn()
 	for range 2 {
 		if code := <-codes; code != 200 {
@@ -309,6 +314,7 @@ func TestNumbersInUse(t *testing.T) {
 		"in work": inWork.free == 8 && inWork.perCard == 2 && inWork.queue == 64 && inWork.patience == 5*time.Second,
 		"drawing": drawing.free == 1 && drawing.perCard == 1 && drawing.queue >= inWork.free && drawing.patience == time.Minute,
 		"asking":  cap(asking) == 16,
+		"reports": cap(reporting) == 16 && cap(reports) == 1000,
 		"sending": sending.room == 16<<20 && sending.limit == time.Minute,
 		"kept":    kept.room == 16<<20 && kept.age == 10*time.Minute,
 	} {
