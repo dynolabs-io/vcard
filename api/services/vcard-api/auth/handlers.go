@@ -23,13 +23,11 @@ import (
 )
 
 type Handlers struct {
-	V         *Verifier
-	Users     *users.Repo
-	Cards     *cards.Repo
+	V     *Verifier
+	Users *users.Repo
+	Cards *cards.Repo
 	// LinkedInKey verifies assertions signed by linkedin-oauth.
 	LinkedInKey []byte
-	// DeletePhotos removes a card's stored images; see cards.PhotoDeleter.
-	DeletePhotos func(ctx context.Context, r *http.Request, slug string) error
 }
 
 func (h *Handlers) Mount(mux *http.ServeMux) {
@@ -109,8 +107,10 @@ func (h *Handlers) appleSignIn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid Apple identity token")
 		return
 	}
+	// Apple vouches for the address in its token. The app's word counts only
+	// when there is none, which is normal after the first sign-in.
 	email := claims.Email
-	if req.Email != "" {
+	if email == "" {
 		email = req.Email
 	}
 	u, err := h.Users.Upsert(r.Context(), claims.Sub, req.Name, email)
@@ -128,12 +128,12 @@ func (h *Handlers) appleSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
-	claims, ok := h.authed(r)
-	if !ok {
+	uid := UserID(r)
+	if uid == "" {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
-	u, err := h.Users.GetByID(r.Context(), claims.UserID)
+	u, err := h.Users.GetByID(r.Context(), uid)
 	if err != nil {
 		if errors.Is(err, users.ErrNotFound) {
 			writeErr(w, http.StatusUnauthorized, "user not found")
@@ -145,33 +145,19 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
-// deleteMe erases the account: the user, their cards with images, and the
-// leads and reach numbers collected for those cards.
+// deleteMe erases the account: the user, their cards, and the leads and reach
+// numbers collected for those cards. The images follow, see cards.PhotoCleaner.
 func (h *Handlers) deleteMe(w http.ResponseWriter, r *http.Request) {
-	claims, ok := h.authed(r)
-	if !ok {
+	uid := UserID(r)
+	if uid == "" {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
-	owned, err := h.Cards.ListByUser(r.Context(), claims.UserID)
-	if err != nil {
-		internalErr(w, "account delete: list cards", err)
-		return
-	}
-	if h.DeletePhotos != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		for _, c := range owned {
-			if err := h.DeletePhotos(ctx, r, c.Slug); err != nil {
-				slog.Error("photo cleanup failed; images may remain in storage", "slug", c.Slug, "err", err)
-			}
-		}
-	}
-	if err := h.Users.Delete(r.Context(), claims.UserID); err != nil && !errors.Is(err, users.ErrNotFound) {
+	if err := h.Users.Delete(r.Context(), uid); err != nil && !errors.Is(err, users.ErrNotFound) {
 		internalErr(w, "account delete", err)
 		return
 	}
-	slog.Info("account deleted", "user_id", claims.UserID, "cards", len(owned))
+	slog.Info("account deleted", "user_id", uid)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -183,21 +169,29 @@ type claimReq struct {
 	// exists on the user's account AND the device has a local copy with
 	// different content. winner ∈ "local" | "remote" | "both".
 	Conflicts []struct {
-		Slug    string      `json:"slug"`
-		Winner  string      `json:"winner"`
-		Local   *cards.Card `json:"local,omitempty"`
+		Slug   string     `json:"slug"`
+		Winner string     `json:"winner"`
+		Local  *localCard `json:"local,omitempty"`
 	} `json:"conflicts,omitempty"`
 }
 
+// localCard is the app's own copy of a card. The app keeps timestamps as
+// numbers; the server sets its own, so whatever stands there is skipped.
+type localCard struct {
+	cards.Card
+	CreatedAt json.RawMessage `json:"createdAt"`
+	UpdatedAt json.RawMessage `json:"updatedAt"`
+}
+
 type claimResp struct {
-	Claimed   []string      `json:"claimed"`            // card IDs that just got user_id attached
-	Resolved  []*cards.Card `json:"resolved"`           // cards after conflict resolution
-	UserCards []cards.Card  `json:"userCards"`          // ALL cards now owned by the user
+	Claimed   []string      `json:"claimed"`   // card IDs that just got user_id attached
+	Resolved  []*cards.Card `json:"resolved"`  // cards after conflict resolution
+	UserCards []cards.Card  `json:"userCards"` // ALL cards now owned by the user
 }
 
 func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
-	claims, ok := h.authed(r)
-	if !ok {
+	uid := UserID(r)
+	if uid == "" {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
@@ -206,10 +200,26 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if err := cards.CheckDeviceID(req.DeviceID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, c := range req.Conflicts {
+		if c.Local != nil && c.Winner != "remote" {
+			if err := c.Local.Check(); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
 
 	var claimed []string
 	if req.DeviceID != "" {
-		ids, err := h.Cards.AttachToUser(r.Context(), req.DeviceID, claims.UserID)
+		ids, err := h.Cards.AttachToUser(r.Context(), req.DeviceID, uid)
+		if errors.Is(err, cards.ErrNoAccount) {
+			writeErr(w, http.StatusUnauthorized, err.Error())
+			return
+		}
 		if err != nil {
 			internalErr(w, "auth request", err)
 			return
@@ -222,7 +232,15 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		if c.Slug == "" || c.Winner == "" {
 			continue
 		}
-		out, err := h.Cards.ResolveConflict(r.Context(), claims.UserID, c.Slug, c.Winner, c.Local)
+		var local *cards.Card
+		if c.Local != nil {
+			local = &c.Local.Card
+		}
+		out, err := h.Cards.ResolveConflict(r.Context(), uid, c.Slug, c.Winner, local)
+		if errors.Is(err, cards.ErrNoAccount) {
+			writeErr(w, http.StatusUnauthorized, err.Error())
+			return
+		}
 		if err != nil {
 			slog.Warn("claim conflict resolution failed",
 				"slug", c.Slug, "winner", c.Winner, "err", err)
@@ -231,7 +249,7 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		resolved = append(resolved, out)
 	}
 
-	all, err := h.Cards.ListByUser(r.Context(), claims.UserID)
+	all, err := h.Cards.ListByUser(r.Context(), uid)
 	if err != nil {
 		internalErr(w, "auth request", err)
 		return
@@ -252,21 +270,6 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// authed extracts and verifies the session JWT from the Authorization
-// header.
-func (h *Handlers) authed(r *http.Request) (*SessionClaims, bool) {
-	const prefix = "Bearer "
-	a := r.Header.Get("Authorization")
-	if !strings.HasPrefix(a, prefix) {
-		return nil, false
-	}
-	c, err := h.V.VerifySession(a[len(prefix):])
-	if err != nil {
-		return nil, false
-	}
-	return c, true
-}
-
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -282,18 +285,33 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// UserIDFromBearer reads the Authorization header and returns the
-// signed-in user_id (or "" if absent/invalid). Used by the cards
-// handlers to scope /v1/cards reads/writes to the authenticated user.
-func (v *Verifier) UserIDFromBearer(r *http.Request) string {
-	const prefix = "Bearer "
-	a := r.Header.Get("Authorization")
-	if !strings.HasPrefix(a, prefix) {
-		return ""
-	}
-	c, err := v.VerifySession(a[len(prefix):])
-	if err != nil {
-		return ""
-	}
-	return c.UserID
+type accountKey struct{}
+
+// Sessions resolves the session of every request before a handler sees it.
+// A session token stays valid for up to a year, so the signature alone is not
+// enough: the account behind it may be gone, and then the session is worth
+// nothing. A database that cannot answer is an error of ours, not a sign-out.
+func (v *Verifier) Sessions(accounts *users.Repo, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			if c, err := v.VerifySession(tok); err == nil {
+				_, err := accounts.GetByID(r.Context(), c.UserID)
+				if err != nil && !errors.Is(err, users.ErrNotFound) {
+					internalErr(w, "session check", err)
+					return
+				}
+				if err == nil {
+					r = r.WithContext(context.WithValue(r.Context(), accountKey{}, c.UserID))
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// UserID returns the signed-in user, or "" when there is no session, it is
+// invalid, or its account no longer exists. Works behind Sessions only.
+func UserID(r *http.Request) string {
+	uid, _ := r.Context().Value(accountKey{}).(string)
+	return uid
 }

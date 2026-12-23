@@ -14,7 +14,7 @@ import (
 
 func TestSignInFlow(t *testing.T) {
 	key := assertion.DeriveKey([]byte("0123456789abcdef0123456789abcdef"))
-	mux := newMux(false, "client", "https://api.example/cb", key,
+	mux := newMux(newStateStore(), false, "client", "https://api.example/cb", key,
 		func(context.Context, string) (*linkedInProfile, error) {
 			return &linkedInProfile{Sub: "victim", Name: "Ada"}, nil
 		})

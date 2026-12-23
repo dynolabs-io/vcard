@@ -1,7 +1,11 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -62,9 +66,9 @@ func TestExtractLinkedInProfile_AttributeOrderTolerant(t *testing.T) {
 
 func TestLinkedInClient_DisabledWhenAnyEnvMissing(t *testing.T) {
 	tests := []struct {
-		name                                string
-		apiKey, workspace, proxy            string
-		wantEnabled                         bool
+		name                     string
+		apiKey, workspace, proxy string
+		wantEnabled              bool
 	}{
 		{"all set", "iog_x", "vcard-prod", "proxy.iogrid.org:443", true},
 		{"missing apikey", "", "vcard-prod", "proxy.iogrid.org:443", false},
@@ -103,6 +107,34 @@ func TestLinkedInClient_RejectsEmptyVanity(t *testing.T) {
 	c := NewLinkedInClient("iog_x", "vcard-prod", "proxy.iogrid.org:443")
 	if _, err := c.EnrichByVanity(context.Background(), "   "); err == nil {
 		t.Errorf("empty vanity should return an error")
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Go puts the address into the error of a failed request, and the address ends
+// with the name of a person.
+func TestFailedLookUpKeepsTheNameOutOfTheLog(t *testing.T) {
+	var log bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	defer slog.SetDefault(before)
+
+	c := NewLinkedInClient("iog_x", "vcard-prod", "proxy.example:443")
+	c.HTTP = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("the proxy is down")
+	})}
+	got, err := c.EnrichByVanity(context.Background(), "ada-lovelace")
+	if err != nil || got != (Result{}) {
+		t.Errorf("a failed look-up is an empty result: %+v, %v", got, err)
+	}
+	if strings.Contains(log.String(), "lovelace") {
+		t.Errorf("the log has the name: %s", &log)
+	}
+	if !strings.Contains(log.String(), "the proxy is down") || !strings.Contains(log.String(), `"ada***"`) {
+		t.Errorf("the log does not say what happened: %s", &log)
 	}
 }
 

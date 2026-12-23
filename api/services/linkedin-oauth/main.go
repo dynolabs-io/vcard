@@ -59,17 +59,53 @@ type stateEntry struct {
 	expires  time.Time
 }
 
+// Anyone can start a sign-in, so what is kept for one is bounded: all of them
+// together stay below 20 MB.
+const (
+	maxState = 128 // the app sends 32 characters
+	maxOpen  = 50_000
+	stateTTL = 10 * time.Minute
+)
+
 type stateStore struct {
 	mu sync.Mutex
 	m  map[string]*stateEntry
 }
 
-func (s *stateStore) put(state, redirect string, ttl time.Duration) {
+func newStateStore() *stateStore { return &stateStore{m: map[string]*stateEntry{}} }
+
+// put opens a sign-in. It refuses when too many are open already.
+func (s *stateStore) put(state, redirect string, ttl time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[state] = &stateEntry{redirect: redirect, expires: time.Now().Add(ttl)}
+	if _, known := s.m[state]; !known && len(s.m) >= maxOpen {
+		return false
+	}
+	// Cloned: a value cut out of the request would keep all of its address,
+	// up to a megabyte, in memory for as long as the entry lives.
+	s.m[strings.Clone(state)] = &stateEntry{redirect: strings.Clone(redirect), expires: time.Now().Add(ttl)}
+	return true
+}
+
+// clean removes what has expired, every minute until ctx ends.
+func (s *stateStore) clean(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.sweep(time.Now())
+		}
+	}
+}
+
+func (s *stateStore) sweep(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, v := range s.m {
-		if time.Now().After(v.expires) {
+		if now.After(v.expires) {
 			delete(s.m, k)
 		}
 	}
@@ -164,7 +200,8 @@ func main() {
 		assertionKey = assertion.DeriveKey(secret)
 	}
 
-	mux := newMux(stub, clientID, callbackURL, assertionKey,
+	store := newStateStore()
+	mux := newMux(store, stub, clientID, callbackURL, assertionKey,
 		func(ctx context.Context, code string) (*linkedInProfile, error) {
 			return exchangeAndFetch(ctx, clientID, clientSecret, callbackURL, code)
 		})
@@ -174,6 +211,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go store.clean(ctx)
 	go func() {
 		slog.Info("linkedin-oauth listening", "addr", addr, "version", version, "stub", stub, "callback", callbackURL)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -188,10 +226,8 @@ func main() {
 	_ = srv.Shutdown(shutCtx)
 }
 
-func newMux(stub bool, clientID, callbackURL string, assertionKey []byte,
+func newMux(store *stateStore, stub bool, clientID, callbackURL string, assertionKey []byte,
 	exchange func(ctx context.Context, code string) (*linkedInProfile, error)) *http.ServeMux {
-	store := &stateStore{m: map[string]*stateEntry{}}
-
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("linkedin-oauth", version))
 	mux.Handle("GET /oauth/healthz", health.Handler("linkedin-oauth", version))
@@ -213,11 +249,19 @@ func newMux(stub bool, clientID, callbackURL string, assertionKey []byte,
 			http.Error(w, `{"error":"state and redirect required"}`, http.StatusBadRequest)
 			return
 		}
+		if len(state) > maxState {
+			http.Error(w, `{"error":"state too long"}`, http.StatusBadRequest)
+			return
+		}
 		if redirect != appRedirect {
 			http.Error(w, `{"error":"redirect not allowed"}`, http.StatusBadRequest)
 			return
 		}
-		store.put(state, redirect, 10*time.Minute)
+		if !store.put(state, redirect, stateTTL) {
+			slog.Error("too many open sign-ins", "limit", maxOpen)
+			http.Error(w, `{"error":"too many sign-ins, try again in a few minutes"}`, http.StatusServiceUnavailable)
+			return
+		}
 		params := url.Values{}
 		params.Set("response_type", "code")
 		params.Set("client_id", clientID)

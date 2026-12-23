@@ -1,12 +1,9 @@
 package cards
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"time"
 )
 
 // DeviceHeader carries the app's per-install id. For a card nobody has
@@ -45,33 +42,17 @@ func (c Card) Public() Card {
 	return c
 }
 
-func (h *Handlers) caller(r *http.Request) Caller {
-	return Caller{UserID: h.userID(r), DeviceID: r.Header.Get(DeviceHeader)}
+// checkDevice comes before every handler that reads DeviceHeader.
+func checkDevice(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := CheckDeviceID(r.Header.Get(DeviceHeader)); err != nil {
+			respondErr(w, err)
+			return
+		}
+		next(w, r)
+	}
 }
 
-// PhotoDeleter returns a function that removes a card's stored images. It
-// passes on the caller's own credentials, so photo-cdn applies the same
-// ownership check as for an upload. Call it before the card row is gone.
-func PhotoDeleter(photoCDN string) func(ctx context.Context, r *http.Request, slug string) error {
-	client := &http.Client{Timeout: 5 * time.Second}
-	return func(ctx context.Context, r *http.Request, slug string) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, photoCDN+"/p/"+url.PathEscape(slug), nil)
-		if err != nil {
-			return err
-		}
-		for _, k := range []string{"Authorization", DeviceHeader} {
-			if v := r.Header.Get(k); v != "" {
-				req.Header.Set(k, v)
-			}
-		}
-		res, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusNoContent {
-			return fmt.Errorf("photo-cdn delete: HTTP %d", res.StatusCode)
-		}
-		return nil
-	}
+func (h *Handlers) caller(r *http.Request) Caller {
+	return Caller{UserID: h.userID(r), DeviceID: r.Header.Get(DeviceHeader)}
 }

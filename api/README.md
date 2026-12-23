@@ -11,20 +11,19 @@ Go microservices backend for the Dynolabs vCard mobile app.
 | `web-profile` | `services/web-profile/` | SSR public profile page (`dynolabs.io/c/<slug>`) |
 
 ## Architecture
-- Go 1.22, single workspace (`go.work`) covering all services
+- Go 1.25, single workspace (`go.work`) covering all services
 - Each service builds to a distroless static binary
 - HTTP `:8080` per service, `/healthz` and `/readyz` on every service
 - CAP-AP design: PostgreSQL source-of-truth, NATS for replication, eventual consistency
 - Stub-mode flags let services deploy before external credentials (Apple Pass cert, LinkedIn OAuth, Google Wallet) are provisioned
 
 ## CI/CD
-GitHub Actions (`.github/workflows/build.yml`):
+GitHub Actions (`.github/workflows/api-build.yml`):
 1. Matrix-builds all 5 services on push to `main`
-2. Pushes SHA-tagged images to `ghcr.io/dynolabs-io/api/<service>:<sha>`
-3. Triggers SHA bump in `openova-io/openova-private` for Flux to pick up
+2. Pushes SHA-tagged images to `ghcr.io/dynolabs-io/vcard/api/<service>:<sha>`; there is no `:latest`
 
 ## Deployment
-Flux-managed under `openova-io/openova-private/clusters/contabo-mkt/apps/dynolabs/`.
+By Flux, from manifests that pin the image SHA. The SHA is raised by hand.
 
 ## Local development
 ```bash
@@ -32,6 +31,8 @@ cd services/vcard-api
 go run .
 curl localhost:8080/healthz
 ```
+
+From `api/`, `make build`, `make vet` and `make test` cover all services.
 
 ## Tracking
 Umbrella issue: `dynolabs-io/vcard#1`.

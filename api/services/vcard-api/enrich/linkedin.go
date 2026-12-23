@@ -129,7 +129,7 @@ func (c *LinkedInClient) EnrichByVanity(ctx context.Context, vanity string) (Res
 	target := "https://www.linkedin.com/in/" + url.PathEscape(vanity)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		slog.Warn("linkedin enrich: build request failed", "err", err)
+		slog.Warn("linkedin enrich: build request failed", "err", withoutAddress(err))
 		return Result{}, nil
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
@@ -141,7 +141,7 @@ func (c *LinkedInClient) EnrichByVanity(ctx context.Context, vanity string) (Res
 	if err != nil {
 		slog.Warn("linkedin enrich: proxy fetch failed",
 			"vanity_redacted", redactVanity(vanity),
-			"err", err)
+			"err", withoutAddress(err))
 		return Result{}, nil
 	}
 	defer resp.Body.Close()
@@ -218,6 +218,16 @@ func decodeHTMLAttr(s string) string {
 	s = strings.ReplaceAll(s, "&quot;", "\"")
 	s = strings.ReplaceAll(s, "&#39;", "'")
 	return s
+}
+
+// withoutAddress is the reason a request failed. Go wraps it in a url.Error,
+// whose text has the address and with it the name of the person looked up.
+func withoutAddress(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
 }
 
 func redactVanity(v string) string {

@@ -9,25 +9,89 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dynolabs-io/api/services/vcard-api/auth"
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
+	"github.com/dynolabs-io/api/services/vcard-api/enrich"
 	"github.com/dynolabs-io/api/services/vcard-api/leads"
+	"github.com/dynolabs-io/api/services/vcard-api/scans"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
+	"github.com/dynolabs-io/api/services/vcard-api/wallet"
 	"github.com/dynolabs-io/api/shared/assertion"
 )
 
 var testSecret = []byte("0123456789abcdef0123456789abcdef")
 
 type env struct {
-	t   *testing.T
-	db  *sql.DB
-	mux *http.ServeMux
-	v   *auth.Verifier
-	// photosDeleted lists the slugs whose images were asked to go.
-	photosDeleted []string
+	t  *testing.T
+	db *sql.DB
+	h  http.Handler
+	v  *auth.Verifier
+
+	photos      *photoCDN
+	cleanPhotos func() // works off the image deletions that are due
+}
+
+// photoCDN stands in for photo-cdn and the storage behind it. Like the real
+// service it lets vcard-api decide, on the credentials it was sent.
+type photoCDN struct {
+	*httptest.Server
+	mu      sync.Mutex
+	down    bool
+	asked   int
+	deleted map[string]int // slug -> confirmed deletions
+}
+
+func newPhotoCDN(t *testing.T, api func() http.Handler) *photoCDN {
+	p := &photoCDN{deleted: map[string]int{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		check := httptest.NewRequest("GET", "/v1/c/"+slug+"/access", nil)
+		for _, k := range []string{"Authorization", cards.DeviceHeader} {
+			if v := r.Header.Get(k); v != "" {
+				check.Header.Set(k, v)
+			}
+		}
+		rec := httptest.NewRecorder()
+		api().ServeHTTP(rec, check)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.asked++
+		switch {
+		case rec.Code != http.StatusNoContent:
+			w.WriteHeader(rec.Code)
+		case p.down:
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			p.deleted[slug]++
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	p.Server = httptest.NewServer(mux)
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *photoCDN) setDown(down bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = down
+}
+
+func (p *photoCDN) deletions(slug string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.deleted[slug]
+}
+
+func (p *photoCDN) requests() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.asked
 }
 
 func setup(t *testing.T) *env {
@@ -46,18 +110,28 @@ func setup(t *testing.T) *env {
 	if err := cards.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, db: db, mux: http.NewServeMux(), v: auth.New("io.dynolabs.vcard", testSecret)}
-	photos := func(_ context.Context, _ *http.Request, slug string) error {
-		e.photosDeleted = append(e.photosDeleted, slug)
-		return nil
+	// The tests share one database: start without images of earlier tests.
+	if _, err := db.Exec(`DELETE FROM photo_deletions`); err != nil {
+		t.Fatal(err)
 	}
-	repo := cards.NewRepo(db)
-	(&cards.Handlers{Repo: repo, AuthVerify: e.v.UserIDFromBearer, DeletePhotos: photos}).Mount(e.mux)
-	(&auth.Handlers{V: e.v, Users: users.NewRepo(db), Cards: repo,
-		LinkedInKey: assertion.DeriveKey(testSecret), DeletePhotos: photos}).Mount(e.mux)
-	(&leads.Handlers{Repo: leads.NewRepo(db), AuthVerify: e.v.UserIDFromBearer}).Mount(e.mux)
+	mux := http.NewServeMux()
+	e := &env{t: t, db: db, v: auth.New("io.dynolabs.vcard", testSecret)}
+	e.photos = newPhotoCDN(t, func() http.Handler { return e.h })
+	cleaner := &cards.PhotoCleaner{DB: db, PhotoCDN: e.photos.URL, Key: assertion.DerivePhotoKey(testSecret)}
+	e.cleanPhotos = func() { cleaner.CleanDue(context.Background()) }
+	repo, accounts := cards.NewRepo(db), users.NewRepo(db)
+	e.h = e.v.Sessions(accounts, mux)
+	(&cards.Handlers{Repo: repo, AuthVerify: auth.UserID, PhotoKey: cleaner.Key}).Mount(mux)
+	(&auth.Handlers{V: e.v, Users: accounts, Cards: repo, LinkedInKey: assertion.DeriveKey(testSecret)}).Mount(mux)
+	(&leads.Handlers{Repo: leads.NewRepo(db), AuthVerify: auth.UserID}).Mount(mux)
+	(&scans.Handlers{Repo: scans.NewRepo(db), AuthVerify: auth.UserID}).Mount(mux)
+	(&enrich.Handlers{LinkedIn: enrich.NewLinkedInClient("", "", ""), AuthVerify: auth.UserID}).Mount(mux)
+	(&wallet.Handlers{Repo: wallet.NewRepo(db), AuthToken: "wallet-token"}).Mount(mux)
 	return e
 }
+
+// walletToken is what a pass carries for its web-service calls.
+func walletToken(serial string) string { return assertion.WalletToken("wallet-token", serial) }
 
 type who struct{ token, device string }
 
@@ -71,7 +145,7 @@ func (e *env) do(w who, method, path, body string) (int, []byte) {
 		r.Header.Set(cards.DeviceHeader, w.device)
 	}
 	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, r)
+	e.h.ServeHTTP(rec, r)
 	b, _ := io.ReadAll(rec.Body)
 	return rec.Code, b
 }
@@ -146,8 +220,9 @@ func TestUnclaimedCardBelongsToItsDevice(t *testing.T) {
 		})
 	}
 	e.t = t
-	if len(e.photosDeleted) != 0 {
-		t.Fatalf("a refused delete removed photos: %v", e.photosDeleted)
+	e.cleanPhotos()
+	if e.photos.requests() != 0 {
+		t.Fatal("a refused delete reached the photos")
 	}
 
 	e.want(204, owner, "GET", access, ``)
@@ -156,8 +231,9 @@ func TestUnclaimedCardBelongsToItsDevice(t *testing.T) {
 	}
 	e.want(204, owner, "DELETE", path, ``)
 	e.want(404, owner, "DELETE", path, ``)
-	if len(e.photosDeleted) != 1 || e.photosDeleted[0] != c.Slug {
-		t.Fatalf("photos deleted: %v", e.photosDeleted)
+	e.cleanPhotos()
+	if n := e.photos.deletions(c.Slug); n != 1 {
+		t.Fatalf("photos deleted %d times", n)
 	}
 }
 
@@ -178,8 +254,9 @@ func TestClaimedCardBelongsToItsUser(t *testing.T) {
 			t.Errorf("card leaks its owner: %s", b)
 		}
 	}
-	if len(e.photosDeleted) != 0 {
-		t.Fatalf("a refused delete removed photos: %v", e.photosDeleted)
+	e.cleanPhotos()
+	if e.photos.requests() != 0 {
+		t.Fatal("a refused delete reached the photos")
 	}
 	// Any account could once overwrite or read any card through a merge.
 	for _, winner := range []string{"local", "remote"} {
@@ -253,8 +330,9 @@ func TestDeleteAccountErasesOnlyTheCaller(t *testing.T) {
 			t.Errorf("%s: %d rows left for the deleted account, %d for the other", table, g, k)
 		}
 	}
-	if len(e.photosDeleted) != 1 || e.photosDeleted[0] != gone.Slug {
-		t.Errorf("photos deleted: %v", e.photosDeleted)
+	e.cleanPhotos()
+	if g, k := e.photos.deletions(gone.Slug), e.photos.deletions(kept.Slug); g != 1 || k != 0 {
+		t.Errorf("photos deleted: %d times for the deleted account, %d for the other", g, k)
 	}
 }
 
@@ -263,7 +341,7 @@ func TestScanEventsAreInternal(t *testing.T) {
 	r := httptest.NewRequest("POST", "/v1/internal/scan-events", strings.NewReader(`{"targetSlug":"outsider","kind":"vcf"}`))
 	r.Header.Set("X-Forwarded-For", "203.0.113.9")
 	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, r)
+	e.h.ServeHTTP(rec, r)
 	if rec.Code != 404 || e.count(`SELECT count(*) FROM scan_events WHERE target_slug = 'outsider'`) != 0 {
 		t.Fatalf("outside request accepted: %d", rec.Code)
 	}

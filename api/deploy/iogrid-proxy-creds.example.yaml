@@ -2,15 +2,14 @@
 #
 # This is a SKELETON — values intentionally empty. Operators populate it
 # OUT-OF-BAND (sealed-secret / external-secrets / kubectl-create) and apply
-# into the dynolabs namespace on contabo-mkt.
+# into the namespace of vcard-api.
 #
-# Canonical home: openova-private/clusters/contabo-mkt/apps/dynolabs/.
-# The Deployment in vcard-api.yaml already wires these keys as env via
+# The Deployment of vcard-api already wires these keys as env via
 # `valueFrom.secretKeyRef` with `optional: true`, so the pod boots cleanly
 # before this Secret lands — enrichment simply no-ops (graceful skip,
 # matching the LinkedInClient.Enabled() contract).
 #
-# Founder mints the workspace + API key in iogrid billing-svc:
+# An operator mints the workspace + API key in iogrid billing-svc:
 #   1. https://iogrid.org/admin/customers → "vcard" workspace
 #   2. Mint API key (prefix `iog_`)
 #   3. Populate the three fields below as base64 (`kubectl create secret

@@ -2,7 +2,9 @@
 //
 // Reads are public. Uploads and deletes are for the card's owner only: the
 // slug is printed on every shared card, so it proves nothing. We forward the
-// caller's credentials to vcard-api, which owns the ownership rule.
+// caller's credentials to vcard-api, which owns the ownership rule. vcard-api
+// itself deletes the images of a card that is gone the same way: it signs the
+// request and recognises its signature when we ask. No secret is needed here.
 
 package main
 
@@ -17,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,7 +67,9 @@ func main() {
 		mcancel()
 	}
 
-	mux := newMux(minioStore{mc, bucket}, ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")))
+	mux := newMux(minioStore{mc, bucket},
+		ownerCheck(getenv("VCARD_API_URL", "http://vcard-api.dynolabs.svc")),
+		getenv("PUBLIC_BASE_URL", "https://cdn.dynolabs.io"))
 
 	addr := getenv("LISTEN_ADDR", ":8080")
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -91,6 +96,7 @@ type store interface {
 	Put(ctx context.Context, key, contentType string, body []byte) error
 	Get(ctx context.Context, key string) (body io.ReadCloser, contentType string, size int64, err error)
 	Delete(ctx context.Context, key string) error
+	Ready(ctx context.Context) error
 }
 
 type minioStore struct {
@@ -125,6 +131,50 @@ func (s minioStore) Delete(ctx context.Context, key string) error {
 	return s.mc.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 }
 
+// Ready asks for the bucket: the store answers, knows us and has it.
+func (s minioStore) Ready(ctx context.Context) error {
+	ok, err := s.mc.BucketExists(ctx, s.bucket)
+	if err == nil && !ok {
+		err = fmt.Errorf("no bucket %q", s.bucket)
+	}
+	return err
+}
+
+const (
+	readyFor     = 5 * time.Second
+	readyTimeout = 800 * time.Millisecond // a kubelet waits one second
+)
+
+// readiness reports whether the store answers. Everything we serve needs it, so
+// an unready pod only takes requests away that would fail. vcard-api does not
+// depend on us: a card is deleted all the same, and its images stay queued
+// until we confirm. The route is public, so an answer counts for readyFor.
+func readiness(photos store) http.HandlerFunc {
+	var mu sync.Mutex
+	var asked time.Time
+	var down error
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if time.Since(asked) >= readyFor {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyTimeout)
+			down = photos.Ready(ctx)
+			cancel()
+			asked = time.Now()
+			if down != nil {
+				slog.Error("storage does not answer", "err", down)
+			}
+		}
+		ready := down == nil
+		mu.Unlock()
+		if !ready {
+			http.Error(w, `{"ready":false,"store":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}
+}
+
 // ownerCheck asks vcard-api whether the caller may change the card. It
 // returns the HTTP status to answer with; anything but 204 means no.
 func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
@@ -146,7 +196,7 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 		}
 		res.Body.Close()
 		switch res.StatusCode {
-		case http.StatusNoContent, http.StatusForbidden, http.StatusNotFound:
+		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
 			return res.StatusCode
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
@@ -154,13 +204,12 @@ func ownerCheck(apiBase string) func(r *http.Request, slug string) int {
 	}
 }
 
-func newMux(photos store, owner func(r *http.Request, slug string) int) *http.ServeMux {
+// newMux serves the photos under publicBase, the address they have for readers.
+func newMux(photos store, owner func(r *http.Request, slug string) int, publicBase string) *http.ServeMux {
+	publicBase = strings.TrimRight(publicBase, "/")
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("photo-cdn", version))
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ready":true}`))
-	})
+	mux.HandleFunc("GET /readyz", readiness(photos))
 
 	mux.HandleFunc("POST /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		slug := r.PathValue("slug")
@@ -189,15 +238,31 @@ func newMux(photos store, owner func(r *http.Request, slug string) int) *http.Se
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		if err := photos.Put(ctx, objectKey(slug), ctype, body); err != nil {
-			slog.Error("minio put failed", "slug", slug, "err", err)
+		putErr := photos.Put(ctx, objectKey(slug), ctype, body)
+		if putErr != nil {
+			slog.Error("minio put failed", "slug", slug, "err", putErr)
+		}
+		// The card may have been deleted while the photo was on its way, and
+		// its images with it: then nobody would ever remove this one. Asked
+		// even when the caller has hung up or storage reports an error,
+		// because the photo may be stored all the same.
+		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		defer cancelAfter()
+		if owner(r.WithContext(after), cardSlug(slug)) == http.StatusNotFound {
+			if err := photos.Delete(after, objectKey(slug)); err != nil {
+				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
+			}
+			denied(w, http.StatusNotFound)
+			return
+		}
+		if putErr != nil {
 			http.Error(w, `{"error":"upload failed"}`, http.StatusBadGateway)
 			return
 		}
 		// Public URL for the saved object.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"url":"https://cdn.dynolabs.io/p/%s"}`, slug)
+		_, _ = fmt.Fprintf(w, `{"url":"%s/p/%s"}`, publicBase, slug)
 	})
 
 	mux.HandleFunc("GET /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
@@ -254,8 +319,9 @@ func newMux(photos store, owner func(r *http.Request, slug string) int) *http.Se
 
 func denied(w http.ResponseWriter, code int) {
 	msg := map[int]string{
-		http.StatusForbidden: "card not owned by caller",
-		http.StatusNotFound:  "no such card",
+		http.StatusBadRequest: "request not accepted",
+		http.StatusForbidden:  "card not owned by caller",
+		http.StatusNotFound:   "no such card",
 	}[code]
 	if msg == "" {
 		msg = "owner check unavailable"

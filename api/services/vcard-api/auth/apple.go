@@ -10,7 +10,8 @@
 //	the user_id claim.
 //	  ↓
 //	Mobile stores our token in Keychain, sends as Authorization: Bearer.
-//	Per-request: server HMAC-verifies the token (fast, no network).
+//	Per request: Sessions verifies the HMAC, then reads the account from
+//	the database, because a token outlives an account that was deleted.
 //
 // We don't store Apple's identity token — once we've issued our own
 // token, Apple's expiry is irrelevant.
@@ -18,14 +19,15 @@ package auth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto"
 	"crypto/hmac"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -62,9 +64,17 @@ type Verifier struct {
 	HTTPClient  *http.Client
 	SessionTTL  time.Duration
 	keysMu      sync.RWMutex
-	keys        map[string]*ecdsa.PublicKey
+	keys        map[string]*rsa.PublicKey
 	keysFetched time.Time
+
+	unknownMu    sync.Mutex // held during a fetch for an unknown key id
+	unknownAsked time.Time  // when the last one began
 }
+
+// unknownKeyEvery is the time between two fetches for key ids Apple's list did
+// not have. Anyone can send a made-up id, so they must not cost a request each.
+// It is also the longest a key that Apple has just introduced can be refused.
+const unknownKeyEvery = time.Minute
 
 // New constructs a Verifier. bundleID must match the audience claim in
 // Apple identity tokens (the mobile app's bundle identifier). secret is
@@ -82,6 +92,9 @@ func New(bundleID string, secret []byte) *Verifier {
 // VerifyAppleIdentityToken parses and cryptographically verifies an
 // identity token issued by Apple at SIWA completion. On success returns
 // the parsed claims (caller upserts the user keyed by claims.Sub).
+//
+// Apple publishes RSA keys and signs with RS256. That is the one algorithm
+// accepted: the token's own "alg" is compared, never used to choose.
 func (v *Verifier) VerifyAppleIdentityToken(ctx context.Context, tok string) (*AppleClaims, error) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
@@ -98,8 +111,8 @@ func (v *Verifier) VerifyAppleIdentityToken(ctx context.Context, tok string) (*A
 	if err := json.Unmarshal(headerB, &hdr); err != nil {
 		return nil, fmt.Errorf("header parse: %w", err)
 	}
-	if hdr.Alg != "ES256" {
-		return nil, fmt.Errorf("unexpected alg %q (want ES256)", hdr.Alg)
+	if hdr.Alg != "RS256" {
+		return nil, fmt.Errorf("unexpected alg %q (want RS256)", hdr.Alg)
 	}
 
 	pub, err := v.appleKey(ctx, hdr.Kid)
@@ -113,12 +126,7 @@ func (v *Verifier) VerifyAppleIdentityToken(ctx context.Context, tok string) (*A
 	if err != nil {
 		return nil, fmt.Errorf("sig decode: %w", err)
 	}
-	if len(sigBytes) != 64 {
-		return nil, fmt.Errorf("sig length %d (want 64 for ES256)", len(sigBytes))
-	}
-	rInt := new(big.Int).SetBytes(sigBytes[:32])
-	sInt := new(big.Int).SetBytes(sigBytes[32:])
-	if !ecdsa.Verify(pub, digest[:], rInt, sInt) {
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sigBytes); err != nil {
 		return nil, errors.New("signature mismatch")
 	}
 
@@ -136,8 +144,9 @@ func (v *Verifier) VerifyAppleIdentityToken(ctx context.Context, tok string) (*A
 	if v.BundleID != "" && claims.Aud != v.BundleID {
 		return nil, fmt.Errorf("audience %q (want %s)", claims.Aud, v.BundleID)
 	}
+	// A token without an expiry counts as expired: Apple always sets one.
 	now := time.Now().Unix()
-	if claims.Exp != 0 && now > claims.Exp {
+	if now > claims.Exp {
 		return nil, fmt.Errorf("token expired %ds ago", now-claims.Exp)
 	}
 	if claims.Sub == "" {
@@ -201,24 +210,40 @@ func (v *Verifier) VerifySession(tok string) (*SessionClaims, error) {
 // appleKey returns the cached Apple public key for the given kid, refreshing
 // the JWKS from Apple if needed. Apple rotates keys ~yearly so a 24h cache
 // is fine.
-func (v *Verifier) appleKey(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
-	v.keysMu.RLock()
-	k, ok := v.keys[kid]
-	fresh := time.Since(v.keysFetched) < 24*time.Hour
-	v.keysMu.RUnlock()
-	if ok && fresh {
+func (v *Verifier) appleKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+	k, fresh := v.cachedKey(kid)
+	if k != nil && fresh {
 		return k, nil
+	}
+	if k == nil {
+		// Whoever waits here finds the list the one before has fetched.
+		v.unknownMu.Lock()
+		defer v.unknownMu.Unlock()
+		if k, _ = v.cachedKey(kid); k != nil {
+			return k, nil
+		}
+		if time.Since(v.unknownAsked) < unknownKeyEvery {
+			return nil, fmt.Errorf("unknown kid %q", kid)
+		}
+		v.unknownAsked = time.Now()
+		// A stranger who hangs up must not use up the minute.
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := v.refreshJWKS(ctx); err != nil {
 		return nil, err
 	}
-	v.keysMu.RLock()
-	defer v.keysMu.RUnlock()
-	k, ok = v.keys[kid]
-	if !ok {
+	if k, _ = v.cachedKey(kid); k == nil {
 		return nil, fmt.Errorf("unknown kid %q", kid)
 	}
 	return k, nil
+}
+
+// cachedKey returns the key with this id, or nil, and whether the list it was
+// looked up in is recent enough to rely on.
+func (v *Verifier) cachedKey(kid string) (k *rsa.PublicKey, fresh bool) {
+	v.keysMu.RLock()
+	defer v.keysMu.RUnlock()
+	return v.keys[kid], time.Since(v.keysFetched) < 24*time.Hour
 }
 
 func (v *Verifier) refreshJWKS(ctx context.Context) error {
@@ -232,32 +257,22 @@ func (v *Verifier) refreshJWKS(ctx context.Context) error {
 		Keys []struct {
 			Kid string `json:"kid"`
 			Kty string `json:"kty"`
-			Crv string `json:"crv"`
-			X   string `json:"x"`
-			Y   string `json:"y"`
-			Alg string `json:"alg"`
+			N   string `json:"n"`
+			E   string `json:"e"`
 		} `json:"keys"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&set); err != nil {
 		return fmt.Errorf("apple jwks parse: %w", err)
 	}
-	out := make(map[string]*ecdsa.PublicKey, len(set.Keys))
+	out := make(map[string]*rsa.PublicKey, len(set.Keys))
 	for _, jk := range set.Keys {
-		if jk.Kty != "EC" || jk.Crv != "P-256" {
+		if jk.Kty != "RSA" || jk.Kid == "" {
 			continue
 		}
-		x, err := base64.RawURLEncoding.DecodeString(jk.X)
-		if err != nil {
-			continue
-		}
-		y, err := base64.RawURLEncoding.DecodeString(jk.Y)
-		if err != nil {
-			continue
-		}
-		out[jk.Kid] = &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(x),
-			Y:     new(big.Int).SetBytes(y),
+		if k, err := rsaKey(jk.N, jk.E); err == nil {
+			out[jk.Kid] = k
+		} else {
+			slog.Warn("apple jwks: key skipped", "kid", jk.Kid, "err", err)
 		}
 	}
 	if len(out) == 0 {
@@ -268,4 +283,26 @@ func (v *Verifier) refreshJWKS(ctx context.Context) error {
 	v.keysFetched = time.Now()
 	v.keysMu.Unlock()
 	return nil
+}
+
+// rsaKey builds a public key from the "n" and "e" of a JWK.
+func rsaKey(n, e string) (*rsa.PublicKey, error) {
+	nb, err := base64.RawURLEncoding.DecodeString(n)
+	if err != nil {
+		return nil, fmt.Errorf("modulus: %w", err)
+	}
+	eb, err := base64.RawURLEncoding.DecodeString(e)
+	if err != nil {
+		return nil, fmt.Errorf("exponent: %w", err)
+	}
+	k := &rsa.PublicKey{N: new(big.Int).SetBytes(nb)}
+	if k.N.BitLen() < 2048 {
+		return nil, fmt.Errorf("modulus of %d bits is too short", k.N.BitLen())
+	}
+	exp := new(big.Int).SetBytes(eb)
+	if exp.BitLen() > 31 || exp.Int64() < 3 {
+		return nil, errors.New("exponent out of range")
+	}
+	k.E = int(exp.Int64())
+	return k, nil
 }
