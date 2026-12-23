@@ -61,7 +61,10 @@ func (s *shelf) put(of [sha256.Size]byte, body []byte) {
 // answer gives the pass or contact file of a card: the one at hand, or what
 // build makes of it. An answer that is not whole, because a picture did not
 // come, is for this caller only.
-func answer(ctx context.Context, c *card, kind string, build func() (body []byte, whole bool, err error)) ([]byte, error) {
+//
+// The turn is that of the card and the kind: the contact file that the code on
+// a pass leads to must not stand behind others because the pass was just made.
+func answer(ctx context.Context, c *card, kind string, build func(turn string) (body []byte, whole bool, err error)) ([]byte, error) {
 	fields, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
@@ -70,7 +73,8 @@ func answer(ctx context.Context, c *card, kind string, build func() (body []byte
 	if body := kept.get(of); body != nil {
 		return body, nil
 	}
-	done, ok := inWork.take(ctx, c.Slug)
+	turn := c.Slug + " " + kind
+	done, ok := inWork.take(ctx, turn)
 	if !ok {
 		return nil, errBusy
 	}
@@ -78,7 +82,7 @@ func answer(ctx context.Context, c *card, kind string, build func() (body []byte
 	if body := kept.get(of); body != nil { // made while we waited
 		return body, nil
 	}
-	body, whole, err := build()
+	body, whole, err := build(turn)
 	if err == nil && whole {
 		kept.put(of, body)
 	}

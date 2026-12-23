@@ -117,6 +117,15 @@ func TestAnswerWithoutItsPhotoIsNotKept(t *testing.T) {
 		t.Error("the contact file stays without its photo")
 	}
 
+	// The same with a logo.
+	s.set(`{"slug":"abcd2345","name":"Ada","brandLogoUrl":"https://cdn.example/a-brand?v=1"}`)
+	s.photo = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }
+	without := get(s, "/pass/apple?slug=abcd2345").Body.Len()
+	s.photo = good
+	if with := get(s, "/pass/apple?slug=abcd2345").Body.Len(); with == without {
+		t.Error("the pass stays without its logo")
+	}
+
 	s.set(strings.Replace(adasCard, "Ada", "Bea", 1)[:len(adasCard)-1] + `,"brandLogoUrl":"https://logo.clearbit.com/x"}`)
 	s.made.Store(0)
 	for range 2 {
