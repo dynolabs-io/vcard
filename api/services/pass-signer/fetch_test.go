@@ -56,6 +56,33 @@ func TestImageFetchStaysOutside(t *testing.T) {
 	}
 }
 
+// Our own CDN is the one server that may be inside: where the name service of
+// the cluster knows it, the way does not lead over the internet.
+func TestOwnCDNMayBeInside(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch at := r.URL.Path; {
+		case at == "/large":
+			_, _ = w.Write(make([]byte, 600<<10))
+		case at == "/gone":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("a page that says so"))
+		case len(at) > len("/x"): // /xxx leads to /xx and that to /x
+			http.Redirect(w, r, at[:len(at)-1], http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("picture"))
+		}
+	}))
+	defer srv.Close()
+	client := newImageClient(strings.TrimPrefix(srv.URL, "https://"), "")
+	client.Transport.(onlyFrom).next.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	useClient(t, client)
+	for path, want := range map[string]int{"/x": 7, "/xxx": 7, "/xxxx": 0, "/gone": 0, "/large": 500 << 10} {
+		if b, err := fetchPicture(context.Background(), srv.URL+path); len(b) != want || (err == nil) != (want > 0) {
+			t.Errorf("%s: %d bytes, %v", path, len(b), err)
+		}
+	}
+}
+
 func useClient(t *testing.T, c *http.Client) {
 	before := imageClient
 	imageClient = c
@@ -198,7 +225,7 @@ func TestPicturesShareOneTimeLimit(t *testing.T) {
 		_, _ = w.Write([]byte(r.URL.Path))
 	}
 	outside(t, outsideHosts, both)
-	if got := fetchPictures(context.Background(), "https://cdn.example/photo", "https://media.licdn.com/logo"); string(got[0]) != "/photo" || string(got[1]) != "/logo" {
+	if got, whole := fetchPictures(context.Background(), "https://cdn.example/photo", "https://media.licdn.com/logo"); string(got[0]) != "/photo" || string(got[1]) != "/logo" || !whole {
 		t.Errorf("one after the other: %q", got)
 	}
 

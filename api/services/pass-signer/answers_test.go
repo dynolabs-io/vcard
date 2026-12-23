@@ -32,14 +32,18 @@ func callWithoutReading(t *testing.T, srv *httptest.Server, path string) net.Con
 	return c
 }
 
-// answering sends 500 KB to everybody through a, on a server like ours. What
-// is received when an answer ends is how long it took.
+// answering sends 500 KB to everybody through a, on a server like ours, the
+// same ones to those who ask for /same. What is received when an answer ends is
+// how long it took.
 func answering(t *testing.T, a *answers) (*httptest.Server, chan time.Duration) {
 	ended := make(chan time.Duration, 100)
-	body := bytes.Repeat([]byte("x"), 500<<10)
+	same := bytes.Repeat([]byte("x"), 500<<10)
 	srv := httptest.NewUnstartedServer(nil)
 	srv.Config = newServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+		body, start := same, time.Now()
+		if r.URL.Path != "/same" {
+			body = bytes.Clone(same)
+		}
 		a.send(w, r, body)
 		ended <- time.Since(start)
 	}))
@@ -49,7 +53,7 @@ func answering(t *testing.T, a *answers) (*httptest.Server, chan time.Duration) 
 }
 
 func TestUnreadAnswerEnds(t *testing.T) {
-	a := &answers{room: 10, limit: time.Second}
+	a := &answers{room: 10 << 20, limit: time.Second}
 	srv, ended := answering(t, a)
 	c := callWithoutReading(t, srv, "/")
 	select {
@@ -87,7 +91,7 @@ func TestUnreadAnswerEnds(t *testing.T) {
 // A complete answer is not thrown away with its connection.
 func TestLateReaderGetsAll(t *testing.T) {
 	body := bytes.Repeat([]byte("x"), 24<<10) // the caller's side takes 16, ours keeps the rest
-	a := &answers{room: 10, limit: time.Minute}
+	a := &answers{room: 10 << 20, limit: time.Minute}
 	srv := httptest.NewUnstartedServer(nil)
 	srv.Config = newServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
@@ -103,7 +107,7 @@ func TestLateReaderGetsAll(t *testing.T) {
 }
 
 func TestOldestUnreadAnswerMakesRoom(t *testing.T) {
-	a := &answers{room: 3, limit: time.Minute}
+	a := &answers{room: 3 * (500<<10 + perCaller), limit: time.Minute}
 	srv, ended := answering(t, a)
 	for i := range 6 {
 		callWithoutReading(t, srv, "/")
@@ -123,12 +127,32 @@ func TestOldestUnreadAnswerMakesRoom(t *testing.T) {
 	}
 }
 
+// A room full of people who read slowly gets one answer, which is there once.
+// Each of them costs something nevertheless.
+func TestSameAnswerCountsOnce(t *testing.T) {
+	a := &answers{room: 500<<10 + 10*perCaller, limit: time.Minute}
+	srv, ended := answering(t, a)
+	for range 10 {
+		callWithoutReading(t, srv, "/same")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(ended) > 0 {
+		t.Error("one of ten was cut off, although all have room")
+	}
+	callWithoutReading(t, srv, "/same")
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Error("callers cost nothing")
+	}
+}
+
 // Both kinds of answer go out with the limit.
 func TestPassAndContactFileHaveTheLimit(t *testing.T) {
 	before := sending.limit
 	sending.limit = 0
 	defer func() { sending.limit = before }()
-	api := cardsServer(t, nil)
+	api := cardsServer(t)
 	srv := httptest.NewUnstartedServer(nil)
 	srv.Config = newServer("", (&server{signer: throwawaySigner(t), apiBase: api.URL}).mux())
 	srv.Start()

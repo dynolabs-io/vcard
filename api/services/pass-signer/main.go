@@ -33,7 +33,6 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -234,11 +233,6 @@ type server struct {
 	walletBase, walletToken string
 }
 
-// rendering lets one request at a time work on pictures. A decoded picture
-// takes up to 12 MB, and a few at once would exceed the container's memory.
-// Never hold it while talking to a caller: a slow one would stop all others.
-var rendering sync.Mutex
-
 func (s *server) mux() *http.ServeMux {
 	stub := s.signer == nil
 	mux := http.NewServeMux()
@@ -290,31 +284,10 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, `{"error":"cardId or slug required"}`, http.StatusBadRequest)
 			return
 		}
-		name := slug
-		if cardID != "" {
-			name = strings.ToLower(cardID) // as fetchCard, which prefers the id
-		}
-		done, ok := takePlace(w, r, name)
-		if !ok {
-			http.Error(w, `{"error":"busy, please try again"}`, http.StatusServiceUnavailable)
-			return
-		}
-		defer done()
-		// Reach-analytics emission for Wallet pass downloads. Fires
-		// fire-and-forget BEFORE the (expensive) pass build so even
-		// if the build later fails, the intent-to-add is counted.
-		// Per TBD-V07 (#13). Emission keyed by slug — when only
-		// cardID is provided the row is skipped (no slug to bucket by).
-		if slug != "" {
-			go emitScanEventPS(s.apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		c, err := fetchCard(ctx, s.apiBase, cardID, slug)
+		c, err := readCard(r.Context(), s.apiBase, cardID, slug)
 		if err != nil {
 			slog.Warn("fetch card failed", "err", err, "slug", slug, "cardId", cardID, "ua", r.UserAgent())
-			msg, status := cardError(err)
-			http.Error(w, `{"error":"`+msg+`"}`, status)
+			fail(w, `{"error":"%s"}`, err)
 			return
 		}
 		slog.Info("pass requested",
@@ -325,25 +298,39 @@ func (s *server) mux() *http.ServeMux {
 			"hasLogo", c.BrandLogoURL != "",
 			"ua", r.UserAgent())
 
-		// Fetch brand logo + profile photo BEFORE buildPass so the QR
-		// vCard can embed a small JPEG thumbnail of the photo (iOS Camera
-		// only saves embedded photos from a scanned QR, not remote URIs).
-		pictures := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
-		photoBytes, brandLogoBytes := pictures[0], pictures[1]
-
-		pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
-		if s.walletToken != "" {
-			pass.WebServiceURL = s.walletBase
-			pass.AuthenticationToken = assertion.WalletToken(s.walletToken, pass.SerialNumber)
+		out, err := answer(r.Context(), c, mode, func() ([]byte, bool, error) {
+			pictures, whole := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
+			pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
+			if s.walletToken != "" {
+				pass.WebServiceURL = s.walletBase
+				pass.AuthenticationToken = assertion.WalletToken(s.walletToken, pass.SerialNumber)
+			}
+			done, ok := drawing.take(r.Context(), c.Slug)
+			if !ok {
+				return nil, false, errBusy
+			}
+			defer done()
+			assets := passAssets(c, pictures[0], pictures[1])
+			done()
+			out, err := s.signer.Build(pass, assets)
+			if err != nil {
+				slog.Error("build pass failed", "err", err)
+				err = errSign
+			}
+			return out, whole, err
+		})
+		// Reach-analytics emission for Wallet pass downloads, fire and
+		// forget. Also when the build failed, so the intent-to-add is
+		// counted, but not for a caller who is asked to come back.
+		// Per TBD-V07 (#13). Emission keyed by slug — when only
+		// cardID is provided the row is skipped (no slug to bucket by).
+		if slug != "" && err != errBusy {
+			go emitScanEventPS(s.apiBase, slug, "pkpass", r.Header.Get("User-Agent"))
 		}
-
-		out, err := s.signer.Build(pass, passAssets(c, photoBytes, brandLogoBytes))
 		if err != nil {
-			slog.Error("build pass failed", "err", err)
-			http.Error(w, `{"error":"sign failed"}`, http.StatusInternalServerError)
+			fail(w, `{"error":"%s"}`, err)
 			return
 		}
-		done()
 		w.Header().Set("Content-Type", "application/vnd.apple.pkpass")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pkpass"`, c.Slug))
 		sending.send(w, r, out)
@@ -371,45 +358,47 @@ func (s *server) mux() *http.ServeMux {
 			http.Error(w, "slug required", http.StatusBadRequest)
 			return
 		}
-		done, ok := takePlace(w, r, slug)
-		if !ok {
-			http.Error(w, "busy, please try again", http.StatusServiceUnavailable)
+		c, err := readCard(r.Context(), s.apiBase, "", slug)
+		if err != nil {
+			slog.Warn("vcf fetch card failed", "err", err, "slug", slug, "ua", r.UserAgent())
+			fail(w, "%s", err)
 			return
 		}
-		defer done()
+		body, err := answer(r.Context(), c, "contact file", func() ([]byte, bool, error) {
+			// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
+			// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
+			// pixels rendered), and the .vcf response is still tiny by web
+			// standards.
+			var photoEmbed []byte
+			pictures, whole := fetchPictures(r.Context(), c.PhotoURL)
+			if raw := pictures[0]; raw != nil {
+				done, ok := drawing.take(r.Context(), c.Slug)
+				if !ok {
+					return nil, false, errBusy
+				}
+				defer done()
+				if enc, err := reencodeJPEG(raw, 512, 70); err == nil {
+					photoEmbed = enc
+				} else {
+					slog.Warn("vcf photo reencode failed", "err", err)
+				}
+			}
+			return []byte(buildVCardWithEmbeddedPhoto(c, s.webBase, photoEmbed)), whole, nil
+		})
+		if err != nil {
+			fail(w, "%s", err)
+			return
+		}
 		// Fire-and-forget reach-analytics emission. /v/<slug> is the
 		// Wallet-pass QR target — a hit here means the recipient scanned.
 		// Bucket = "vcf" (response is a downloadable .vcf attachment).
 		go emitScanEventPS(s.apiBase, slug, "vcf", r.Header.Get("User-Agent"))
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		c, err := fetchCard(ctx, s.apiBase, "", slug)
-		if err != nil {
-			slog.Warn("vcf fetch card failed", "err", err, "slug", slug, "ua", r.UserAgent())
-			msg, status := cardError(err)
-			http.Error(w, msg, status)
-			return
-		}
-		// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
-		// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
-		// pixels rendered), and the .vcf response is still tiny by web
-		// standards.
-		var photoEmbed []byte
-		if raw := fetchPictures(r.Context(), c.PhotoURL)[0]; raw != nil {
-			if enc, err := reencodeJPEG(raw, 512, 70); err == nil {
-				photoEmbed = enc
-			} else {
-				slog.Warn("vcf photo reencode failed", "err", err)
-			}
-		}
-		body := buildVCardWithEmbeddedPhoto(c, s.webBase, photoEmbed)
-		done()
 		w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))
 		w.Header().Set("Cache-Control", "private, max-age=60")
-		sending.send(w, r, []byte(body))
-		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", len(photoEmbed) > 0, "bytes", len(body))
+		sending.send(w, r, body)
+		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", c.PhotoURL != "", "bytes", len(body))
 	})
 
 	mux.HandleFunc("POST /pass/google", func(w http.ResponseWriter, r *http.Request) {
@@ -418,11 +407,8 @@ func (s *server) mux() *http.ServeMux {
 	return mux
 }
 
-// passAssets draws the pictures of a pass.
+// passAssets draws the pictures of a pass. The caller has the turn to draw.
 func passAssets(c *card, photoBytes, brandLogoBytes []byte) map[string][]byte {
-	rendering.Lock()
-	defer rendering.Unlock()
-
 	// Apple's "logo" header slot (top-left of the pass) is a small
 	// rectangular chip rendered ABOVE the strip. The "icon" is a
 	// square (29pt) shown wherever the pass appears in lists /
@@ -510,8 +496,13 @@ func uaFamilyPS(ua string) string {
 	}
 }
 
-// maxPixels is LinkedIn's largest photo. The app uploads 512×512.
-const maxPixels = 800 * 800
+// maxPixels is LinkedIn's largest photo. The app uploads 512×512. A side has a
+// limit of its own, because the decoder works on whole blocks: 17 by 37,647
+// pixels cost it twice as much as 800 by 800.
+const (
+	maxPixels = 800 * 800
+	maxSide   = 2000
+)
 
 // decodeImage reads a picture somebody else chose. The size in its header is
 // checked first: the decoder reserves memory for all of it before it reads a
@@ -522,7 +513,7 @@ func decodeImage(b []byte) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
+	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > maxSide || cfg.Width > maxPixels/cfg.Height {
 		return nil, fmt.Errorf("refusing a picture of %d by %d pixels", cfg.Width, cfg.Height)
 	}
 	if format == "jpeg" && (cfg.ColorModel == color.CMYKModel || bytes.Count(b, startOfScan) > maxScans(b)) {
@@ -914,16 +905,45 @@ func coverDrawPhoto(canvas *image.NRGBA, photoBytes []byte, ox, oy, w, h int) {
 	}
 }
 
-// errNoCard means vcard-api answered and has no such card.
-var errNoCard = errors.New("card not found")
+// What a caller may learn of a failure. Anything else is trouble between us
+// and vcard-api, whose details stay in the log.
+var (
+	errNoCard = errors.New("card not found") // vcard-api answered and has none
+	errBusy   = errors.New("busy, please try again")
+	errSign   = errors.New("sign failed")
+)
 
-// cardError is what the caller learns when a card could not be read. Anything
-// but a missing card is trouble on our side, whose details stay in the log.
-func cardError(err error) (msg string, status int) {
-	if errors.Is(err, errNoCard) {
-		return errNoCard.Error(), http.StatusNotFound
+// fail answers with the cause, put into form.
+func fail(w http.ResponseWriter, form string, err error) {
+	status := http.StatusBadGateway
+	switch err {
+	case errNoCard:
+		status = http.StatusNotFound
+	case errBusy:
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "5")
+	case errSign:
+		status = http.StatusInternalServerError
+	default:
+		err = errors.New("card service unavailable")
 	}
-	return "card service unavailable", http.StatusBadGateway
+	http.Error(w, fmt.Sprintf(form, err), status)
+}
+
+// asking bounds the calls to vcard-api, which come before a place in work: an
+// answer at hand needs none, and names without a card must not take any.
+var asking = make(chan struct{}, 16)
+
+func readCard(ctx context.Context, apiBase, id, slug string) (*card, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	select {
+	case asking <- struct{}{}:
+		defer func() { <-asking }()
+		return fetchCard(ctx, apiBase, id, slug)
+	case <-ctx.Done():
+		return nil, errBusy
+	}
 }
 
 func fetchCard(ctx context.Context, apiBase, id, slug string) (*card, error) {
@@ -1155,8 +1175,6 @@ func foldVCardLine(line string) string {
 // Used by the /v/<slug>.vcf endpoint to size the embedded photo
 // appropriately — full-res on contact detail but not multi-MB.
 func reencodeJPEG(src []byte, size int, quality int) ([]byte, error) {
-	rendering.Lock()
-	defer rendering.Unlock()
 	srcImg, err := decodeImage(src)
 	if err != nil {
 		return nil, err
