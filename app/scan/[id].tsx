@@ -61,7 +61,7 @@ export default function ScanDetailScreen() {
     if (!scan || saving) return;
     setSaving(true);
     try {
-      await updateScan(scan.id, { notes, tags });
+      await updateScan(scan.id, { notes, tags }, scan);
       router.back();
     } catch (e) {
       Alert.alert('Save failed', String(e));

@@ -2,7 +2,7 @@
 // AsyncStorage so the app works offline; on every successful API call
 // we refresh the local cache.
 
-import { api, ApiError } from './api';
+import { api, ApiError, boot } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
 import { uploadPhoto } from './photo';
@@ -18,8 +18,9 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // ALWAYS start from local cards so an offline-created card (saved when
   // the API was unreachable) doesn't disappear once the API comes back.
   // Then merge any new server cards that we don't already have locally.
-  const { token } = getAuthSnapshot();
   const local = await listLocal();
+  await boot; // the Cards tab is on the screen before the session has been read
+  const { token } = getAuthSnapshot();
   let remote: Card[];
   try {
     remote = await api.listCards();
@@ -40,14 +41,16 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   }
   const localIds = new Set(local.map(c => c.id));
   for (const c of remote) {
-    if (!localIds.has(c.id) && !(await getCard(c.id))) await saveLocal(c);
+    if (localIds.has(c.id) || await getCard(c.id)) continue;
+    if (accountDeleted(token)) break; // the list is older than the deletion
+    await saveLocal(c);
   }
 
   const cards = await listLocal();
   // Nobody waits for pictures, an upload may take a minute. What does not go
   // up now stays a file on the card and is tried again the next time.
   for (const c of cards) void sendPictures(c.id);
-  return { cards, source: 'remote', notice: refused.join('\n\n') || undefined };
+  return { cards, source: 'remote', notice: (!accountDeleted(token) && refused.join('\n\n')) || undefined };
 }
 
 /** The stored card a screen knows by this id. It may have got its server id since. */
@@ -83,7 +86,7 @@ const sent = new Map<string, Promise<Card>>();
 function send(card: Card, madeIn: string | null, twin?: Card): Promise<Card> {
   let answer = sent.get(card.id);
   if (!answer) {
-    answer = (twin ? replaceLocal(card, twin) : create(card, madeIn)).catch(e => {
+    answer = (twin ? replaceLocal(card, twin, madeIn) : create(card, madeIn)).catch(e => {
       sent.delete(card.id);
       const never = e instanceof ApiError && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
       return never ? { ...card, refused: e.status === 401 ? refusal(e) : NOT_ACCEPTED } : card;
@@ -91,6 +94,11 @@ function send(card: Card, madeIn: string | null, twin?: Card): Promise<Card> {
     sent.set(card.id, answer);
   }
   return answer;
+}
+
+/** Nothing of a deleted account goes to the server any more, or back to this phone. */
+function stopIfDeleted(madeIn: string | null): void {
+  if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
 }
 
 async function create(card: Card, madeIn: string | null): Promise<Card> {
@@ -103,9 +111,9 @@ async function create(card: Card, madeIn: string | null): Promise<Card> {
   // 401: the account behind the session is gone and the app has just signed
   // itself out. The card then belongs to this device, like any other, unless the
   // user has asked to delete that account: then the card has left the phone with
-  // it, or it waits there until it is saved again (see signOut).
+  // it, or it waits there until it is saved again (see holdBack).
   const post = async () => {
-    if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
+    stopIfDeleted(madeIn);
     return api.createCard(body);
   };
   const saved = await post().catch(async e => {
@@ -113,17 +121,18 @@ async function create(card: Card, madeIn: string | null): Promise<Card> {
     if (here && !here.refused) return post();
     throw e;
   });
-  return replaceLocal(card, saved);
+  return replaceLocal(card, saved, madeIn);
 }
 
 /** The server's card takes the place of the one that was made here. Pictures
  *  that are still files stay on it until sendPictures has brought them up. */
-async function replaceLocal(made: Card, saved: Card): Promise<Card> {
+async function replaceLocal(made: Card, saved: Card, madeIn: string | null): Promise<Card> {
   const card = { ...((await getCard(saved.id)) ?? saved) }; // a twin may be on this phone already
   for (const [field] of PICTURES) {
     if (!card[field] && made[field]?.startsWith('file:')) card[field] = made[field];
   }
   await deleteLocal(made.id);
+  stopIfDeleted(madeIn); // the answer may come after the clean-up
   await saveLocal(card);
   return card;
 }
@@ -166,7 +175,11 @@ export async function sendPictures(id: string): Promise<string | undefined> {
 export async function updateCardSynced(edited: Card, opened: Card): Promise<string | undefined> {
   const next = { ...(await current(edited)) };
   // Not on the server yet: it goes there when the Cards tab opens.
-  if (!next.slug) { await saveLocal({ ...next, refused: undefined }); return undefined; }
+  if (!next.slug) {
+    const kept = await changeCard(next.id, () => ({ ...next, refused: undefined }));
+    if (!kept) throw new Error(refusal(new ApiError(401, null, 'it has left the phone, with its account')));
+    return undefined;
+  }
 
   const stored = await getCard(next.id);
   const changed: typeof PICTURES[number][0][] = [];

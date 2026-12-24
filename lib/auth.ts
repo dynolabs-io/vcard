@@ -11,7 +11,7 @@ import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
-import { changeCard, deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
+import { changeCard, deleteCard as deleteLocal, inTurn, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
@@ -233,7 +233,10 @@ export async function applyMergeResolutions(resolutions: ConflictResolution[]): 
   const r = await api.claim(did, resolutions);
   // Where this phone's version was chosen, that is now the card.
   const mine = new Set(resolutions.filter(x => x.winner === 'local').map(x => x.slug));
-  for (const c of (r.userCards || [])) await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
+  for (const c of (r.userCards || [])) {
+    if (!cachedToken || accountDeleted(cachedToken)) break; // the account may be gone since the server was asked
+    await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
+  }
   // For "both" winners the server has a NEW slug; the old local card
   // (still in storage) is left alone — it stays as an anonymous backup.
   // The new slugged card from r.resolved is already in r.userCards.
@@ -288,16 +291,18 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   };
 }
 
+/** The user has asked to delete the account, whatever came of it. What was made in it and never
+ *  sent must not be published by itself any more: the user has to save it once more. */
+async function holdBack(): Promise<void> {
+  for (const { id } of await listLocal()) {
+    await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
+  }
+}
+
 export async function signOut(): Promise<void> {
   // First, while it is known who that was: the next one to sign in is somebody else.
   if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
-  // Perhaps the account is gone. What was made in it and never sent must not be
-  // published by itself: the user has to save it once more.
-  if (deletionOpen) {
-    for (const { id } of await listLocal()) {
-      await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
-    }
-  }
+  if (deletionOpen) await holdBack();
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
@@ -320,18 +325,22 @@ export function deleteAccount(): Promise<void> {
 
 async function askForDeletion(): Promise<void> {
   const session = cachedToken;
-  if (!session) throw new ApiError(401, null, 'signed out'); // while the user was being asked
+  if (!session) { // the user was signed out while being asked
+    await holdBack().catch(() => {});
+    throw new ApiError(401, null, 'signed out');
+  }
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
     await api.deleteAccount();
   } catch (e) {
+    await holdBack().catch(() => {});
     const unauthorized = e instanceof ApiError && e.status === 401;
-    if (!unauthorized) {
-      await setDeletionOpen(true).catch(() => {});
-      if (lastRefused !== session) throw e;
-      // Another request has heard it meanwhile: that is as good as an answer.
-    }
+    if (!unauthorized) await setDeletionOpen(true).catch(() => {});
+    // The session has ended meanwhile. What stayed would be the mark of the next one.
+    if (cachedToken !== session) await setDeletionOpen(false).catch(() => {});
+    // Another request may have heard it: that is as good as an answer.
+    if (!unauthorized && lastRefused !== session) throw e;
     if (cachedToken === session) await sessionRefused();
     if (accountDeleted(session)) return; // by this request or an earlier one
     throw unauthorized ? e : new ApiError(401, null, 'the session was refused');
@@ -342,7 +351,7 @@ async function askForDeletion(): Promise<void> {
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
-  for (const c of await listLocal()) {
+  for (const c of await inTurn(listLocal)) { // with the card that is being stored
     // No slug: made in this account but never sent. Kept, it would be sent later.
     if (c.userId || !c.slug) await deleteLocal(c.id);
   }
@@ -360,7 +369,8 @@ async function saveRemote(remote: Card): Promise<void> {
     }
     return card;
   });
-  if (!here) await saveLocal(remote);
+  // The account may be gone since the server was asked.
+  if (!here && cachedToken && !accountDeleted(cachedToken)) await saveLocal(remote);
 }
 
 function cardsEqual(a: Card, b: Card): boolean {

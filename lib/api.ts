@@ -30,7 +30,7 @@ export class TimeoutError extends Error {
 // read. A request made before that waits: the Cards tab is on the screen first,
 // and without the session the server would show it an anonymous phone's cards.
 let booted!: () => void;
-const boot = new Promise<void>(done => { booted = done; });
+export const boot = new Promise<void>(done => { booted = done; });
 let authTokenProvider: () => Promise<string | null> = () => boot.then(() => authTokenProvider());
 let onTokenRejected: (token: string) => Promise<void> = async () => {};
 /** `rejected` hears about a token the server no longer accepts (401): it has
@@ -234,8 +234,11 @@ export const api = {
   scansCreate: (s: Partial<ServerScan> & { targetSlug: string }) =>
     request<ServerScan>('/v1/scans', { method: 'POST', body: JSON.stringify(s) }),
   scansList: () => request<ServerScan[]>('/v1/scans'),
-  scansUpdate: (id: string, patch: Partial<ServerScan>) =>
-    request<ServerScan>(`/v1/scans/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  /** `seen` is the updatedAt of the copy that `patch` comes from: 412 if there is a newer one. */
+  scansUpdate: (id: string, patch: Partial<ServerScan>, seen?: string) =>
+    request<ServerScan>(`/v1/scans/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(patch), headers: seen ? { 'If-Match': `"${seen}"` } : {},
+    }),
   scansDelete: (id: string) =>
     request<null>(`/v1/scans/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   scansInbox: () => request<InboxSummary>('/v1/scans/inbox'),
