@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
-import { listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
+import { fetchMissingCards, listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
 import {
   findDynolabsContacts, getContactsPermissionStatus, needsUpdate, requestContactsPermission,
   updateContactFromCard,
@@ -32,6 +32,10 @@ export default function ScannedScreen() {
       }
       const list = await listScans();
       if (!cancelled) setScans(list);
+      if (await fetchMissingCards()) {
+        const named = await listScans();
+        if (!cancelled) setScans(named);
+      }
       // Check iOS Contacts for Dynolabs cards that need updating.
       await checkContactsBanner();
     })();

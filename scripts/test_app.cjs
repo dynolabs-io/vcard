@@ -909,6 +909,59 @@ function scanServer() {
 }
 const openTab = async name => { const screen = mount(require(path.join(ROOT, `app/(tabs)/${name}.tsx`)).default); screen(); await quiet(); return screen; };
 
+/** What the Scanned tab shows for each scan: the name first. */
+const rows = screen => {
+  const { data, renderItem } = nodes(screen()).find(n => n.type === 'FlatList').props;
+  return data.map(item => nodes(renderItem({ item })).filter(n => n.type === 'Text').map(text));
+};
+const person = slug => ({ ...CARD, slug, name: `Name of ${slug}`, company: 'Engines', phones: ['1', '2'], email: undefined });
+
+test('scans of the other phone and one made without a connection get their names, once', async () => {
+  const s = scanServer();
+  let up = true, asked = [];
+  const p = await phone({
+    signedIn: true,
+    server: c => {
+      const slug = c.url.split('/v1/c/')[1];
+      if (!slug) return s.server(c);
+      if (!up) unreachable();
+      asked.push(slug);
+      return slug === 'gone' ? { status: 404 } : { body: person(slug) };
+    },
+  });
+  const now = '2026-02-01T00:00:00Z';
+  ['far', 'gone', ...Array.from({ length: 20 }, (_, i) => `n${i}`)].forEach((targetSlug, i) =>
+    s.scans.set(`r9${i}`, ['u1', { targetSlug, notes: '', tags: [], scannedAt: now, createdAt: now, updatedAt: now }]));
+  up = false;
+  const offline = (await scanCode('https://web.test/c/near')).name;
+  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: 'near', cardSnapshot: { name: offline }, notes: 'mine' });
+  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: '', cardSnapshot: { name: '' } });
+  await p.lib('scans').createScan(NEW_SCAN);
+  const names = screen => rows(screen).map(([n]) => n).sort();
+  assert.equal(names(await openTab('scanned')).filter(n => n.startsWith('Name of')).length, 0);
+  assert.deepEqual(asked, []);
+  up = true;
+  const got = names(await openTab('scanned'));
+  assert.equal(got.filter(n => n.startsWith('Name of')).length, 22);
+  assert.deepEqual(got.filter(n => !n.startsWith('Name of')), ['(unknown)', '(unknown)', 'Third Party']);
+  assert.equal(new Set(asked).size, 23);
+  asked = [];
+  const again = await openTab('scanned');
+  assert.deepEqual(asked, ['gone']); // the others are kept
+  assert.ok(rows(again).some(row => row.includes('Name of near') && row.includes('Engines')));
+  const near = (await p.lib('scans').listScans()).find(x => x.targetSlug === 'near');
+  assert.deepEqual([near.notes, near.cardSnapshot.phones], ['mine', ['1', '2']]);
+  assert.deepEqual(p.calls('PATCH'), []); // a name is no edit
+  assert.ok(!p.calls('GET').some(c => c.url.endsWith('/v1/c/'))); // no card of ours: nobody to ask for
+});
+
+test('without a connection the Scanned tab does not try every card', async () => {
+  const scans = Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, targetSlug: `n${i}`, notes: '', tags: [], scannedAt: '2026-01-01T00:00:00Z' }));
+  const p = await phone({ scans, server: unreachable });
+  await openTab('scanned');
+  assert.equal(p.calls('GET').length, 8);
+});
+
 test('a contact that is no card of ours is never sent', async () => {
   const p = await phone({ signedIn: true, server: scanServer().server });
   await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: '' });
