@@ -1144,68 +1144,140 @@ for (const [how, label] of [['Apple', 'Sign in with Apple'], ['LinkedIn', 'Conti
   });
 }
 
+const MARK = 'dynolabs.session.deletion';
+const accountTab = async () => {
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await quiet();
+  return { signOut: () => button(screen(), 'Sign out').onPress(), remove: async () => { button(screen(), 'Delete account').onPress(); await answer('Delete account'); } };
+};
+/** What the server does with DELETE is up to the test; afterwards it refuses the session if `refuses`, or cannot be reached. */
+const deletionServer = (onDelete, after = {}) => c => {
+  if (after.offline) unreachable();
+  if (after.refuses && c.headers.Authorization) return { status: 401 };
+  if (c.method === 'DELETE' && c.url.endsWith('/v1/users/me')) return onDelete();
+  return { status: c.method === 'GET' ? 200 : 201, body: c.method === 'GET' ? [] : { ...CARD, id: 'new', slug: 'new' } };
+};
+const nothingSent = p => assert.deepEqual([...p.calls('POST'), ...p.calls('PUT'), ...p.calls('PATCH')], []);
+
 for (const list of [CARDS, SCANS, DELETED]) {
-  test(`the account is deleted, and iOS cannot read ${list}: nothing of it is sent, and the phone is empty at the latest after the next start`, async () => {
-    let gone = false;
-    const p = await phone({ ...STORED, signedIn: true, server: c => {
-      if (gone && c.headers.Authorization) return { status: 401 };
-      if (c.method === 'DELETE' && c.url.endsWith('/v1/users/me')) { gone = true; return { status: 204 }; }
-      return { status: c.method === 'GET' ? 200 : 201, body: c.method === 'GET' ? [] : { ...CARD, id: 'new', slug: 'new' } };
-    } });
+  test(`the account is deleted, then iOS cannot read ${list}: the phone is empty at the latest after the next start, also without a connection`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [list]; after.refuses = true; return { status: 204 }; }, after) });
     env.storage.set(DELETED, JSON.stringify([{ serverId: 'r7', account: 'u2' }]));
-    env.unreadable = [list];
-    const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
-    screen();
-    await quiet();
-    button(screen(), 'Delete account').onPress();
-    await answer('Delete account');
+    const tab = await accountTab();
+    await tab.remove();
     if (list !== SCANS) { // those are removed without a look at them
       assert.deepEqual(env.alerts.slice(-2).map(a => a.title), [RESTART, 'Account deleted']);
       assert.match(env.alerts.at(-1).text, /open it again/);
-      await button(screen(), 'Sign out').onPress(); // it must not end here: the next start has to go on
+      await tab.signOut(); // it must not end here: the next start has to go on
       assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
       env.unreadable = undefined;
+      after.offline = true;
       restart();
       await p.lib('auth').bootAuth();
+      assert.match(env.alerts.at(-1).text, /gone from this phone too/);
     }
-    await comes('the end of the session', () => !p.signedIn());
-    await quiet();
+    assert.equal(p.signedIn(), false);
+    after.offline = false;
     await openTab('index');
     await openTab('scanned');
     assert.deepEqual([p.cards(), await p.lib('scans').listScans(), env.keychain.size], [[], [], 0]);
     assert.deepEqual(JSON.parse(env.storage.get(DELETED)), [{ serverId: 'r7', account: 'u2' }]);
-    assert.deepEqual([...p.calls('POST'), ...p.calls('PUT'), ...p.calls('PATCH')], []);
+    nothingSent(p);
+  });
+}
+
+test('the account is deleted while the phone is full: signing out does not end it, the next start clears the phone', async () => {
+  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.full = true; return { status: 204 }; }) });
+  const tab = await accountTab();
+  await tab.remove();
+  assert.match(env.alerts.at(-1).text, /open it again/);
+  await tab.signOut();
+  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+  env.full = false;
+  restart();
+  await p.lib('auth').bootAuth();
+  assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans()], [false, [], []]);
+});
+
+test('signing out after a restart with an open deletion, and only then iOS cannot read the cards: still signed in', async () => {
+  const after = { offline: true };
+  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => ({}), after) });
+  env.keychain.set(MARK, '1');
+  restart();
+  await p.lib('auth').bootAuth();
+  env.unreadable = [CARDS];
+  await (await accountTab()).signOut();
+  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+});
+
+for (const [when, list, status] of [['before', CARDS], ['before', SCANS], ['before', 'device.id'], ['when the session is refused', SCANS, 401]]) {
+  test(`"Delete account", and iOS cannot read ${list} ${when}: not deleted, and the next start does not take it for deleted`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [list]; return { status }; }, after) });
+    if (!status) env.unreadable = [list];
+    await (await accountTab()).remove();
+    assert.deepEqual([env.alerts.slice(-2).map(a => a.title), p.calls('DELETE').length], [[RESTART, 'Account not deleted'], status ? 1 : 0]);
+    assert.match(env.alerts.at(-1).text, /open it again.*try again/);
+    assert.equal(env.keychain.has(MARK), false);
+    env.unreadable = undefined;
+    after.refuses = true; // as after a change of the server's key: the account is still there
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    await openTab('scanned');
+    assert.deepEqual([p.signedIn(), p.cards().length, (await p.lib('scans').listScans()).length], [false, 3, 2]);
+    assert.ok(!env.alerts.some(a => a.title === 'Account deleted'));
   });
 }
 
 test('sign-out after a deletion without an answer, and iOS cannot read the cards: told, still signed in, the unsent card is not sent later', async () => {
-  let up = true;
-  const p = await phone({ ...STORED, signedIn: true, server: c => {
-    if (!up) unreachable();
-    return { status: c.method === 'GET' ? 200 : 201, body: c.url.endsWith('/v1/cards') && c.method === 'GET' ? [] : { ...CARD, id: 'new', slug: 'new' } };
-  } });
-  up = false;
-  env.unreadable = [CARDS];
-  await assert.rejects(p.lib('auth').deleteAccount());
-  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
-  screen();
-  await quiet();
-  await button(screen(), 'Sign out').onPress();
-  assert.deepEqual([env.alerts.map(a => a.title), p.signedIn()], [[RESTART, 'Sign out failed'], true]);
+  const after = {};
+  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [CARDS]; unreachable(); }, after) });
+  const tab = await accountTab();
+  await tab.remove();
+  assert.equal(env.alerts.at(-1).title, 'Deletion not confirmed');
+  await tab.signOut();
+  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
   env.unreadable = undefined;
+  after.offline = true;
   restart();
   await p.lib('auth').bootAuth();
   await p.lib('auth').signOut();
-  up = true;
+  after.offline = false;
   await openTab('index');
-  assert.deepEqual(p.calls('POST'), []);
+  nothingSent(p);
+});
+
+test('sign-out when iOS cannot read the scans: told, and still signed in, or the next account would send them', async () => {
+  const { p, was } = await reader(SCANS);
+  await (await accountTab()).signOut();
+  assert.deepEqual([env.alerts.map(a => a.title), p.signedIn()], [[RESTART, 'Sign out failed'], true]);
+  assert.deepEqual(env.storage, was);
+});
+
+test('a card is deleted when iOS cannot read the cards: the server hears nothing, and the user is told', async () => {
+  const p = await phone({ cards: [CARD], server: refuses(204) });
+  await p.lib('device').getDeviceId(); // else nothing can be sent anyway
+  const form = await edit('c1');
+  env.unreadable = [CARDS];
+  button(form(), 'Delete card').onPress();
+  await answer('Delete');
+  assert.deepEqual([p.calls('DELETE'), env.alerts.slice(-2).map(a => a.title), env.left], [[], [RESTART, 'Could not delete card'], false]);
+});
+
+test('what iOS could not read is reported, with the reason it gave', async () => {
+  const { p } = await reader(CARDS);
+  await p.lib('storage').listCards();
+  await quiet();
+  assert.match(env.logged, /storage-read.*unreadable/);
 });
 
 test('iOS cannot read one key: nothing is read, stored or removed any more, until the app is started again', async () => {
   const { p, was } = await reader(CARDS);
   const { disk } = p.lib('disk');
-  await assert.rejects(disk.getItem(CARDS), /unreadable/);
-  for (const run of [() => disk.getItem(SCANS), () => disk.setItem('x', '1'), () => disk.removeItem(LEFT)]) await assert.rejects(run(), /open it again/);
+  for (const run of [() => disk.getItem(CARDS), () => disk.getItem(SCANS), () => disk.setItem('x', '1'), () => disk.removeItem(LEFT)]) await assert.rejects(run(), /open it again/);
   assert.deepEqual(env.storage, was);
   env.unreadable = undefined;
   restart();

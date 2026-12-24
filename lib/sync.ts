@@ -213,6 +213,8 @@ export async function updateCardSynced(edited: Card, opened: Card): Promise<stri
  *  did not do it: the card is then still public, so it stays on this phone. */
 export async function deleteCardSynced(opened: Card): Promise<void> {
   const card = await current(opened);
+  await getCard(card.id);
+  mustBeReadable(); // or it is deleted on the server only
   if (card.slug) {
     try {
       await api.deleteCard(card.id);

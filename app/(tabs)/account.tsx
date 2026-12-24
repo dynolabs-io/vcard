@@ -19,6 +19,7 @@ import {
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
+import { UnreadableError } from '@/lib/disk';
 
 const openPage = (url: string) =>
   Linking.openURL(url).catch(() => Alert.alert('Could not open the page', url));
@@ -83,6 +84,8 @@ export default function AccountScreen() {
         Alert.alert('You have been signed out', 'This session is no longer valid. If the account still exists, sign in again to delete it.');
       } else if (accountDeleted(getAuthSnapshot().token)) {
         Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned could not all be removed from this phone. Close the app and open it again: it removes them then.');
+      } else if (e instanceof UnreadableError) {
+        Alert.alert('Account not deleted', `${e.message} Then try again.`);
       } else {
         // It may have worked: then the app hears so later, and says "Account deleted".
         Alert.alert('Deletion not confirmed', 'The server did not say whether your account is deleted. Check your connection and try again.');
