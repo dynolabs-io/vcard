@@ -232,9 +232,10 @@ func (p *PhotoCleaner) settle(ctx context.Context, slug string, attempt int) err
 		return err
 	}
 	// A statement of its own: it sees every change of the card that was made
-	// while the first one waited for the lock.
+	// while the first one waited for the lock. And not in the transaction: that
+	// would hold cards until photo-cdn has answered, and a migration needs it.
 	var shown bool
-	err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT slug || '%s' = $1 AND %s OR slug || '%s' = $1 AND %s
+	err = p.DB.QueryRowContext(ctx, fmt.Sprintf(`SELECT slug || '%s' = $1 AND %s OR slug || '%s' = $1 AND %s
 		FROM cards WHERE slug = split_part($1, '-', 1)`,
 		photo.name, photo.stored(photo.column, "slug"), brandLogo.name, brandLogo.stored(brandLogo.column, "slug")), slug).Scan(&shown)
 	gone := errors.Is(err, sql.ErrNoRows)
