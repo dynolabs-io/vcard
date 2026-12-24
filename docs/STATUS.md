@@ -22,7 +22,7 @@
 
 ## Open blockers — before a public launch
 
-As of 2026-12-24. Closed on that day: the photo store is replaced, and the five services run `9c18209`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
+As of 2026-12-24. Closed on that day: the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, and the five services run `9c18209`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
 
 | # | What | Who |
 |---|---|---|
@@ -31,6 +31,7 @@ As of 2026-12-24. Closed on that day: the photo store is replaced, and the five 
 | 4 | Start the iOS release by hand, after rows 2 and 3. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
 | 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
+| 7 | The nightly dumps lie on the same machine as the database, and the photos have no copy. A place outside that machine is not decided yet. | Platform |
 
 ## Open blockers — operator actions
 
