@@ -49,9 +49,13 @@ export type ScanRecord = {
   scannedAt: string;     // ISO
   createdAt: string;
   updatedAt: string;     // the last edit on this phone; the same as createdAt without one
-  /** Whether it has an edit that the server has not confirmed. Undefined: nobody knows, see `ahead`. */
-  unsent?: boolean;
+  /** What the server had when it was last heard: a field that is different now was changed on this
+   *  phone. null: the server no longer has the scan. Undefined: nobody knows, see `guess`. */
+  known?: (Details & { updatedAt?: string }) | null;
 };
+
+/** What the user can edit. */
+type Details = { notes: string; tags: string[]; placeName?: string; eventName?: string };
 
 function freshId(): string {
   const a = new Uint8Array(16);
@@ -118,11 +122,10 @@ function change(id: string, how: (now: ScanRecord) => ScanRecord): Promise<ScanR
   });
 }
 
-/** What the user can edit. The server leaves out what is empty. */
-const details = (s: ScanRecord | ServerScan) =>
+/** The server leaves out what is empty. */
+const details = (s: Partial<Details>): Details =>
   ({ notes: s.notes ?? '', tags: s.tags ?? [], placeName: s.placeName || undefined, eventName: s.eventName || undefined });
-const sameDetails = (a: ScanRecord | ServerScan, b: ScanRecord | ServerScan) =>
-  JSON.stringify(details(a)) === JSON.stringify(details(b));
+const sameDetails = (a: Partial<Details>, b: Partial<Details>) => JSON.stringify(details(a)) === JSON.stringify(details(b));
 
 type Scanned = { targetSlug?: string; scannedAt?: string };
 /** Whole seconds: the server writes the fraction its own way, and nobody scans the
@@ -131,12 +134,42 @@ const second = (time = '') => Date.parse(time.replace(/\.\d+/, ''));
 /** The same scan, where only one side knows the server's id. */
 const same = (a: Scanned, b: Scanned) => a.targetSlug === b.targetSlug && second(a.scannedAt) === second(b.scannedAt);
 
-/** Whether this phone has an edit that the server's copy lacks. Versions before the mark `unsent` tried
- *  once and noted nothing: their edit counts if nobody has changed the server's copy, or only earlier. */
-function ahead(s: ScanRecord, remote: ServerScan): boolean {
-  if (s.unsent !== undefined) return s.unsent;
-  return s.updatedAt !== s.createdAt && !sameDetails(s, remote)
-    && (remote.updatedAt === remote.createdAt || second(s.updatedAt) > second(remote.updatedAt));
+/** Whether it has an edit that the server may lack. */
+const edited = (s: ScanRecord) => (s.known ? !sameDetails(s, s.known) : s.known === undefined && s.updatedAt !== s.createdAt);
+
+/** Versions before `known` sent an edit once and noted nothing. Their edit counts if nobody has changed
+ *  the server's copy, or only earlier. Later but empty is no reason to lose a text: they sent every field. */
+function guess(s: ScanRecord, remote: ServerScan): Details {
+  const there = details(remote);
+  if (s.updatedAt === s.createdAt) return details(s);
+  if (remote.updatedAt === remote.createdAt || second(s.updatedAt) > second(remote.updatedAt)) return there;
+  return { ...details(s), ...(!there.notes && { notes: '' }), ...(!there.tags.length && { tags: [] }) };
+}
+
+/** Whether the server has said something newer about this scan already. Both times are the server's,
+ *  with as many digits after the second as it needs. */
+const outdated = (s: ScanRecord, updatedAt = '') => updatedAt.replace('Z', '') < (s.known?.updatedAt ?? '').replace('Z', '');
+
+/** Tags that were changed on both sides since `was`: all changes. */
+const bothTags = (here: string[], there: string[], was: string[]) => [
+  ...there.filter(t => here.includes(t) || !was.includes(t)),
+  ...here.filter(t => !was.includes(t) && !there.includes(t)),
+];
+
+/** The scan with the server's copy taken in. A field that was changed on one side only is the changed
+ *  one. Notes changed on both sides: the ones from here, unless the others hold them. */
+function takeIn(s: ScanRecord, remote: ServerScan): ScanRecord {
+  if (outdated(s, remote.updatedAt)) return s;
+  const here = details(s), there = details(remote), was = s.known ?? guess(s, remote);
+  const ours = here.notes !== was.notes && (there.notes === was.notes || !there.notes.includes(here.notes));
+  return {
+    ...s,
+    notes: ours ? here.notes : there.notes,
+    tags: bothTags(here.tags, there.tags, was.tags),
+    placeName: here.placeName === was.placeName ? there.placeName : here.placeName,
+    eventName: here.eventName === was.eventName ? there.eventName : here.eventName,
+    known: { ...there, updatedAt: remote.updatedAt },
+  };
 }
 
 /** Scans on their way to the server: two screens may ask for the same one. */
@@ -150,32 +183,33 @@ async function send(id: string, again = false): Promise<boolean> {
   const { signedIn, user, token } = getAuthSnapshot();
   if (!signedIn || sending.has(id)) return false;
   sending.add(id);
+  const list = () => (again ? (there ??= api.scansList()) : api.scansList());
   try {
     const rec = await getScan(id);
     if (!rec?.targetSlug) return false;
     if (rec.serverId) {
-      await sendEdits(id);
+      await sendEdits(id, list);
       return false;
     }
     // Whoever made the scan wanted to be seen, not the next one to sign in here.
     const reveal = rec.account === undefined || rec.account === user?.id ? rec.reveal : false;
-    const twin = again ? (await (there ??= api.scansList())).find(r => same(r, rec)) : undefined;
-    const theirs = twin && !ahead(rec, twin) ? twin : undefined; // perhaps edited on another phone since
-    if (twin && !theirs) await api.scansUpdate(twin.id, details(rec));
-    const { id: serverId } = twin ?? await api.scansCreate({
+    const twin = again ? (await list()).find(r => same(r, rec)) : undefined;
+    // If only the answer gets lost, this is what the server has.
+    if (!twin) await change(id, now => ({ ...now, known: now.known ?? details(rec) }));
+    const { id: serverId, updatedAt } = twin ?? await api.scansCreate({
       targetSlug: rec.targetSlug, ...details(rec), lat: rec.lat, lon: rec.lon, reveal, scannedAt: rec.scannedAt,
     });
     const kept = await inTurn(async () => {
       const all = (await readAll()).filter(s => s.serverId !== serverId); // pullServerScans may have been faster
       const now = all.find(s => s.id === id);
       if (now) {
-        const unsent = !sameDetails(now, rec); // edited while it was on its way
-        const next = { ...now, ...(theirs && !unsent && details(theirs)), serverId, account: user?.id, reveal, unsent };
-        await writeAll(all.map(s => (s === now ? next : s)));
+        const next = { ...now, serverId, account: user?.id, reveal };
+        const there = twin ? takeIn(next, twin) : { ...next, known: { ...details(rec), updatedAt } };
+        await writeAll(all.map(s => (s === now ? there : s)));
       } else if (!accountDeleted(token)) await queueDeletion({ id, serverId, account: user?.id }); // deleted while it was on its way
       return !!now;
     });
-    if (kept) await sendEdits(id);
+    if (kept) await sendEdits(id, list);
     else await sendDeletions();
     return kept;
   } catch {
@@ -186,28 +220,43 @@ async function send(id: string, again = false): Promise<boolean> {
   }
 }
 
-/** Give the server the edits of a scan it has. Only `send` calls this: one request at a
- *  time for each scan, or an earlier edit could arrive after a later one. */
-async function sendEdits(id: string): Promise<void> {
+/** Give the server the edits of a scan it has. It replaces every field, so what another phone has changed
+ *  there comes here first. Only `send` calls this: one request at a time for each scan, or an earlier edit
+ *  could arrive after a later one. */
+async function sendEdits(id: string, list: () => Promise<ServerScan[]>): Promise<void> {
   for (;;) {
     const { signedIn, user } = getAuthSnapshot();
     const rec = await getScan(id);
-    if (!signedIn || !rec?.serverId || !rec.unsent) return;
+    if (!signedIn || !rec?.serverId || !edited(rec)) return;
     if (rec.account && rec.account !== user?.id) return; // only that account can do it
+    const { serverId } = rec;
+    // Not in the list: it may be older than the scan, so the next request decides.
+    const theirs = (await list()).find(r => r.id === serverId);
+    const mine = theirs ? await change(id, now => (now.serverId === serverId ? takeIn(now, theirs) : now)) : rec;
+    if (mine?.serverId !== serverId || !edited(mine)) return;
     // 404: deleted on another phone. That stands, a new scan could show the user's name again. The
-    // text stays here, and is sent only if a list from the server has the scan after all (see `ahead`).
-    const done = await api.scansUpdate(rec.serverId, details(rec)).then(() => false, e => {
-      if (e instanceof ApiError && e.status === 404) return undefined;
-      throw e;
-    });
-    await change(id, now => ({ ...now, unsent: sameDetails(now, rec) ? done : true }));
+    // text stays here, and is sent only if a list from the server has the scan after all.
+    const known = await api.scansUpdate(serverId, details(mine)).then(
+      ({ updatedAt }) => ({ ...details(mine), updatedAt }),
+      e => {
+        if (e instanceof ApiError && e.status === 404) return null;
+        throw e;
+      },
+    );
+    await change(id, now => (now.serverId === serverId ? { ...now, known } : now));
   }
 }
 
-export async function updateScan(id: string, patch: Partial<ScanRecord>): Promise<ScanRecord | null> {
+/** `opened` is the scan as the screen got it: what the user has not changed there may be newer here by now. */
+export async function updateScan(id: string, patch: Partial<ScanRecord>, opened?: ScanRecord): Promise<ScanRecord | null> {
   const next = await change(id, now => {
     const mine = { ...now, ...patch, id };
-    return sameDetails(mine, now) ? mine : { ...mine, unsent: true, updatedAt: new Date().toISOString() };
+    if (opened && patch.notes === opened.notes) mine.notes = now.notes;
+    if (opened && patch.tags) mine.tags = bothTags(patch.tags, now.tags, opened.tags);
+    if (sameDetails(mine, now)) return mine;
+    // Never edited in an older version either: then this is what the server had.
+    const known = now.known === undefined && now.serverId && now.updatedAt === now.createdAt ? details(now) : now.known;
+    return { ...mine, known, updatedAt: new Date().toISOString() };
   });
   if (next?.serverId) await send(id);
   return next;
@@ -310,19 +359,20 @@ async function takeOverScans(): Promise<void> {
   const leftBy = await AsyncStorage.getItem(LEFT_BY_KEY);
   if (leftBy === null) return;
   if (leftBy !== getAuthSnapshot().user?.id) {
-    await inTurn(async () => writeAll((await readAll()).map(s => ({ ...s, serverId: undefined, unsent: s.unsent || undefined }))));
+    await inTurn(async () => writeAll((await readAll()).map(s => ({
+      ...s, serverId: undefined, known: s.known && edited(s) ? { ...s.known, updatedAt: undefined } : undefined,
+    }))));
   }
   await AsyncStorage.removeItem(LEFT_BY_KEY);
 }
 
 /** Merge the user's server scans into local store (run after sign-in). A scan that is
- *  here already takes the server's notes, tags and places, unless it is `ahead`. */
+ *  here already gets what was changed on another phone, see `takeIn`. */
 export async function pullServerScans(): Promise<{ added: number }> {
   const { signedIn, user, token } = getAuthSnapshot();
   if (!signedIn) return { added: 0 };
   await takeOverScans(); // first, or the ids of this account's own scans would go too
   try {
-    const before = new Map((await readAll()).map(s => [s.id, JSON.stringify(s)]));
     const remote = await api.scansList();
     return await inTurn(async () => {
       if (accountDeleted(token)) return { added: 0 }; // the list is older than the deletion
@@ -334,11 +384,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
       let added = 0;
       for (const r of remote) {
         const at = local.findIndex(s => s.serverId === r.id);
-        const mine = local[at];
-        // Changed here since the list was asked for: the list may be older than that, the next one is not.
-        if (mine && before.get(mine.id) === JSON.stringify(mine)) {
-          local[at] = { ...mine, account: user?.id, ...(ahead(mine, r) ? { unsent: true } : { ...details(r), unsent: false }) };
-        }
+        if (at >= 0) local[at] = { ...takeIn(local[at], r), account: user?.id };
         if (known.has(r.id) || deletedNow.has(r.id) || unsure.some(s => same(s, r))) continue;
         local.push({
           id: freshId(),
@@ -354,6 +400,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
           scannedAt: r.scannedAt,
           createdAt: r.createdAt,
           updatedAt: r.createdAt,
+          known: { ...details(r), updatedAt: r.updatedAt },
         });
         added++;
       }
@@ -371,8 +418,8 @@ export async function pushLocalScans(): Promise<{ pushed: number }> {
   await takeOverScans();
   there = undefined;
   let pushed = 0;
-  for (const { id, serverId, unsent } of await readAll()) {
-    if ((!serverId || unsent) && await send(id, true)) pushed++;
+  for (const s of await readAll()) {
+    if ((!s.serverId || edited(s)) && await send(s.id, true)) pushed++;
   }
   await sendDeletions();
   return { pushed };

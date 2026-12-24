@@ -233,7 +233,10 @@ export async function applyMergeResolutions(resolutions: ConflictResolution[]): 
   const r = await api.claim(did, resolutions);
   // Where this phone's version was chosen, that is now the card.
   const mine = new Set(resolutions.filter(x => x.winner === 'local').map(x => x.slug));
-  for (const c of (r.userCards || [])) await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
+  for (const c of (r.userCards || [])) {
+    if (!cachedToken || accountDeleted(cachedToken)) break; // the account may be gone since the server was asked
+    await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
+  }
   // For "both" winners the server has a NEW slug; the old local card
   // (still in storage) is left alone — it stays as an anonymous backup.
   // The new slugged card from r.resolved is already in r.userCards.
