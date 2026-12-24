@@ -44,6 +44,7 @@ export default function RootLayout() {
           <Stack.Screen name="scan" options={{ headerShown: true, presentation: 'modal', title: 'Scan card' }} />
           <Stack.Screen name="scan/save" options={{ headerShown: true, presentation: 'modal', title: 'Save contact' }} />
           <Stack.Screen name="scan/[id]" options={{ headerShown: true, title: 'Contact' }} />
+          <Stack.Screen name="blocked" options={{ headerShown: true, title: 'Blocked people' }} />
         </Stack>
         <StatusBar style="auto" />
       </ThemeProvider>

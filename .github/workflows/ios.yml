@@ -335,6 +335,8 @@ jobs:
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          # Tells which key this is without naming it: the sibling apps store one, too.
+          echo "App Store Connect key: $(printf %s "$APP_STORE_CONNECT_KEY_ID" | shasum -a 256 | cut -c1-6)"
           python3 -m pip install --quiet --break-system-packages pyjwt cryptography
           python3 scripts/ios_signing.py verify-cert "$RUNNER_TEMP/dist.p12"
 
@@ -555,6 +557,9 @@ jobs:
             exit 1
           fi
           echo "=== Found app: $APP ==="
+          # As in scripts/ios-build.sh: `pod install` writes this file again.
+          grep -q NSPrivacyCollectedDataTypeName "$APP/PrivacyInfo.xcprivacy" \
+            || { echo "::error::The privacy manifest does not say what the app collects"; exit 1; }
           mkdir -p $RUNNER_TEMP/export/Payload
           cp -R "$APP" $RUNNER_TEMP/export/Payload/
           IPA_NAME=$(basename "$APP" .app).ipa

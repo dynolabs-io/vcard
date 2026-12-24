@@ -18,6 +18,8 @@ npm run lint
 node --test scripts/test_app.cjs   # the app's own code against a made-up server
 ```
 
+The app icon, the start picture and the Android and web icons in `assets/images` are made from our mark, `scripts/mark.svg`. Never edit them by hand: change `scripts/make_pictures.cjs` and run `CHROME=/path/to/chrome node scripts/make_pictures.cjs`.
+
 Edit screens under `app/`. Routes are file-based via `expo-router`. Don't hardcode URLs in components — always pull from `lib/config.ts`.
 
 ## Backend dev — local
@@ -158,6 +160,8 @@ kubectl -n dynolabs rollout undo deploy/<service>
 - The newer `photo-cdn` is refused every upload, as above.
 - Each upload leaves a row in `photo_deletions` that comes due an hour later. The newer `vcard-api` then looks at the card and keeps a picture that is shown. An older one does not look: together with the newer `photo-cdn` it removes the picture, for good. The older `photo-cdn` refuses such a request (400), so with that one in place nothing is lost.
 
+A `vcard-api` from before the table `reports` does not remove reports after 90 days. The newer one makes up for it when it runs again.
+
 ## Database: dump and restore
 
 The CronJob `vcard-pg-dump` writes a dump every night at 02:30 in Muscat to the volume claim `vcard-pg-dump`, reads it back whole, and removes dumps older than 14 days. The dumps lie on the same machine as the database: they help against a wrong deletion or a bad update, **not when the machine is lost**. Photos are not in them.
@@ -180,6 +184,34 @@ psql -d vcard -c 'select count(*) from cards'
 ```
 
 Tried this way on 2026-12-24: all eight tables had the counts of the live database. To put it back into production, suspend the Flux unit `vcard` (above), scale `vcard-api` to 0, restore with `--clean --if-exists` into `vcard-postgres-rw` with the login of the Secret `vcard-postgres-app`, scale `vcard-api` up again and resume the unit. That last step has not been tried.
+
+## Reports from the Inbox
+
+A card owner can report a call-back request (`lead`) or a person who has revealed themselves (`connection`). Look every day: the app promises that we look into every report, and Apple wants a timely answer. The log of `vcard-api` has one line for each, `inbox entry reported`.
+
+```bash
+kubectl -n dynolabs exec -it vcard-postgres-1 -c postgres -- psql -d vcard
+```
+
+| To do | In `psql` |
+|---|---|
+| Read what is open, the oldest first | `SELECT id, created_at, kind, reporter_user_id, reported_user_id, jsonb_pretty(content) AS content FROM reports ORDER BY created_at;` |
+| Close one, after it was judged. This deletes the copy too | `DELETE FROM reports WHERE id = '<id>';` |
+| Erase what somebody sent through the public form, when they ask for it | `DELETE FROM reports WHERE kind = 'lead' AND lower(content->>'email') = lower('<address>'); DELETE FROM leads WHERE lower(from_email) = lower('<address>');` |
+
+A report that nobody closes goes by itself after 90 days ([`SECURITY.md`](SECURITY.md) "Audit + GDPR posture").
+
+To remove the account of somebody who abuses the app (`reported_user_id`), with its cards, their pictures and the reports about it, as "Delete account" in the app does. It cannot be undone, and nothing stops the person from signing in again with an empty account:
+
+```sql
+BEGIN;
+SELECT id FROM users WHERE id = '<reported_user_id>' FOR UPDATE;
+WITH gone AS (DELETE FROM cards WHERE user_id = '<reported_user_id>' RETURNING slug)
+INSERT INTO photo_deletions (slug) SELECT slug FROM gone
+ON CONFLICT (slug) DO UPDATE SET next_try_at = now();
+DELETE FROM users WHERE id = '<reported_user_id>';
+COMMIT;
+```
 
 ## Mint a fresh iogrid API key for vcard-prod
 

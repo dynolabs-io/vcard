@@ -167,6 +167,19 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`,
 		`CREATE INDEX IF NOT EXISTS photo_deletions_due_idx ON photo_deletions(next_try_at)`,
+		// What card owners have reported from their Inbox, see package reports. A
+		// copy, because whoever wrote it may remove the original. It goes with
+		// either account: the one that reported it and the one it is about.
+		`CREATE TABLE IF NOT EXISTS reports (
+			id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			kind             TEXT NOT NULL,  -- 'lead' | 'connection'
+			source_id        UUID NOT NULL,  -- the row in leads or scans, which may be gone
+			reporter_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			reported_user_id UUID REFERENCES users(id) ON DELETE CASCADE,  -- NULL for a lead
+			content          JSONB NOT NULL,
+			created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+			UNIQUE (reporter_user_id, source_id)
+		)`,
 		// The app no longer shows such a logo and leaves it to us to clear it.
 		`UPDATE cards SET brand_logo_url = NULL WHERE brand_logo_url LIKE '` + deadLogos + `%'`,
 	}

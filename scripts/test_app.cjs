@@ -9,6 +9,8 @@
 /* global __dirname, __filename */
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
@@ -54,6 +56,11 @@ const forget = written => {
   env.unreadable = env.unreadable?.filter(k => k !== written);
 };
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
+/** An event in the calendar of the phone, `from` and `to` in minutes from now. */
+const event = (title, from, to) => {
+  const [startDate, endDate] = [from, to].map(m => new Date(Date.now() + m * 60_000).toISOString());
+  return { title, startDate, endDate };
+};
 const stubs = {
   react: {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
@@ -71,28 +78,39 @@ const stubs = {
     },
     AppState: { addEventListener: (_, fn) => { env.app.add(fn); return { remove: () => env.app.delete(fn) }; } },
     Keyboard: { dismiss() {} },
-    Platform: { OS: 'ios' },
+    Platform: { OS: 'ios', select: o => o.ios },
     StyleSheet: { create: s => s, hairlineWidth: 1 },
-    useColorScheme: () => 'light',
+    useColorScheme: () => env.scheme ?? 'light',
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   }),
   'react-native-safe-area-context': named({}),
-  'expo-linking': named({}),
+  'expo-linking': named({ openSettings: async () => { env.settings = true; } }),
   'expo-symbols': named({}),
   'expo-router': {
     useLocalSearchParams: () => env.params,
-    useRouter: () => ({ back: () => { env.left = true; }, dismissAll() {}, replace: to => { env.went = to; } }),
+    useRouter: () => ({ back: () => { env.left = true; }, dismissAll() {}, replace: to => { env.went = to; }, push: to => { env.pushed = to; } }),
     useFocusEffect: fn => { hook(() => { queueMicrotask(() => { env.blur = fn(); }); }); },
     Stack: { Screen: 'Screen' },
   },
-  'expo-camera': { CameraView: 'CameraView', useCameraPermissions: () => [{ granted: true }, () => {}] },
+  'expo-camera': {
+    CameraView: 'CameraView',
+    // `env.camera` is what iOS says. The screen hears of a change only if it asks.
+    useCameraPermissions: () => {
+      const [known, set] = hook(() => env.camera ?? { granted: true });
+      const get = async () => { set(env.camera); };
+      return [known, async () => { env.asked.push('camera'); await get(); }, get];
+    },
+  },
   'expo-location': {
     Accuracy: {}, getForegroundPermissionsAsync: place.get, requestForegroundPermissionsAsync: place.request,
     getCurrentPositionAsync: async () => ({ coords: { latitude: 1, longitude: 2 } }), reverseGeocodeAsync: async () => [{ city: 'London' }],
   },
   'expo-calendar': {
     EntityTypes: {}, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
-    getCalendarsAsync: async () => [{ id: 'cal' }], getEventsAsync: async () => [{ title: 'Fair', startDate: 0, endDate: 0 }],
+    getCalendarsAsync: async () => [{ id: 'cal' }],
+    // As iOS: all that touch the time asked for.
+    getEventsAsync: async (_, from, to) => (env.events ?? [event('Fair', -60, 60)])
+      .filter(e => new Date(e.startDate) < to && new Date(e.endDate) > from),
   },
   'expo-contacts': {
     Fields: {}, ContactTypes: { Person: 'person' },
@@ -104,7 +122,7 @@ const stubs = {
     updateContactAsync: async c => { env.contactWrites.push(c); Object.assign(env.contacts.find(x => x.id === c.id), c); },
   },
   'expo-image-picker': {
-    MediaTypeOptions: {}, requestMediaLibraryPermissionsAsync: async () => ({}),
+    MediaTypeOptions: {}, requestMediaLibraryPermissionsAsync: async () => { env.asked.push('photos'); return {}; },
     launchImageLibraryAsync: async () => ({ assets: [{ uri: 'file:///picked.jpg' }] }),
   },
   'expo-image-manipulator': { SaveFormat: {}, manipulateAsync: async () => ({ uri: 'file:///cropped.jpg', width: 9, height: 9 }) },
@@ -113,6 +131,7 @@ const stubs = {
   'expo-modules-core': { uuid: { v4: () => NATIVE_ID } },
   'expo-apple-authentication': {
     isAvailableAsync: async () => true, signInAsync: async () => ({ identityToken: 'apple' }), AppleAuthenticationScope: {},
+    AppleAuthenticationButton: 'AppleButton', AppleAuthenticationButtonType: { SIGN_IN: 0 }, AppleAuthenticationButtonStyle: { WHITE: 0, BLACK: 2 },
   },
   'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'success', url: 'dynolabs-vcard://oauth/linkedin?code=ab' }) },
   'expo-secure-store': slowly({
@@ -205,6 +224,9 @@ const button = (tree, label) => {
   assert.ok(b, `no button "${label}" on the screen`);
   return b.props;
 };
+/** Apple draws this button and writes on it. */
+const appleButton = tree => nodes(tree).find(n => n.type === 'AppleButton')?.props;
+const signInButton = (tree, how) => (how === 'Apple' ? appleButton(tree) : button(tree, `Continue with ${how}`));
 const answer = async label => { await env.alerts.at(-1).buttons.find(b => b.text === label).onPress(); };
 
 /** The card on the Cards tab. */
@@ -436,6 +458,34 @@ const accountServer = state => c => {
   if (c.method === 'PATCH') return { body: Object.assign(state.card, c.body) };
   return { body: [] };
 };
+/** An account with these cards. As vcard-api it answers 200 also if it could not do what was chosen
+ *  (`busy`), and makes a new card each time it is asked for "both", without the pictures of the old
+ *  link. `way`: what comes instead of an answer. `lose`: it does it, the answer never arrives. */
+function accountCards(...cards) {
+  const s = { cards: cards.map(c => ({ ...c })), way: undefined, busy: undefined, lose: false };
+  s.server = c => {
+    const other = s.way?.(c);
+    if (other) return other;
+    if (c.url.startsWith(CDN)) return { status: 201, body: { url: `${CDN}${new URL(c.url).pathname}?v=9` } };
+    if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: s.cards };
+    if (c.method === 'PATCH') return { body: Object.assign(s.cards.find(x => c.url.endsWith(`/${x.id}`)), c.body) };
+    if (!c.url.endsWith('/v1/cards/claim')) return accountServer({ online: true })(c);
+    const resolved = [];
+    for (const { slug, winner, local } of c.body.conflicts) {
+      const card = s.cards.find(x => x.slug === slug), n = s.cards.length;
+      if (s.busy || !card) continue;
+      if (winner === 'local') Object.assign(card, local, { id: card.id, slug, userId: 'u1' });
+      if (winner === 'both') {
+        const old = url => (url?.startsWith(`${CDN}/p/${slug}`) ? undefined : url);
+        s.cards.push({ ...local, id: `n${n}`, slug: `new${n}`, userId: 'u1', photoUrl: old(local.photoUrl), brandLogoUrl: old(local.brandLogoUrl) });
+      }
+      resolved.push(winner === 'both' ? s.cards[n] : card);
+    }
+    if (s.lose) unreachable();
+    return { body: { claimed: [], resolved, userCards: s.cards } };
+  };
+  return s;
+}
 /** Changed on another phone in the meantime. */
 const NEWER = { ...CARD, title: 'Engineer', brandLogoUrl: `${CDN}/p/abc-brand?v=2` };
 
@@ -472,11 +522,204 @@ for (const [winner, name] of [['remote', 'Eve'], ['local', 'Ada L']]) {
   test(`merge, "${winner}" is chosen, the account's card has an edit the server did not answer: the phone then shows ${name}`, async () => {
     const other = { ...CARD, id: 'c0', name: 'Ada L', userId: undefined };
     const p = await phone({ signedIn: true, cards: [other, { ...CARD, name: 'Eve', unsent: [] }],
-      server: () => ({ body: { userCards: [{ ...CARD, name: winner === 'local' ? 'Ada L' : 'Ada' }] } }) });
-    await p.lib('auth').applyMergeResolutions([{ slug: 'abc', winner, local: other }]);
-    assert.equal(p.cards().find(c => c.id === 'c1').name, name);
+      server: accountCards(CARD).server });
+    await p.lib('auth').resolveConflict({ slug: 'abc', local: other, remote: CARD }, winner);
+    assert.deepEqual(p.cards().map(c => [c.id, c.name]), [['c1', name]]);
   });
 }
+
+// ── Two versions of one card: this phone's and the account's ─────────
+
+/** The card of this phone: the same link as CARD, another id. */
+const HERE = { ...CARD, id: 'c0', userId: undefined, name: 'Ada L' };
+/** Opens the page where the user chooses. */
+async function mergePage() {
+  const screen = mount(require(path.join(ROOT, 'app/merge.tsx')).default);
+  screen();
+  await quiet();
+  return screen;
+}
+const choose = (screen, id, winner) => nodes(screen()).find(n => n.props.conflict?.local.id === id).props.onChoose(winner);
+const byId = cards => Object.fromEntries(cards.map(c => [c.id, c.name]));
+
+for (const how of ['Apple', 'LinkedIn']) {
+  test(`sign in with ${how}, a card differs: the page to choose opens, and to leave it changes nothing`, async () => {
+    const s = accountCards(CARD);
+    const p = await phone({ cards: [HERE], server: s.server });
+    const tab = await openTab('account');
+    await signInButton(tab(), how).onPress();
+    assert.equal(env.pushed, '/merge');
+    assert.deepEqual(env.alerts, []);
+    const screen = await mergePage();
+    assert.equal(button(screen(), 'Save').disabled, true, 'nothing is chosen yet');
+    button(screen(), 'Decide later').onPress();
+    assert.equal(env.left, true);
+    assert.deepEqual(byId(p.cards()), { c0: 'Ada L', c1: 'Ada' });
+    assert.deepEqual(byId(s.cards), { c1: 'Ada' });
+
+    // The choice stays open, also when the app is started again.
+    env.pushed = undefined;
+    restart();
+    await require(path.join(ROOT, 'lib/auth.ts')).bootAuth();
+    const again = (await openTab('account'))();
+    assert.ok(!nodes(again).some(n => n.type === 'Text' && text(n) === 'Synced'));
+    nodes(again).find(n => n.props.testID === 'account-merge').props.onPress();
+    assert.equal(env.pushed, '/merge');
+  });
+
+  test(`sign in with ${how}, no card differs: no question, and the card is here once`, async () => {
+    const p = await phone({ cards: [{ ...HERE, name: 'Ada', photoUrl: undefined }], server: accountCards(CARD).server });
+    const tab = await openTab('account');
+    await signInButton(tab(), how).onPress();
+    assert.equal(env.pushed, undefined);
+    assert.deepEqual(p.cards().map(c => [c.id, c.photoUrl]), [['c1', CARD.photoUrl]]);
+    await quiet();
+    assert.ok(nodes(tab()).some(n => n.type === 'Text' && text(n) === 'Synced'));
+  });
+}
+
+test('the page to choose shows what is different, and only that', async () => {
+  await phone({ signedIn: true, cards: [{ ...HERE, title: 'Engineer', photoUrl: 'file:///new.jpg' }], server: accountCards(CARD).server });
+  const row = nodes((await mergePage())()).find(n => n.props.conflict);
+  const drawn = nodes(row.type(row.props));
+  const lines = drawn.filter(n => n.type === 'Text').map(text).filter(t => /^\w+: /.test(t));
+  assert.deepEqual(lines, ['Name: Ada L', 'Title: Engineer', 'Photo: ', 'Name: Ada', 'Title: none', 'Photo: ']);
+  assert.deepEqual(drawn.filter(n => n.type === 'Image').map(n => n.props.source.uri), ['file:///new.jpg', CARD.photoUrl]);
+});
+
+for (const [winner, here, there] of [
+  ['remote', { c1: 'Ada' }, { c1: 'Ada' }],
+  ['local', { c1: 'Ada L' }, { c1: 'Ada L' }],
+  ['both', { c1: 'Ada', n1: 'Ada L' }, { c1: 'Ada', n1: 'Ada L' }],
+]) {
+  const save = async () => {
+    const s = accountCards(CARD);
+    const p = await phone({ signedIn: true, cards: [{ ...HERE, photoUrl: 'file:///new.jpg' }], server: s.server });
+    const screen = await mergePage();
+    choose(screen, 'c0', winner);
+    return { s, p, screen, press: () => button(screen(), 'Save').onPress() };
+  };
+
+  test(`"${winner}" is chosen: the phone and the account have the same, and a new photo goes up with it`, async () => {
+    const { s, p, press } = await save();
+    await press();
+    assert.equal(env.left, true);
+    assert.deepEqual([byId(p.cards()), byId(s.cards)], [here, there]);
+    await openTab('index');
+    await quiet();
+    const photos = cards => Object.fromEntries(cards.map(c => [c.name, c.photoUrl]));
+    assert.deepEqual(photos(p.cards()), photos(s.cards));
+    if (winner !== 'local') assert.equal(photos(s.cards).Ada, CARD.photoUrl);
+    if (winner !== 'remote') assert.match(photos(s.cards)['Ada L'], winner === 'local' ? /\/p\/abc\?v=9/ : /\/p\/new1\?v=9/);
+  });
+
+  for (const [why, fail] of [
+    ['no connection', s => { s.way = unreachable; }],
+    ['503', s => { s.way = refuses(503); }],
+    ['200, but it could not be done', s => { s.busy = true; }],
+  ]) {
+    test(`"${winner}" is chosen, ${why}: both versions stay, the user is told, and the next try does it`, async () => {
+      const { s, p, screen, press } = await save();
+      fail(s);
+      await press();
+      assert.equal(env.left, false);
+      assert.deepEqual(env.alerts.map(a => a.title), ['Not saved']);
+      assert.match(env.alerts[0].text, /^The server did not answer.* Both versions are still on this phone\.$/);
+      assert.deepEqual([byId(p.cards()), byId(s.cards)], [{ c0: 'Ada L', c1: 'Ada' }, { c1: 'Ada' }]);
+      s.way = s.busy = undefined;
+      assert.equal(button(screen(), 'Save').disabled, false);
+      await press();
+      assert.equal(env.left, true);
+      assert.deepEqual([byId(p.cards()), byId(s.cards)], [here, there]);
+    });
+  }
+
+  test(`"${winner}" is chosen and only the answer gets lost: the next try makes no second card`, async () => {
+    const { s, p, press } = await save();
+    s.lose = true;
+    await press();
+    assert.equal(env.left, false);
+    s.lose = false;
+    await press();
+    assert.equal(env.left, true);
+    assert.deepEqual([byId(p.cards()), byId(s.cards)], [here, there]);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`"both" is chosen and the account has a third card with the same details and a photo${lost ? ', the answer gets lost' : ''}: it keeps its photo`, async () => {
+    const link = 'https://media.example/ada.jpg', third = { ...HERE, id: 'c3', slug: 'ghi', userId: 'u1', photoUrl: `${CDN}/p/ghi?v=1` };
+    const s = accountCards({ ...CARD, photoUrl: link }, third);
+    const p = await phone({ signedIn: true, cards: [{ ...HERE, photoUrl: 'file:///new.jpg' }], server: s.server });
+    const screen = await mergePage();
+    choose(screen, 'c0', 'both');
+    s.lose = lost;
+    if (lost) await button(screen(), 'Save').onPress();
+    s.lose = false;
+    await button(screen(), 'Save').onPress();
+    assert.equal(env.left, true);
+    await openTab('index');
+    const photos = cards => Object.fromEntries(cards.map(c => [c.id, c.photoUrl]));
+    const { n2, ...others } = photos(s.cards);
+    assert.deepEqual(others, { c1: link, c3: third.photoUrl });
+    assert.match(n2, /\/p\/new2\?v=9/);
+    assert.deepEqual(photos(p.cards()), photos(s.cards));
+  });
+}
+
+test('a choice is open from an earlier session: its row does nothing while the user signs in again', async () => {
+  const go = {}, s = accountCards(CARD);
+  await phone({ signedIn: true, cards: [HERE, CARD], server: async c => {
+    if (c.url.endsWith('/v1/cards/claim')) await new Promise(r => { go.claim = r; });
+    return s.server(c);
+  } });
+  const tab = await openTab('account');
+  const row = () => nodes(tab()).find(n => n.props.testID === 'account-merge').props;
+  assert.equal(row().disabled, false);
+  await button(tab(), 'Sign out').onPress();
+  const signing = appleButton(tab()).onPress();
+  await comes('the claim', () => go.claim);
+  assert.equal(row().disabled, true, 'or two pages to choose are open');
+  go.claim();
+  await signing;
+  assert.deepEqual([env.pushed, row().disabled], ['/merge', false]);
+});
+
+test('two cards differ and the server does only the first: the second stays to choose', async () => {
+  const s = accountCards(CARD, { ...CARD, id: 'c2', slug: 'def', name: 'Bea' });
+  const p = await phone({ signedIn: true, cards: [HERE, { ...HERE, id: 'c9', slug: 'def', name: 'Bea L' }], server: s.server });
+  const screen = await mergePage();
+  choose(screen, 'c0', 'local');
+  assert.equal(button(screen(), 'Save').disabled, true, 'one of two is chosen');
+  choose(screen, 'c9', 'local');
+  s.way = c => (JSON.stringify(c.body?.conflicts ?? '').includes('def') ? { status: 503 } : undefined);
+  await button(screen(), 'Save').onPress();
+  assert.deepEqual(nodes(screen()).filter(n => n.props.conflict).map(n => n.props.conflict.slug), ['def']);
+  assert.deepEqual(byId(p.cards()), { c1: 'Ada L', c2: 'Bea', c9: 'Bea L' });
+  assert.equal(env.left, false);
+});
+
+test('the page to choose cannot ask the server: it says so, and tries again', async () => {
+  const s = accountCards(CARD);
+  s.way = unreachable;
+  const p = await phone({ signedIn: true, cards: [HERE], server: s.server });
+  const screen = await mergePage();
+  assert.ok(nodes(screen()).some(n => n.type === 'Text' && /^The server did not answer/.test(text(n))));
+  assert.ok(button(screen(), 'Decide later'));
+  assert.deepEqual(byId(p.cards()), { c0: 'Ada L' });
+  s.way = undefined;
+  button(screen(), 'Try again').onPress();
+  await quiet();
+  assert.equal(nodes(screen()).filter(n => n.props.conflict).length, 1);
+});
+
+test('two versions of a card and a new photo on one: it does not go up before the user has chosen', async () => {
+  const s = accountCards(CARD);
+  const p = await phone({ signedIn: true, cards: [{ ...HERE, photoUrl: 'file:///new.jpg' }, CARD], server: s.server });
+  await openTab('index');
+  assert.match(await p.lib('sync').sendPictures('c0'), /Choose on the Account tab/);
+  assert.deepEqual([p.calls('PUT'), p.calls('PATCH'), s.cards[0].photoUrl], [[], [], CARD.photoUrl]);
+});
 
 // ── LinkedIn on the form ─────────────────────────────────────────────
 
@@ -512,8 +755,8 @@ for (const [typed, saved] of [['', undefined], ['  ', undefined], ['linkedin.com
 }
 
 test('merge: the version of this phone is sent without its file: addresses and its times', async () => {
-  const p = await phone({ signedIn: true, server: () => ({ body: { userCards: [] } }) });
-  await p.lib('auth').applyMergeResolutions([{ slug: 'abc', winner: 'local', local: { ...CARD, photoUrl: 'file:///p.jpg' } }]);
+  const p = await phone({ signedIn: true, server: accountCards(CARD).server });
+  await p.lib('auth').resolveConflict({ slug: 'abc', local: { ...HERE, name: 'Ada', photoUrl: 'file:///p.jpg' }, remote: CARD }, 'local');
   assert.match(JSON.stringify(env.calls.map(c => c.body)), /"name":"Ada"/);
   assert.doesNotMatch(JSON.stringify(env.calls.map(c => c.body)), /file:|createdAt|updatedAt/);
 });
@@ -525,13 +768,10 @@ for (const [what, mine, sentLogo] of [
 ]) {
   test(`merge, the version of this phone wins, ${what}: the logo sent is ${sentLogo}`, async () => {
     const local = { ...CARD, id: 'c0', userId: undefined, name: 'Ada L', photoUrl: 'https://media.example/ada.jpg', ...mine };
-    const p = await phone({ signedIn: true, cards: [local, CARD], server: () => ({ body: { userCards: [] } }) });
-    const screen = mount(require(path.join(ROOT, 'app/merge.tsx')).default);
-    screen();
-    await quiet();
-    const row = nodes(screen()).find(n => n.props.conflict).props;
-    row.onChoose('local');
-    await button(screen(), 'Apply merge').onPress();
+    const p = await phone({ signedIn: true, cards: [local, CARD], server: accountCards(CARD).server });
+    const screen = await mergePage();
+    choose(screen, 'c0', 'local');
+    await button(screen(), 'Save').onPress();
     const [{ winner, local: out }] = p.calls('POST').at(-1).body.conflicts;
     assert.deepEqual([winner, out.name, out.photoUrl, out.brandLogoUrl], ['local', 'Ada L', 'https://media.example/ada.jpg', sentLogo]);
   });
@@ -887,6 +1127,74 @@ for (const [location, asked, shown] of [[false, ['place', 'calendar'], []], [und
   });
 }
 
+for (const [what, from, to, sent] of [['is on', -60, 60, 'Fair'], ['ended 20 minutes ago', -80, -20], ['starts in 25 minutes', 25, 60]]) {
+  test(`a calendar event that ${what} ${sent ? 'goes' : 'does not go'} to the server with a scan`, async () => {
+    const p = await phone({ signedIn: true, server: () => ({ body: { id: 's1' } }) });
+    Object.assign(env, { params: { slug: 'abc', name: 'Ada' }, mayRead: true, events: [event('Fair', from, to)] });
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    screen();
+    await quiet();
+    await button(screen(), 'Save').onPress();
+    assert.equal(p.calls('POST').find(c => c.url.endsWith('/v1/scans')).body.eventName, sent);
+  });
+}
+
+test('camera not asked for yet: the button says Continue and leads to the question of iOS', async () => {
+  await phone();
+  env.camera = { granted: false, canAskAgain: true };
+  const screen = mount(require(path.join(ROOT, 'app/scan.tsx')).default);
+  assert.doesNotMatch(text(screen()), /allow/i);
+  await quiet();
+  env.asked = [];
+  env.camera = { granted: true };
+  await button(screen(), 'Continue').onPress();
+  assert.deepEqual([env.asked, env.settings], [['camera'], undefined]);
+  assert.ok(nodes(screen()).some(n => n.type === 'CameraView'));
+});
+
+test('camera refused: the button opens the Settings, and the camera is there when the user comes back', async () => {
+  await phone();
+  env.camera = { granted: false, canAskAgain: false };
+  const screen = mount(require(path.join(ROOT, 'app/scan.tsx')).default);
+  screen();
+  await quiet();
+  await button(screen(), 'Open Settings').onPress();
+  assert.deepEqual([env.asked, env.settings], [[], true]);
+  for (const state of ['background', 'active']) env.app.forEach(fn => fn(state)); // back, and nothing was changed
+  await quiet();
+  assert.ok(button(screen(), 'Open Settings'));
+  env.camera = { granted: true, canAskAgain: true };
+  env.app.forEach(fn => fn('active'));
+  await quiet();
+  assert.ok(nodes(screen()).some(n => n.type === 'CameraView'));
+});
+
+test('a picture from the library: the picker opens, nothing is asked', async () => {
+  const p = await phone();
+  assert.equal(await p.lib('photo').pickPhoto('library'), 'file:///picked.jpg');
+  assert.deepEqual(env.asked, []);
+});
+
+for (const signedIn of [true, false]) {
+  test(`Reveal me, ${signedIn ? '' : 'not '}signed in: the page says what the owner gets`, async () => {
+    await phone({ signedIn });
+    env.params = { slug: 'abc', name: 'Ada' };
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    const row = nodes(screen()).filter(n => n.type === 'View' && nodes(n).some(k => k.type === 'Switch') && /Reveal me/.test(text(n))).pop();
+    for (const what of [/your name and e-mail address/, /when you scanned/, /the place and the event/, /this scan only/, /Earlier scans stay/]) assert.match(text(row), what);
+    assert.equal(/once you sign in/.test(text(row)), !signedIn);
+    // Not sent yet: then to delete it is enough, also without a connection.
+    assert.match(text(row), signedIn ? /delete this contact while you are online and signed in\./ : /delete this contact\./);
+  });
+}
+
+test('Reveal me: not offered for a code without a card of ours, whose owner would never hear of it', async () => {
+  await phone({ signedIn: true });
+  env.params = { slug: '', name: 'Third Party' };
+  const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+  assert.doesNotMatch(text(screen()), /Reveal me/);
+});
+
 const NEW_SCAN = { targetSlug: 'other', cardSnapshot: { name: 'Third Party' }, notes: '', tags: [], scannedAt: '2026-01-01T00:00:00Z' };
 /** A time as the server writes it: no zeros at the end of the fraction. */
 const asGo = t => new Date(t).toISOString().replace(/\.?0+Z$/, 'Z');
@@ -1131,14 +1439,14 @@ test('a card is edited when iOS cannot read the cards: the server hears nothing,
   assert.deepEqual([p.calls('PATCH'), env.alerts.map(a => a.title), env.left], [[], [RESTART, 'Could not save card'], false]);
 });
 
-for (const [how, label] of [['Apple', 'Sign in with Apple'], ['LinkedIn', 'Continue with LinkedIn']]) {
+for (const how of ['Apple', 'LinkedIn']) {
   test(`signing in with ${how} when iOS cannot read the cards: it fails, and nobody is signed in`, async () => {
     const p = await phone({ ...STORED, server: accountServer({ online: true, card: CARD }) });
     env.unreadable = [CARDS];
     const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
     screen();
     await quiet();
-    await button(screen(), label).onPress();
+    await signInButton(screen(), how).onPress();
     assert.match(env.alerts.at(-1).title, /sign in failed/i);
     assert.match(env.alerts.at(-1).text, /open it again/);
     assert.deepEqual([p.signedIn(), env.keychain.size, env.calls.filter(c => c.url.endsWith('/claim'))], [false, 0, []]);
@@ -1294,7 +1602,8 @@ for (const [when, list, status] of [['before', CARDS], ['before', SCANS], ['befo
     const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [list]; return { status }; }, after) });
     if (!status) env.unreadable = [list];
     await (await accountTab()).remove();
-    assert.deepEqual([env.alerts.slice(-2).map(a => a.title), p.calls('DELETE').length], [[RESTART, 'Account not deleted'], status ? 1 : 0]);
+    const told = env.alerts.map(a => a.title).filter(title => title !== 'Delete account?');
+    assert.deepEqual([told, p.calls('DELETE').length], [[RESTART, 'Account not deleted'], status ? 1 : 0]);
     assert.match(env.alerts.at(-1).text, /open it again.*try again/);
     assert.equal(env.keychain.has(MARK), false);
     env.unreadable = undefined;
@@ -2524,6 +2833,189 @@ for (const [what, opened, seen] of [
   test(`Inbox: ${what}`, async () => { assert.deepEqual(await inbox(opened), seen); });
 }
 
+const OLDER = { status: 404, body: '404 page not found' }; // a server that does not know the request
+const saysNo = [['the server fails', refuses(500)], ['no connection', unreachable], ['an older server', () => OLDER]];
+
+/** An Inbox with one person who was met twice, and three callback requests. `change` answers what is
+ *  not a GET, and may take something out of `has`, what the server has. */
+const fullInbox = async (change = () => ({ status: 204 })) => {
+  const has = {
+    leads: ['Eve', 'Mia', 'Zoe'].map(n => ({ id: `lead-${n}`, fromName: n, fromEmail: `${n}@web.example`, message: 'Hi', createdAt: '2026-12-24T10:00:00Z' })),
+    connections: ['s1', 's2'].map((id, i) => ({ id, userId: 'u2', name: 'Bob', email: 'bob@web.example', scannedAt: `2026-12-2${i}T10:00:00Z` })),
+  };
+  const p = await phone({ signedIn: true, server: c => {
+    if (c.method !== 'GET') return change(c, has);
+    if (c.url.endsWith('/v1/leads')) return has.slow?.() ?? { body: [...has.leads] };
+    if (c.url.endsWith('/v1/scans/connections')) return { body: [...has.connections] };
+    return { body: { totalScans: 2, last7Days: 2, last30Days: 2, uniqueUsers: 1 } };
+  } });
+  const screen = await openTab('inbox');
+  const list = () => nodes(screen()).find(n => n.type === 'FlatList').props;
+  const rows = () => [list().ListHeaderComponent, ...list().data.map(item => list().renderItem({ item }))];
+  return {
+    ...p, screen, rows, has,
+    /** Whose rows can be seen. */
+    names: () => rows().flatMap(nodes).flatMap(n => n.props.of ?? []).join(' '),
+    /** Taps "..." of a row, and then these buttons, one in each question. */
+    choose: async (of, ...labels) => {
+      rows().flatMap(nodes).find(n => n.props.of === of).props.onPress();
+      for (const label of labels) await answer(label);
+    },
+    said: () => env.alerts.at(-1).title,
+    changes: () => env.calls.filter(c => c.method !== 'GET').map(c => [c.method, c.url.replace(API, ''), c.body]),
+  };
+};
+
+for (const [what, who, taps, request, left, said] of [
+  ['a person is blocked', 'Bob', ['Block', 'Block'], ['POST', '/v1/blocks', { userId: 'u2' }], 'Eve Mia Zoe', 'Block Bob?'],
+  ['a request is deleted', 'Mia', ['Delete', 'Delete'], ['DELETE', '/v1/leads/lead-Mia', undefined], 'Bob Bob Eve Zoe', 'Delete this request?'],
+  ['a request is reported', 'Mia', ['Report', 'Report'], ['POST', '/v1/reports', { kind: 'lead', id: 'lead-Mia' }], 'Bob Bob Eve Zoe', 'Reported'],
+]) {
+  test(`Inbox: ${what}: asked first, gone at once and for good`, async () => {
+    let done;
+    const i = await fullInbox((c, has) => new Promise(r => { done = () => {
+      has.leads = has.leads.filter(l => left.includes(l.fromName));
+      has.connections = has.connections.filter(() => left.includes('Bob'));
+      r({ status: 204 });
+    }; }));
+    assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+    await i.choose(who, taps[0]);
+    assert.deepEqual(i.changes(), []);
+    assert.equal(env.alerts.at(-1).buttons[0].text, 'Cancel');
+    const over = answer(taps[1]);
+    await quiet();
+    assert.equal(i.names(), left); // before the server has answered
+    done();
+    await over;
+    await quiet();
+    assert.equal(i.names(), left);
+    assert.deepEqual(i.changes(), [request]);
+    assert.equal(i.said(), said);
+  });
+
+  for (const [why, server] of saysNo) {
+    test(`Inbox: ${what}, ${why}: the row is back at its place and the user is told`, async () => {
+      const i = await fullInbox(server);
+      await i.choose(who, ...taps);
+      await quiet();
+      assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+      assert.match(i.said(), /^Could not (block|delete|report)$/);
+    });
+  }
+
+  test(`Inbox: ${what} that is not there any more: gone, no message`, async () => {
+    const i = await fullInbox(refuses(404));
+    i.has.leads = i.has.connections = [];
+    await i.choose(who, ...taps);
+    await quiet();
+    assert.equal(i.names(), '');
+    assert.doesNotMatch(i.said(), /Could not|Reported/);
+  });
+}
+
+test('Inbox: a person is reported: the server gets the scan, the person stays, the user is thanked', async () => {
+  const i = await fullInbox();
+  await i.choose('Bob', 'Report', 'Report');
+  await quiet();
+  assert.deepEqual(i.changes(), [['POST', '/v1/reports', { kind: 'connection', id: 's1' }]]);
+  assert.equal(i.said(), 'Reported');
+  assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+});
+
+for (const [why, server] of [...saysNo, ['taken back meanwhile', refuses(404)]]) {
+  test(`Inbox: a person is reported, ${why}: the user is told`, async () => {
+    const i = await fullInbox(server);
+    await i.choose('Bob', 'Report', 'Report');
+    await quiet();
+    assert.equal(i.said(), 'Could not report');
+  });
+}
+
+test('Inbox: an older list that arrives late does not bring a deleted request back', async () => {
+  let late;
+  const i = await fullInbox((c, has) => {
+    has.leads = has.leads.filter(l => !c.url.endsWith(l.id));
+    return { status: 204 };
+  });
+  i.has.slow = () => { const body = [...i.has.leads]; i.has.slow = undefined; return new Promise(r => { late = () => r({ body }); }); };
+  const first = i.choose('Eve', 'Delete', 'Delete');
+  await comes('the list after the first deletion', () => late);
+  await i.choose('Mia', 'Delete', 'Delete');
+  await quiet();
+  late();
+  await first;
+  await quiet();
+  assert.equal(i.names(), 'Bob Bob Zoe');
+});
+
+test('Inbox: what was deleted and blocked stays away, also when the list does not load afterwards', async () => {
+  const i = await fullInbox((c, has) => { has.slow = () => ({ status: 500 }); return { status: 204 }; });
+  await i.choose('Eve', 'Delete', 'Delete');
+  await i.choose('Bob', 'Block', 'Block');
+  assert.equal(i.names(), 'Mia Zoe');
+});
+
+test('Inbox: the session is over when something is deleted: the sign-in page', async () => {
+  const i = await fullInbox(refuses(401));
+  await i.choose('Eve', 'Delete', 'Delete');
+  await quiet();
+  assert.match(text(i.screen()), /Sign in to see your inbox/);
+});
+
+test('Inbox: VoiceOver finds "..." of every row, with the name, outside of what else can be tapped', async () => {
+  const i = await fullInbox();
+  for (const row of i.rows()) {
+    for (const n of nodes(row).filter(n => n.type === 'Pressable')) assert.ok(!nodes(n.props.children).some(k => k.props.of));
+  }
+  const more = i.rows().flatMap(nodes).find(n => n.props.of === 'Mia');
+  const { accessibilityLabel, accessibilityRole } = more.type(more.props).props;
+  assert.deepEqual([accessibilityLabel, accessibilityRole], ['Options for Mia', 'button']);
+});
+
+/** The page of blocked people, reached from the Inbox. */
+const blockedPage = async (blocks, change = () => ({ status: 204 })) => {
+  const server = c => (c.method === 'GET' ? blocks : change(c));
+  await phone({ signedIn: true, server: c => (c.url.endsWith('/v1/blocks') || c.method !== 'GET' ? server(c) : { body: [] }) });
+  nodes((await openTab('inbox'))()).find(n => n.props.accessibilityLabel === 'Blocked people').props.onPress();
+  const screen = mount(require(path.join(ROOT, `app${env.pushed}.tsx`)).default);
+  screen();
+  await quiet();
+  const list = () => nodes(screen()).find(n => n.type === 'FlatList')?.props;
+  return {
+    screen, row: i => text(list().renderItem({ item: list().data[i] })), count: () => list().data.length, list,
+    unblock: async i => { await button(list().renderItem({ item: list().data[i] }), 'Unblock').onPress(); await quiet(); },
+  };
+};
+const BLOCKS = { body: { blocked: ['u2', 'u3'], people: [{ userId: 'u2', name: 'Bob', blockedAt: '2026-12-24T10:00:00Z' }, { userId: 'u3', blockedAt: '2026-12-23T10:00:00Z' }] } };
+
+test('blocked people: names, and Unblock takes one off the list', async () => {
+  const page = await blockedPage(BLOCKS);
+  assert.match(page.row(0), /^BobBlocked on .*2026/);
+  assert.match(page.row(1), /^\(unknown\)Blocked on/);
+  await page.unblock(0);
+  assert.deepEqual(env.calls.filter(c => c.method === 'DELETE').map(c => c.url), [`${API}/v1/blocks/u2`]);
+  assert.equal(page.count(), 1);
+  assert.deepEqual(env.alerts, []);
+});
+
+for (const [why, server] of saysNo) {
+  test(`blocked people: Unblock, ${why}: still on the list, and the user is told`, async () => {
+    const page = await blockedPage(BLOCKS, server);
+    await page.unblock(0);
+    assert.match(page.row(0), /^Bob/);
+    assert.equal(env.alerts.at(-1).title, 'Could not unblock');
+  });
+}
+
+test('blocked people: an older server sends no names, nobody is blocked, the list does not load', async () => {
+  let page = await blockedPage({ body: { blocked: ['u2'] } });
+  assert.equal(page.row(0), '(unknown)Unblock');
+  page = await blockedPage({ body: { blocked: [], people: [] } });
+  assert.match(text(page.list().ListEmptyComponent), /not blocked anybody/);
+  page = await blockedPage({ status: 500 });
+  assert.match(text(page.screen()), /Could not load the list/);
+});
+
 test('error screen: the name in the address of a shared file stays out of the report', async () => {
   await phone();
   const { ErrorBoundary } = require(path.join(ROOT, 'components/ErrorBoundary.tsx'));
@@ -2579,6 +3071,19 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+test('delete account while two versions of a card are here: both go, a card that is only of this phone stays', async () => {
+  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: refuses(204) });
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual(p.cards().map(c => c.id), ['c5']);
+});
+
+test('delete account while a choice of another account is open on this phone: its version stays', async () => {
+  const theirs = { ...HERE, id: 'c8', slug: 'theirs' };
+  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: refuses(204) });
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual(p.cards().map(c => c.id), ['c8']);
+});
+
 test('INSTALL_WAY=own-account: no Sign in with Apple, neither in the app nor on the Account tab', async () => {
   const build = way => {
     if (way) process.env.INSTALL_WAY = way;
@@ -2599,10 +3104,24 @@ test('INSTALL_WAY=own-account: no Sign in with Apple, neither in the app nor on 
       const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
       screen();
       await quiet();
-      assert.deepEqual(['Sign in with Apple', 'Continue with LinkedIn'].map(label => nodes(screen()).some(n => n.type === 'Pressable' && text(n) === label)), [appleSignIn !== false, true]);
+      assert.equal(!!appleButton(screen()), appleSignIn !== false);
+      assert.ok(button(screen(), 'Continue with LinkedIn'));
     } finally { delete extra.appleSignIn; }
   }
 });
+
+for (const [scheme, style] of [['light', 2], ['dark', 0]]) {
+  test(`Account tab, ${scheme}: Apple's own button, ${style ? 'black' : 'white'}, as high as the one of LinkedIn`, async () => {
+    await phone();
+    env.scheme = scheme;
+    const tree = (await openTab('account'))();
+    const apple = appleButton(tree), linkedIn = button(tree, 'Continue with LinkedIn');
+    assert.deepEqual([apple.buttonType, apple.buttonStyle], [0, style]);
+    const [a, l] = [apple, linkedIn].map(b => Object.assign({}, ...b.style.filter(Boolean)));
+    assert.ok(a.height >= 44);
+    assert.deepEqual([a.height, apple.cornerRadius], [l.height, l.borderRadius]);
+  });
+}
 
 test('Account tab: the real version, and no switch that does nothing', async () => {
   await phone();
@@ -3189,7 +3708,7 @@ test('the cards of an account are answered after it was deleted: they are not st
   const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
   screen();
   await quiet();
-  const signing = button(screen(), 'Sign in with Apple').onPress();
+  const signing = appleButton(screen()).onPress();
   await comes('the claim', () => go.claim);
   assert.equal(button(screen(), 'Delete account').disabled, true, 'the button is off while signing in');
   await p.lib('auth').deleteAccount();
@@ -3203,9 +3722,9 @@ test('the choice between two versions of a card is answered after the account wa
   const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
     if (c.method === 'DELETE') return { status: 204 };
     await new Promise(r => { go.claim = r; });
-    return { body: { claimed: [], resolved: [], userCards: TWO } };
+    return { body: { claimed: [], resolved: [CARD], userCards: [CARD] } };
   } });
-  const done = p.lib('auth').applyMergeResolutions([{ slug: 'def', winner: 'local' }]);
+  const done = p.lib('auth').resolveConflict({ slug: 'abc', local: HERE, remote: CARD }, 'local');
   await comes('the claim', () => go.claim);
   await p.lib('auth').deleteAccount();
   go.claim();
@@ -3348,4 +3867,67 @@ test('an existing device id stays, and travels in the header only', async () => 
   await p.lib('sync').listCardsRemoteOrLocal();
   assert.equal(env.calls[0].headers['X-Device-Id'], 'dev-1');
   assert.equal(env.calls[0].url, `${API}/v1/cards`);
+});
+
+// ── The pictures ─────────────────────────────────────────────────────
+
+test('the app icon is 1024 x 1024 and has no alpha channel: Apple refuses another one', () => {
+  const { expo } = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
+  for (const file of [expo.icon, expo.ios.icon.light, expo.ios.icon.tinted]) {
+    const png = fs.readFileSync(path.join(ROOT, file));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1024, 1024], file);
+    assert.equal(png[25], 2, `${file}: colour type 2 is RGB`);
+    assert.equal(png.includes('tRNS'), false, `${file}: a colour that is transparent`);
+  }
+});
+
+test('no picture of the template of Expo is back', () => {
+  const template = new Set([ // the first half of the sha256
+    '119462bb78eb240a65c869fc067ee599', // icon.png
+    '5f4c0a732b6325bf4071d9124d2ae67e', // splash-icon.png
+    '9e3d0315a33c6799de601dd34cd8bf8c', // android-icon-foreground.png
+    'a4e030697a7571b3e95d31860e4da55d', // favicon.png
+    'fb139c2dee362ebf2070e23b96da6fc0', // android-icon-background.png
+    '6371fc2c12e33ad2215a86c281db3d68', // android-icon-monochrome.png
+  ]);
+  const folder = path.join(ROOT, 'assets/images');
+  assert.deepEqual(fs.readdirSync(folder).filter(name => template.has(
+    createHash('sha256').update(fs.readFileSync(path.join(folder, name))).digest('hex').slice(0, 32),
+  )), []);
+});
+
+// ── What iOS shows when the app asks ─────────────────────────────────
+
+/** Info.plist as a prebuild writes it, with what the packages add. */
+const infoPlist = way => JSON.parse(execFileSync(
+  process.execPath, [path.join(ROOT, 'node_modules/expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
+  { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way, EXPO_NO_TELEMETRY: '1' }, encoding: 'utf8' },
+)).ios.infoPlist;
+
+const ASKED = [
+  'NSCalendarsFullAccessUsageDescription', 'NSCalendarsUsageDescription', 'NSCameraUsageDescription',
+  'NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription',
+  'NSPhotoLibraryAddUsageDescription',
+  // Never asked: Apple's picker needs no permission. But expo-image-picker holds the code that asks, and
+  // for that Apple wants the text.
+  'NSPhotoLibraryUsageDescription',
+  // Never asked. But expo-calendar looks at this permission when the app starts, and without the texts
+  // that ends a release build.
+  'NSRemindersFullAccessUsageDescription', 'NSRemindersUsageDescription',
+];
+
+for (const way of ['team', 'own-account']) {
+  test(`permission texts, ${way}: one for all that the app asks for, nothing else, none in the words of Expo`, () => {
+    const texts = Object.entries(infoPlist(way)).filter(([key]) => key.endsWith('UsageDescription'));
+    assert.deepEqual(texts.map(([key]) => key).sort(), ASKED);
+    for (const [key, text] of texts) assert.doesNotMatch(text, /^Allow |PRODUCT_NAME/, key);
+  });
+}
+
+// ── Dark mode ────────────────────────────────────────────────────────
+
+// Most texts have no colour of their own, and React Native writes those in black. In dark mode the pages
+// behind them are nearly black. A `dark` block of expo-splash-screen would set this back to Automatic.
+test('the app is light, also on an iPhone in dark mode', () => {
+  assert.equal(infoPlist('team').UIUserInterfaceStyle, 'Light');
 });

@@ -73,6 +73,11 @@ for file in "$app/$name" "$app/main.jsbundle" "$app/Info.plist" "$settings"; do
     exit 1
   fi
 done
+# `pod install` writes this file again, with what the packages use.
+if ! grep -q NSPrivacyCollectedDataTypeName "$app/PrivacyInfo.xcprivacy"; then
+  echo "ios-build: the privacy manifest does not say what the app collects" >&2
+  exit 1
+fi
 # A free account cannot sign an app that asks for Sign in with Apple, and without the
 # permission the button only fails.
 asks=yes shows=yes

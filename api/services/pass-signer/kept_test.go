@@ -81,6 +81,15 @@ func TestAnswerIsMadeOnce(t *testing.T) {
 	}
 }
 
+func TestNameOfACardStaysOutOfTheLog(t *testing.T) {
+	s, log := withCardAndPictures(t), logOf(t)
+	for path, line := range map[string]string{"/v/abcd2345": "vcf served", "/pass/apple?slug=abcd2345": "pass requested"} {
+		if rec := get(s, path); rec.Code != 200 || !strings.Contains(log.String(), line) || strings.Contains(log.String(), "Ada") {
+			t.Errorf("%s: %d, log: %s", path, rec.Code, log)
+		}
+	}
+}
+
 // What a card shows is what it is now.
 func TestChangedCardIsMadeAgain(t *testing.T) {
 	s := withCardAndPictures(t)

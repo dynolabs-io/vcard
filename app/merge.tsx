@@ -1,144 +1,119 @@
-// Merge sheet — shown after Sign-in-with-Apple if the just-claimed
-// state has slug conflicts (same slug on both the device AND the
-// signed-in account, with different content). User picks per-conflict
-// which version wins; we POST those resolutions back to /v1/cards/claim
-// and the server makes it canonical.
+// Two versions of a card: one on this phone, one in the account, both with
+// the same link. Signing in leads here, and so does a row on the Account tab
+// as long as a choice is open. Nothing is chosen in advance, and until the
+// server has done what the user chose both versions stay on this phone: to
+// leave this page changes nothing.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View,
+  ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { applyMergeResolutions, type MergeConflict, getAuthSnapshot } from '@/lib/auth';
-import { listCards as listLocal } from '@/lib/storage';
-import type { Card } from '@/lib/types';
+import { Colors } from '@/constants/theme';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { ConflictResolution } from '@/lib/api';
+import { findConflicts, resolveConflict, type MergeConflict } from '@/lib/auth';
+import { TEMPLATES } from '@/lib/templates';
+import type { Card } from '@/lib/types';
 
-// We re-compute conflicts on mount instead of passing through navigation
-// params (which would force serializing Card → string → Card again).
-async function recomputeConflicts(): Promise<MergeConflict[]> {
-  const local = await listLocal();
-  // After sign-in, listCardsRemoteOrLocal already pulled the user's
-  // remote set into local storage where possible. Conflicts are local
-  // cards whose slug appears in the remote set but with different ID.
-  // We approximate by re-listing local and matching by slug + checking
-  // saved-against-server consistency. The auth flow populates local
-  // with both, so the duplicates-by-slug are the conflicts.
-  const bySlug = new Map<string, Card[]>();
-  for (const c of local) {
-    if (!c.slug) continue;
-    const arr = bySlug.get(c.slug) || [];
-    arr.push(c);
-    bySlug.set(c.slug, arr);
-  }
-  const out: MergeConflict[] = [];
-  for (const arr of bySlug.values()) {
-    if (arr.length < 2) continue;
-    const [a, b] = arr;
-    // Heuristic: the one with a user_id is "remote"; the one without
-    // is "local" — that's the typical pre-merge state.
-    const remote = a.userId ? a : b.userId ? b : a;
-    const local2 = remote === a ? b : a;
-    out.push({ slug: remote.slug!, local: local2, remote });
-  }
-  return out;
-}
+type Choice = ConflictResolution['winner'];
 
-type Choice = 'local' | 'remote' | 'both';
-
-/** This phone's version of the card. A picture that is missing here, and that nobody
- *  removed here, stays as it is in the account. */
-function mine({ local, remote }: MergeConflict): Card {
-  const card = { ...local };
-  for (const field of ['photoUrl', 'brandLogoUrl'] as const) {
-    if (!card[field]?.startsWith('https:') && !card.unsent?.includes(field)) card[field] = remote[field];
-  }
-  return card;
-}
+const TEXTS: [string, (c: Card) => string | undefined][] = [
+  ['Label', c => c.label],
+  ['Name', c => c.name],
+  ['Title', c => c.title],
+  ['Company', c => c.company],
+  ['E-mail', c => c.emails?.join(', ')],
+  ['Phone', c => c.phones?.join(', ')],
+  ['Links', c => c.socials?.map(s => s.url).join(', ')],
+  ['Template', c => [TEMPLATES.find(t => t.id === c.template)?.name, c.customColor].filter(Boolean).join(' ')],
+];
+const PICTURES = [['Photo', 'photoUrl'], ['Logo', 'brandLogoUrl']] as const;
 
 export default function MergeScreen() {
   const router = useRouter();
-  const [loading, setLoading] = useState(true);
-  const [conflicts, setConflicts] = useState<MergeConflict[]>([]);
+  const color = { color: Colors[useColorScheme() === 'dark' ? 'dark' : 'light'].text };
+  const [conflicts, setConflicts] = useState<MergeConflict[]>();
+  const [failed, setFailed] = useState('');
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [applying, setApplying] = useState(false);
 
-  useEffect(() => {
-    if (!getAuthSnapshot().signedIn) {
-      router.back();
-      return;
-    }
-    recomputeConflicts().then(c => {
-      setConflicts(c);
-      // Default each row to "remote" (server's version) — the safer
-      // choice if the user just bounces through.
-      const init: Record<string, Choice> = {};
-      for (const x of c) init[x.slug] = 'remote';
-      setChoices(init);
-      setLoading(false);
-    });
-  }, [router]);
+  const load = useCallback(() => { findConflicts().then(setConflicts, e => setFailed(e.message)); }, []);
+  useEffect(() => load(), [load]);
 
-  const onApply = async () => {
+  const onSave = async (open: MergeConflict[]) => {
     if (applying) return;
     setApplying(true);
+    const left = [...open];
     try {
-      const resolutions: ConflictResolution[] = conflicts.map(c => ({
-        slug: c.slug,
-        winner: choices[c.slug] || 'remote',
-        local: choices[c.slug] === 'local' ? mine(c) : c.local,
-      }));
-      await applyMergeResolutions(resolutions);
+      for (const c of open) {
+        await resolveConflict(c, choices[c.local.id]);
+        left.shift();
+      }
       router.back();
     } catch (e) {
-      Alert.alert('Merge failed', String(e));
+      setConflicts(left);
+      Alert.alert('Not saved', `${(e as Error).message} Both versions are still on this phone.`);
     } finally {
       setApplying(false);
     }
   };
 
+  const later = (
+    <Pressable onPress={() => router.back()} disabled={applying} accessibilityRole="button" style={styles.later}>
+      <Text style={styles.laterText}>Decide later</Text>
+    </Pressable>
+  );
+
   return (
     <>
-      <Stack.Screen options={{ title: 'Sync your cards' }} />
+      {/* No swipe away while the server is working: `back` would then leave another page. */}
+      <Stack.Screen options={{ title: 'Sync your cards', gestureEnabled: !applying }} />
       <SafeAreaView style={styles.root} edges={['bottom']}>
-        {loading ? (
+        {failed ? (
+          <View style={styles.center}>
+            <Text style={[styles.message, color]}>{failed}</Text>
+            <Pressable onPress={() => { setFailed(''); load(); }} accessibilityRole="button" style={styles.cta}>
+              <Text style={styles.ctaText}>Try again</Text>
+            </Pressable>
+            {later}
+          </View>
+        ) : !conflicts ? (
           <View style={styles.center}>
             <ActivityIndicator />
           </View>
         ) : conflicts.length === 0 ? (
           <View style={styles.center}>
-            <Text style={styles.empty}>No conflicts to resolve.</Text>
-            <Pressable onPress={() => router.back()} style={styles.cta}>
+            <Text style={[styles.message, color]}>There is nothing to choose.</Text>
+            <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.cta}>
               <Text style={styles.ctaText}>Done</Text>
             </Pressable>
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scroll}>
-            <Text style={styles.intro}>
-              {conflicts.length} card{conflicts.length === 1 ? '' : 's'} appear
-              on this device AND your account with different content. Pick
-              which version to keep.
+            <Text style={[styles.intro, color]}>
+              {conflicts.length === 1 ? 'This card is' : 'These cards are'} different on this phone and in your
+              account. Choose what to keep. Until you save, nothing changes.
             </Text>
             {conflicts.map(c => (
               <ConflictRow
-                key={c.slug}
+                key={c.local.id}
                 conflict={c}
-                choice={choices[c.slug] || 'remote'}
-                onChoose={ch => setChoices(prev => ({ ...prev, [c.slug]: ch }))}
+                choice={choices[c.local.id]}
+                onChoose={ch => setChoices(prev => ({ ...prev, [c.local.id]: ch }))}
+                color={color}
               />
             ))}
             <Pressable
-              onPress={onApply}
-              disabled={applying}
-              accessibilityLabel="Apply merge"
-              style={[styles.applyBtn, applying && { opacity: 0.5 }]}
+              onPress={() => onSave(conflicts)}
+              disabled={applying || conflicts.some(c => !choices[c.local.id])}
+              accessibilityRole="button"
+              style={[styles.saveBtn, (applying || conflicts.some(c => !choices[c.local.id])) && { opacity: 0.5 }]}
             >
-              <Text style={styles.applyText}>{applying ? 'Applying…' : 'Apply merge'}</Text>
+              <Text style={styles.saveText}>{applying ? 'Saving…' : 'Save'}</Text>
             </Pressable>
-            <Pressable onPress={() => router.back()} style={styles.cancel}>
-              <Text style={styles.cancelText}>Cancel — resolve later</Text>
-            </Pressable>
+            {later}
           </ScrollView>
         )}
       </SafeAreaView>
@@ -146,87 +121,82 @@ export default function MergeScreen() {
   );
 }
 
-function ConflictRow({ conflict, choice, onChoose }: {
+function ConflictRow({ conflict: { local, remote }, choice, onChoose, color }: {
   conflict: MergeConflict;
-  choice: Choice;
+  choice?: Choice;
   onChoose: (c: Choice) => void;
+  color: { color: string };
 }) {
-  const summary = (c: Card) =>
-    [c.title, c.company].filter(Boolean).join(' · ') || '(no title)';
-  return (
-    <View style={styles.conflict}>
-      <Text style={styles.conflictName}>{conflict.remote.name}</Text>
-
-      <ChoiceButton
-        title="Keep this device's version"
-        sub={summary(conflict.local)}
-        active={choice === 'local'}
-        onPress={() => onChoose('local')}
-      />
-      <ChoiceButton
-        title="Keep account version"
-        sub={summary(conflict.remote)}
-        active={choice === 'remote'}
-        onPress={() => onChoose('remote')}
-      />
-      <ChoiceButton
-        title="Keep both as separate cards"
-        sub="This phone's copy gets a new link. An uploaded photo or logo stays with the account's card."
-        active={choice === 'both'}
-        onPress={() => onChoose('both')}
-      />
-    </View>
+  /** What one version has where the other is different. */
+  const version = (card: Card, other: Card) => (
+    <>
+      {TEXTS.filter(([, of]) => (of(card) || '') !== (of(other) || '')).map(([name, of]) => (
+        <Text key={name} style={[styles.choiceSub, color]}>{name}: {of(card) || 'none'}</Text>
+      ))}
+      {PICTURES.filter(([, field]) => (card[field] || '') !== (other[field] || '')).map(([name, field]) => (
+        <View key={name} style={styles.pictureRow}>
+          <Text style={[styles.choiceSub, color]}>{name}: {card[field] ? '' : 'none'}</Text>
+          {card[field] ? <Image source={{ uri: card[field] }} style={styles.picture} resizeMode="contain" /> : null}
+        </View>
+      ))}
+    </>
   );
-}
-
-function ChoiceButton({ title, sub, active, onPress }: {
-  title: string;
-  sub: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  return (
+  const button = (value: Choice, title: string, what: React.ReactNode) => (
     <Pressable
-      onPress={onPress}
-      style={[styles.choice, active && styles.choiceActive]}
-      accessibilityLabel={title}
+      onPress={() => onChoose(value)}
+      style={[styles.choice, choice === value && styles.choiceActive]}
+      accessibilityRole="radio"
+      accessibilityState={{ checked: choice === value }}
     >
-      <View style={[styles.radio, active && styles.radioActive]}>
-        {active && <View style={styles.radioDot} />}
+      <View style={[styles.radio, choice === value && styles.radioActive]}>
+        {choice === value && <View style={styles.radioDot} />}
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={[styles.choiceTitle, active && styles.choiceTitleActive]}>{title}</Text>
-        <Text style={styles.choiceSub}>{sub}</Text>
+        <Text style={[styles.choiceTitle, color]}>{title}</Text>
+        {what}
       </View>
     </Pressable>
+  );
+  return (
+    <View style={styles.conflict}>
+      <Text style={[styles.conflictName, color]}>{remote.name}</Text>
+      {button('local', "Keep this phone's version", version(local, remote))}
+      {button('remote', "Keep the account's version", version(remote, local))}
+      {button('both', 'Keep both as separate cards', (
+        <Text style={[styles.choiceSub, color]}>
+          This phone&apos;s version gets a new link. An uploaded photo or logo stays with the account&apos;s card.
+        </Text>
+      ))}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
-  empty: { fontSize: 16, opacity: 0.6 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 20 },
+  message: { fontSize: 16, opacity: 0.7, textAlign: 'center' },
   scroll: { padding: 20, gap: 16 },
   intro: { fontSize: 14, opacity: 0.7, lineHeight: 20 },
 
   conflict: { backgroundColor: 'rgba(127,127,127,0.06)', borderRadius: 16, padding: 16, gap: 8 },
   conflictName: { fontSize: 17, fontWeight: '700', marginBottom: 6 },
 
-  choice: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.6)' },
-  choiceActive: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#0A66C2' },
-  choiceTitle: { fontSize: 14, fontWeight: '500' },
-  choiceTitleActive: { color: '#0A66C2', fontWeight: '600' },
-  choiceSub: { fontSize: 12, opacity: 0.6, marginTop: 2 },
+  choice: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: 'transparent', backgroundColor: 'rgba(127,127,127,0.08)' },
+  choiceActive: { borderColor: '#0A66C2' },
+  choiceTitle: { fontSize: 14, fontWeight: '600' },
+  choiceSub: { fontSize: 12, opacity: 0.7, marginTop: 2 },
+  pictureRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  picture: { width: 40, height: 40, borderRadius: 6 },
 
   radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: 'rgba(127,127,127,0.4)', alignItems: 'center', justifyContent: 'center' },
   radioActive: { borderColor: '#0A66C2' },
   radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#0A66C2' },
 
-  applyBtn: { padding: 16, borderRadius: 999, backgroundColor: '#0A66C2', alignItems: 'center', marginTop: 8 },
-  applyText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  saveBtn: { padding: 16, borderRadius: 999, backgroundColor: '#0A66C2', alignItems: 'center', marginTop: 8 },
+  saveText: { color: '#fff', fontSize: 16, fontWeight: '700' },
 
-  cancel: { padding: 12, alignItems: 'center' },
-  cancelText: { color: '#0A66C2', fontSize: 14 },
+  later: { padding: 12, alignItems: 'center' },
+  laterText: { color: '#0A66C2', fontSize: 14 },
 
   cta: { paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },

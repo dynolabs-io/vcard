@@ -10,7 +10,9 @@ appId: io.dynolabs.vcard
 #   - The tab is reachable from the Cards screen
 #   - "Account" header renders
 #   - The anonymous-state copy is present
-#   - Sign-in-with-Apple button is visible (proves SIWA isn't gated off)
+#   - Sign-in-with-Apple button is visible (proves SIWA isn't gated off).
+#     It is Apple's own control: Apple gives it its text, in the language
+#     of the simulator, so the text below is the English one
 #   - Sign-in-with-LinkedIn button is visible
 #
 # Walk-evidence: takeScreenshot of the Account-tab anonymous state
