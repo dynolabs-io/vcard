@@ -15,7 +15,7 @@ import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
   accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
-  signOut, subscribe, type AuthState,
+  sayNotCleared, signOut, subscribe, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
@@ -83,7 +83,7 @@ export default function AccountScreen() {
       if (e instanceof ApiError && e.status === 401) {
         Alert.alert('You have been signed out', 'This session is no longer valid. If the account still exists, sign in again to delete it.');
       } else if (accountDeleted(getAuthSnapshot().token)) {
-        Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned could not all be removed from this phone. Close the app and open it again: it removes them then.');
+        sayNotCleared();
       } else if (e instanceof UnreadableError) {
         Alert.alert('Account not deleted', `${e.message} Then try again.`);
       } else {

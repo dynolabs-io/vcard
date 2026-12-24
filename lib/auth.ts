@@ -18,8 +18,9 @@ import type { Card } from './types';
 const TOKEN_KEY = 'dynolabs.session.token';
 const USER_KEY  = 'dynolabs.session.user';
 const DELETION_KEY = 'dynolabs.session.deletion';
-/** Stands under DELETION_KEY when the server has deleted the account. '1': it was only asked to. */
-const GONE = 'gone';
+/** Stands under DELETION_KEY when the server has deleted this account. '1': it was only asked to. With the id:
+ *  if the mark stays behind, it must not clear the cards of whoever signs in next. */
+const gone = () => `gone ${cachedUser?.id}`;
 
 let cachedToken: string | null = null;
 let cachedUser: User | null = null;
@@ -71,9 +72,9 @@ export async function bootAuth(): Promise<void> {
     const u = await SecureStore.getItemAsync(USER_KEY);
     cachedUser = u ? JSON.parse(u) : null;
     const mark = await SecureStore.getItemAsync(DELETION_KEY);
-    deletionOpen = !!cachedToken && !!mark;
+    deletionOpen = !!cachedToken && (mark === '1' || mark === gone());
     // The account is gone, and the phone could not be cleared: now, before anybody sees the rest.
-    if (deletionOpen && mark === GONE) await forgetAccount().then(sayGone, () => {});
+    if (deletionOpen && mark !== '1') await forgetAccount().then(sayGone, sayNotCleared);
   } catch {
     cachedToken = null;
     cachedUser = null;
@@ -114,11 +115,11 @@ function hasEnded(session: string | null): boolean {
 }
 
 async function endSession(): Promise<void> {
-  if (!deletionOpen || hasEnded(cachedToken)) {
+  if (!accountDeleted(cachedToken) && (!deletionOpen || hasEnded(cachedToken))) {
     // Only the session ends. The cards and scans stay on the phone: the account
     // may well exist, and a 401 is no order to erase anything.
     await scansLeftBy(cachedUser?.id ?? '');
-    return signOut();
+    return leave();
   }
   await forgetAccount();
   sayGone();
@@ -126,6 +127,9 @@ async function endSession(): Promise<void> {
 
 const sayGone = () =>
   Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned are now gone from this phone too.');
+
+export const sayNotCleared = () =>
+  Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned could not all be removed from this phone. If the iPhone is full, free some space. Then close the app and open it again: it removes them then.');
 
 async function setDeletionOpen(open: boolean): Promise<void> {
   deletionOpen = open;
@@ -191,6 +195,7 @@ export async function signInWithApple(): Promise<SignInResult | null> {
 
   const local = await listLocal();
   mustBeReadable(); // or nobody would hear that a card differs from the one on the server
+  await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -267,6 +272,7 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
 
   const local = await listLocal();
   mustBeReadable(); // or nobody would hear that a card differs from the one on the server
+  await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -310,7 +316,11 @@ async function holdBack(): Promise<void> {
   }
 }
 
-export async function signOut(): Promise<void> {
+/** The user signs out. If the server has deleted the account, what could not be cleared goes first:
+ *  afterwards nobody would know any more whose it is. */
+export const signOut = (): Promise<void> => (accountDeleted(cachedToken) ? forgetAccount().then(sayGone) : leave());
+
+async function leave(): Promise<void> {
   // First, while it is known who that was: the next one to sign in is somebody else.
   if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
   if (deletionOpen) await holdBack();
@@ -344,6 +354,7 @@ async function askForDeletion(): Promise<void> {
     await holdBack().catch(() => {});
     throw new ApiError(401, null, 'signed out');
   }
+  if (accountDeleted(session)) return forgetAccount(); // the server has done it, only the phone is not cleared
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
@@ -368,15 +379,14 @@ async function askForDeletion(): Promise<void> {
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
-  // If something cannot be cleared, the next start goes on here. Until then signing out does not end it.
-  deletionOpen = true;
-  await SecureStore.setItemAsync(DELETION_KEY, GONE).catch(() => {});
+  // If something cannot be cleared, the next start goes on here, or signing out.
+  await SecureStore.setItemAsync(DELETION_KEY, gone()).catch(() => {});
   for (const c of await inTurn(listLocal)) { // with the card that is being stored
     // No slug: made in this account but never sent. Kept, it would be sent later.
     if (c.userId || !c.slug) await deleteLocal(c.id);
   }
   await clearScans();
-  await signOut();
+  await leave();
 }
 
 /** Take the server's card, but not over an edit of the same card that the server has not

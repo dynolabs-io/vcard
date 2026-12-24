@@ -44,6 +44,7 @@ const permission = (what, answer) => ({
 /** The phone takes its time to read and write, if the test says so (`env.slow`, in ms). */
 const slowly = o => Object.fromEntries(Object.entries(o).map(([k, f]) => [k, async (...a) => {
   if (env.slow) await new Promise(r => { setTimeout(r, env.slow); });
+  if (env.steps !== undefined && env.steps-- <= 0) await new Promise(() => {}); // the app has been ended
   return f(...a);
 }]));
 /** Any write makes it last what iOS has forgotten; what stands under `written` is new and can be read. */
@@ -117,7 +118,7 @@ const stubs = {
   'expo-secure-store': slowly({
     getItemAsync: k => env.keychain.get(k) ?? null,
     setItemAsync: (k, v) => { env.keychain.set(k, v); },
-    deleteItemAsync: k => { env.keychain.delete(k); },
+    deleteItemAsync: k => { if (env.stuck !== k) env.keychain.delete(k); }, // as iOS: it does not say if it could not
   }),
   '@react-native-async-storage/async-storage': { __esModule: true, default: slowly({
     // As iOS: a key that cannot be read fails once and is then forgotten; the next write of any key makes that last.
@@ -1188,18 +1189,88 @@ for (const list of [CARDS, SCANS, DELETED]) {
   });
 }
 
-test('the account is deleted while the phone is full: signing out does not end it, the next start clears the phone', async () => {
-  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.full = true; return { status: 204 }; }) });
-  const tab = await accountTab();
-  await tab.remove();
-  assert.match(env.alerts.at(-1).text, /open it again/);
-  await tab.signOut();
-  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
-  env.full = false;
-  restart();
-  await p.lib('auth').bootAuth();
-  assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans()], [false, [], []]);
+for (const [how, days] of [['the next start', 90], ['signing out', 90], ['signing out after a start on the full phone', 90], ['a refused session in its last day', 0.5], ['"Delete account" once more', 90]]) {
+  test(`the account is deleted while the phone is full, then there is space: ${how} clears the phone`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: session(days), server: deletionServer(() => { env.full = true; return { status: 204 }; }, after) });
+    let tab = await accountTab();
+    await tab.remove();
+    assert.match(env.alerts.at(-1).text, /could not all be removed.*free some space.*open it again/);
+    await tab.signOut();
+    assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+    if (how.endsWith('full phone')) {
+      restart();
+      await p.lib('auth').bootAuth();
+      assert.match(env.alerts.at(-1).text, /could not all be removed/);
+      tab = await accountTab();
+    }
+    env.full = false;
+    after.offline = !how.startsWith('a refused');
+    after.refuses = true;
+    if (how === 'the next start') { restart(); await p.lib('auth').bootAuth(); }
+    else if (how.startsWith('signing out')) await tab.signOut();
+    else if (how.startsWith('a refused')) await p.lib('api').api.listCards().catch(() => {});
+    else await tab.remove();
+    assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans(), env.keychain.size], [false, [], [], 0]);
+    assert.equal(p.calls('DELETE').length, 1);
+  });
+}
+
+/** u1 asks to delete the account; afterwards u2 can sign in, with either way. */
+const nextPerson = onDelete => {
+  let deleted = false;
+  return c => {
+    if (deleted && c.headers.Authorization === 'Bearer tok') return { status: 401 };
+    if (c.method === 'DELETE' && c.url.endsWith('/v1/users/me')) { deleted = true; onDelete(); return { status: 204 }; }
+    if (/\/v1\/auth\/(apple|linkedin)$/.test(c.url)) return { body: { token: 'tok2', user: { id: 'u2' } } };
+    if (c.url.includes('/oauth/linkedin/') || c.url.endsWith('/claim')) return accountServer({ online: true, card: {} })(c);
+    return { status: c.method === 'GET' ? 200 : 201, body: [] };
+  };
+};
+const MINE = { ...CARD, id: 'mine', slug: 'mine', userId: 'u2' };
+
+test('the app is ended after any step of the clearing: the next start finishes it, and the next person to sign in keeps the cards', async () => {
+  let n = 0;
+  for (let whole = false; !whole; n++) {
+    const p = await phone({ ...STORED, signedIn: true, server: nextPerson(() => { env.steps = n; }) });
+    void p.lib('auth').deleteAccount();
+    for (let i = 0; i < 4; i++) await quiet();
+    whole = env.steps > 0;
+    env.steps = undefined;
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    await openTab('scanned');
+    assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans()], [false, [], []], `ended after step ${n}`);
+    nothingSent(p);
+    await p.lib('storage').saveCard({ ...MINE });
+    await p.lib('auth').signInWithApple();
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    assert.deepEqual([p.signedIn(), p.cards().map(c => c.id)], [true, ['mine']], `ended after step ${n}, then u2`);
+  }
+  assert.ok(n > 15, `only ${n} steps`);
 });
+
+for (const signIn of ['signInWithApple', 'signInWithLinkedIn']) {
+  for (const [mark, stuck] of [['1', false], ['gone u1', false], ['gone u1', true]]) {
+    test(`the mark "${mark}" of an earlier deletion stayed behind${stuck ? ' and iOS does not remove it' : ''}, then ${signIn}: the cards stay, also when that session is refused`, async () => {
+      let refuses = false;
+      const s = nextPerson(() => {});
+      const p = await phone({ cards: [MINE], server: c => (refuses && c.headers.Authorization ? { status: 401 } : s(c)) });
+      env.keychain.set(MARK, mark);
+      if (stuck) env.stuck = MARK;
+      await p.lib('auth')[signIn]();
+      assert.equal(env.keychain.has(MARK), stuck);
+      refuses = true;
+      restart();
+      await p.lib('auth').bootAuth();
+      await openTab('index');
+      assert.deepEqual([p.signedIn(), p.cards().map(c => c.id), env.alerts], [false, ['mine'], []]);
+    });
+  }
+}
 
 test('signing out after a restart with an open deletion, and only then iOS cannot read the cards: still signed in', async () => {
   const after = { offline: true };
