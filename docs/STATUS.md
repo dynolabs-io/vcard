@@ -22,13 +22,12 @@
 
 ## Open blockers — before a public launch
 
-As of 2026-12-24. Closed on that day: the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, and the five services run `9c18209`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
+As of 2026-12-24. Closed on that day: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, and the services run `672fa7c` (`vcard-api`) and `a5bcc37`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
 
 | # | What | Who |
 |---|---|---|
-| 2 | Apple refuses the team's API calls until an agreement is accepted, at developer.apple.com/account or in App Store Connect under Business. Until then no app of the team can be released. | Apple Account Holder |
-| 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's shared certificate there: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". | Whoever holds its private key |
-| 4 | Start the iOS release by hand, after rows 2 and 3. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
+| 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's live one there, with its private key: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". No app of the team can be released before. | Whoever holds its private key |
+| 4 | Start the iOS release by hand, after row 3. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
 | 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
 | 7 | The nightly dumps lie on the same machine as the database, and the photos have no copy. A place outside that machine is not decided yet. | Platform |
