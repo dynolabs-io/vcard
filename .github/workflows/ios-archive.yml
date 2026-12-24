@@ -30,9 +30,20 @@ jobs:
       - uses: actions/checkout@v5
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          # The one of ios-archive-iogrid.yml: with the same tools two archives can be compared.
+          xcode-version: '26.5'
       - run: ./scripts/ios-build.sh
       - name: Show what is in it
         run: |
           plutil -p build/App.entitlements
           plutil -p build/App.xcarchive/Info.plist
+          ditto -c -k --keepParent build/App.xcarchive build/App.xcarchive.zip
+      # To compare one from a Mac of ioGrid with: docs/RUNBOOKS.md, "Mobile build / release".
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-archive-github
+          path: |
+            build/App.xcarchive.zip
+            build/App.entitlements
+          retention-days: 7
+          if-no-files-found: error
