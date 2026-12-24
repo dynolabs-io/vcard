@@ -40,7 +40,9 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   }
   const localIds = new Set(local.map(c => c.id));
   for (const c of remote) {
-    if (!localIds.has(c.id) && !(await getCard(c.id))) await saveLocal(c);
+    if (localIds.has(c.id) || await getCard(c.id)) continue;
+    if (accountDeleted(token)) break; // the list is older than the deletion
+    await saveLocal(c);
   }
 
   const cards = await listLocal();

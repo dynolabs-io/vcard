@@ -12,7 +12,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api, ApiError, type ServerScan } from './api';
-import { getAuthSnapshot } from './auth';
+import { accountDeleted, getAuthSnapshot } from './auth';
 import { inTurn } from './storage';
 
 const KEY = 'dynolabs.scans.v1';
@@ -317,13 +317,14 @@ async function takeOverScans(): Promise<void> {
 /** Merge the user's server scans into local store (run after sign-in). A scan that is
  *  here already takes the server's notes, tags and places, unless it is `ahead`. */
 export async function pullServerScans(): Promise<{ added: number }> {
-  const { signedIn, user } = getAuthSnapshot();
+  const { signedIn, user, token } = getAuthSnapshot();
   if (!signedIn) return { added: 0 };
   await takeOverScans(); // first, or the ids of this account's own scans would go too
   try {
     const before = new Map((await readAll()).map(s => [s.id, JSON.stringify(s)]));
     const remote = await api.scansList();
     return await inTurn(async () => {
+      if (accountDeleted(token)) return { added: 0 }; // the list is older than the deletion
       const local = await readAll();
       const stored = JSON.stringify(local);
       const here = [...local, ...await read<Deletion>(DELETED_KEY)];

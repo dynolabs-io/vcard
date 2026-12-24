@@ -2000,6 +2000,33 @@ test('a card reaches the server just before the deletion, and its answer comes a
   }
 });
 
+for (const [what, ask, listed] of [
+  ['cards of another phone', p => p.lib('sync').listCardsRemoteOrLocal(), [CARD, { ...CARD, id: 'c2', slug: 'def' }]],
+  ['scanned contacts', p => p.lib('scans').pullServerScans(), [{ id: 'r1', targetSlug: 'other', scannedAt: '2026-12-01T10:00:00Z', createdAt: '2026-12-01T10:00:00Z' }]],
+]) {
+  test(`${what} are listed just before the deletion, and the list comes about when the phone is cleaned up: they do not come back`, async () => {
+    for (let at = -40; at <= 60; at += 4) { // below 0 the list is answered first
+      const go = {};
+      const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
+        await new Promise(r => { go[c.method] = r; });
+        return c.method === 'DELETE' ? { status: 204 } : { body: listed };
+      } });
+      const list = ask(p);
+      await comes('the question for the list', () => go.GET);
+      const gone = p.lib('auth').deleteAccount();
+      await comes('the deletion on the server', () => go.DELETE);
+      env.slow = 6;
+      const [first, second] = at < 0 ? ['GET', 'DELETE'] : ['DELETE', 'GET'];
+      go[first]();
+      await pause(Math.abs(at));
+      go[second]();
+      await gone;
+      await list;
+      assert.deepEqual([p.cards(), await p.lib('scans').listScans()], [[], []], `answered after ${at} ms`);
+    }
+  });
+}
+
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });
   await end();
