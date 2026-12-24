@@ -10,6 +10,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
@@ -3349,6 +3350,33 @@ test('an existing device id stays, and travels in the header only', async () => 
   await p.lib('sync').listCardsRemoteOrLocal();
   assert.equal(env.calls[0].headers['X-Device-Id'], 'dev-1');
   assert.equal(env.calls[0].url, `${API}/v1/cards`);
+});
+
+// ── The pictures ─────────────────────────────────────────────────────
+
+test('the app icon is 1024 x 1024 and has no alpha channel: Apple refuses another one', () => {
+  const { expo } = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
+  for (const file of [expo.icon, expo.ios.icon.light, expo.ios.icon.tinted]) {
+    const png = fs.readFileSync(path.join(ROOT, file));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1024, 1024], file);
+    assert.equal(png[25], 2, `${file}: colour type 2 is RGB`);
+    assert.equal(png.includes('tRNS'), false, `${file}: a colour that is transparent`);
+  }
+});
+
+test('no picture of the template of Expo is back', () => {
+  const template = new Set([ // the first half of the sha256
+    '119462bb78eb240a65c869fc067ee599', // icon.png
+    '5f4c0a732b6325bf4071d9124d2ae67e', // splash-icon.png
+    '9e3d0315a33c6799de601dd34cd8bf8c', // android-icon-foreground.png
+    'a4e030697a7571b3e95d31860e4da55d', // favicon.png
+    'fb139c2dee362ebf2070e23b96da6fc0', // android-icon-background.png
+    '6371fc2c12e33ad2215a86c281db3d68', // android-icon-monochrome.png
+  ]);
+  const folder = path.join(ROOT, 'assets/images');
+  assert.deepEqual(fs.readdirSync(folder).filter(name => template.has(
+    createHash('sha256').update(fs.readFileSync(path.join(folder, name))).digest('hex').slice(0, 32),
+  )), []);
 });
 
 // ── What iOS shows when the app asks ─────────────────────────────────

@@ -18,6 +18,8 @@ npm run lint
 node --test scripts/test_app.cjs   # the app's own code against a made-up server
 ```
 
+The app icon, the start picture and the Android and web icons in `assets/images` are made from our mark, `scripts/mark.svg`. Never edit them by hand: change `scripts/make_pictures.cjs` and run `CHROME=/path/to/chrome node scripts/make_pictures.cjs`.
+
 Edit screens under `app/`. Routes are file-based via `expo-router`. Don't hardcode URLs in components — always pull from `lib/config.ts`.
 
 ## Backend dev — local
