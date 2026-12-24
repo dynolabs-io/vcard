@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -97,8 +98,8 @@ func TestWrongFilesAreNamed(t *testing.T) {
 		"sslmode": ptr(content), "ca.crt": ptr(content),
 	} {
 		t.Setenv("DB_BINDING_DIR", bind(t, map[string]*string{name: v}))
-		_, bound, err := databaseAddress()
-		if !bound || err == nil || !strings.Contains(err.Error(), filepath.Join(os.Getenv("DB_BINDING_DIR"), name)) || strings.Contains(err.Error(), content) {
+		_, err := databaseAddress()
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(os.Getenv("DB_BINDING_DIR"), name)) || strings.Contains(err.Error(), content) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -109,22 +110,40 @@ func TestWhichDatabase(t *testing.T) {
 	for name, c := range map[string]struct {
 		dir, older, strict string
 		want               string // part of the address
-		bound, fails       bool
+		fails              bool
 	}{
 		"none":                       {},
 		"today's variable":           {older: older, want: older},
-		"the files go first":         {dir: bind(t, nil), older: older, want: "db.example", bound: true},
-		"strict with files":          {dir: bind(t, nil), strict: "1", want: "db.example", bound: true},
+		"the files go first":         {dir: bind(t, nil), older: older, want: "db.example"},
+		"strict with files":          {dir: bind(t, nil), strict: "1", want: "db.example"},
 		"strict without":             {older: older, strict: "1", fails: true},
-		"a folder that is not there": {dir: "/does/not/exist", older: older, bound: true, fails: true},
+		"a folder that is not there": {dir: "/does/not/exist", older: older, fails: true},
 	} {
 		t.Setenv("DB_BINDING_DIR", c.dir)
 		t.Setenv("DATABASE_URL", c.older)
 		t.Setenv("VCARD_STRICT", c.strict)
-		got, bound, err := databaseAddress()
-		if (err != nil) != c.fails || bound != c.bound || !strings.Contains(got, c.want) || (c.want == "") != (got == "") {
-			t.Errorf("%s: %q, %v, %v", name, got, bound, err)
+		got, err := databaseAddress()
+		if (err != nil) != c.fails || !strings.Contains(got, c.want) || (c.want == "") != (got == "") {
+			t.Errorf("%s: %q, %v", name, got, err)
 		}
+	}
+}
+
+func TestFailuresGetLouder(t *testing.T) {
+	quiet(t)
+	var log strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		retry(t.Context(), "test", func(context.Context) error {
+			if tries++; tries < 8 {
+				return errors.New("down")
+			}
+			return nil
+		})
+	})
+	if w, e := strings.Count(log.String(), "level=WARN"), strings.Count(log.String(), "level=ERROR"); w != 4 || e != 3 {
+		t.Errorf("%d warnings, then %d errors, want 4 and 3", w, e)
 	}
 }
 
@@ -163,6 +182,62 @@ func TestPausesGrow(t *testing.T) {
 	})
 }
 
+// An address that nobody can read is a mistake: say so once, without the password.
+func TestUnreadableAddress(t *testing.T) {
+	for _, address := range []string{"postgres://u:sEc/ReTpw@db.example/cards", "postgres://u:sEcReTpw@db.example/cards?sslmode=maybe"} {
+		db, err := openDB(address)
+		if db != nil || err == nil || strings.Contains(err.Error(), "sEc") {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// The program itself, as in a new Pod whose first connections are refused.
+func TestStartsBeforeItsDatabase(t *testing.T) {
+	if os.Getenv("RUN_THE_PROGRAM") != "" {
+		main()
+		return
+	}
+	var free [2]string
+	for i := range free {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		free[i] = l.Addr().String()
+		l.Close()
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStartsBeforeItsDatabase$")
+	cmd.Env = []string{"RUN_THE_PROGRAM=1", "LISTEN_ADDR=" + free[0], "DATABASE_URL=postgres://u:p@" + free[1] + "/cards"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	defer cmd.Process.Kill()
+
+	ask := func(path string) int {
+		res, err := http.Get("http://" + free[0] + path)
+		if err != nil {
+			return 0
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for deadline := time.Now().Add(20 * time.Second); ask("/healthz") != 200 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("gave up: %v", err)
+	case <-time.After(firstPause + 200*time.Millisecond): // it has tried twice
+	}
+	if a, b, c := ask("/healthz"), ask("/readyz"), ask("/v1/c/abcd2345"); a != 200 || b != 503 || c != 503 {
+		t.Errorf("healthz %d, readyz %d, a card %d", a, b, c)
+	}
+}
+
 // The database comes up after us. Nothing restarts, nobody is let in early.
 func TestWaitsForItsDatabase(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -189,7 +264,7 @@ func TestWaitsForItsDatabase(t *testing.T) {
 		"host": ptr("127.0.0.1"), "port": ptr(strconv.Itoa(here.Port)), "database": &real.Database,
 		"username": &real.User, "password": &password, "sslmode": ptr("disable"),
 	}))
-	address, _, err := databaseAddress()
+	address, err := databaseAddress()
 	if err != nil {
 		t.Fatal(err)
 	}

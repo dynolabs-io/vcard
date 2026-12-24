@@ -132,7 +132,7 @@ kubectl -n dynolabs rollout status deploy/vcard-api --timeout=300s
 
 **The order matters.** `photo-cdn` announces every upload to `vcard-api`. An older `vcard-api` does not have that route: every upload is refused (405).
 
-After step 2 run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
+After step 2 wait for each of the four with the same `rollout status`: until then an old one may answer. Then run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
 
 **Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 

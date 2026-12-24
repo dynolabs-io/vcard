@@ -22,21 +22,20 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/shared/files"
 
+	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// databaseAddress returns where the database is, "" when there is none. bound
-// means that it comes from the files of a database the platform made for us.
-func databaseAddress() (address string, bound bool, err error) {
+// databaseAddress returns where the database is, "" when there is none.
+func databaseAddress() (string, error) {
 	dir := os.Getenv("DB_BINDING_DIR")
 	if dir == "" {
 		if files.Strict() {
-			return "", false, errors.New("DB_BINDING_DIR is not set, and the files of the database are needed from there")
+			return "", errors.New("DB_BINDING_DIR is not set, and the files of the database are needed from there")
 		}
-		return os.Getenv("DATABASE_URL"), false, nil
+		return os.Getenv("DATABASE_URL"), nil
 	}
-	address, err = boundDatabase(dir)
-	return address, true, err
+	return boundDatabase(dir)
 }
 
 // boundDatabase builds the address from the files of a database binding. An
@@ -82,8 +81,13 @@ func boundDatabase(dir string) (string, error) {
 	}).String(), nil
 }
 
-// openDB makes the pool. The first connection is made when it is needed.
+// openDB makes the pool. The first connection is made when it is needed. An
+// address that nobody can read will not get better by waiting. The driver's own
+// words may show a part of the password.
 func openDB(address string) (*sql.DB, error) {
+	if _, err := pgx.ParseConfig(address); err != nil {
+		return nil, errors.New("the address of the database cannot be read; it may hold the password, so it is not shown")
+	}
 	db, err := sql.Open("pgx", address)
 	if err != nil {
 		return nil, err
@@ -116,9 +120,11 @@ const (
 	maxPause   = 30 * time.Second
 )
 
-// retry calls try until it succeeds. It returns false when ctx ends first.
+// retry calls try until it succeeds. It returns false when ctx ends first. A few
+// failures are part of every start, from the fifth on somebody should look.
 func retry(ctx context.Context, what string, try func(context.Context) error) bool {
-	for pause := firstPause; ; pause = min(2*pause, maxPause) {
+	pause, level := firstPause, slog.LevelWarn
+	for tries := 1; ; tries++ {
 		err := try(ctx)
 		if err == nil {
 			return true
@@ -127,7 +133,11 @@ func retry(ctx context.Context, what string, try func(context.Context) error) bo
 			return false
 		}
 		wait := pause/2 + rand.N(pause/2)
-		slog.Warn(what+" failed; will retry", "err", err, "in", wait.Round(time.Millisecond).String())
+		if tries == 5 {
+			level = slog.LevelError
+		}
+		slog.Log(ctx, level, what+" failed; will retry", "err", err, "in", wait.Round(time.Millisecond).String())
+		pause = min(2*pause, maxPause)
 		select {
 		case <-ctx.Done():
 			return false
@@ -145,7 +155,8 @@ type gate struct {
 }
 
 // await prepares the database, however long that takes, and opens the gate. It
-// returns false when ctx ends first.
+// returns false when ctx ends first. The database may come up after us, and a
+// network policy may refuse a new Pod in its first second.
 func (g *gate) await(ctx context.Context) bool {
 	if g.open.Load() {
 		return true

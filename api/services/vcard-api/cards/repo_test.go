@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -88,6 +89,37 @@ func TestReplicasMigrateTogether(t *testing.T) {
 			WHERE l.locktype = 'advisory' AND d.datname = current_database()`); n != 0 {
 			t.Errorf("%d advisory locks left", n)
 		}
+	}
+}
+
+// Somebody reads the table for a long time, a dump for example. A new replica must
+// not queue up behind it: every later read would then wait behind the replica.
+func TestMigrateDoesNotHoldUpReaders(t *testing.T) {
+	db := migrated(t)
+	long, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer long.Rollback()
+	if _, err := long.Exec(`SELECT count(*) FROM cards`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := Migrate(ctx, db); !pgerr.LockTimeout(err) {
+		t.Fatalf("%v, want a lock timeout", err)
+	}
+	if _, err := db.ExecContext(ctx, `SELECT count(*) FROM cards`); err != nil {
+		t.Errorf("another reader: %v", err)
+	}
+	long.Rollback()
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Errorf("the next try: %v", err)
+	}
+	db.SetMaxOpenConns(1) // the connection that Migrate has given back
+	var left string
+	if err := db.QueryRow(`SHOW lock_timeout`).Scan(&left); err != nil || left != "0" {
+		t.Errorf("lock_timeout stays at %s, %v", left, err)
 	}
 }
 

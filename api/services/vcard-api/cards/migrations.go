@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // migrateLock is the advisory lock that lets one replica migrate at a time.
@@ -169,8 +170,23 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		// The app no longer shows such a logo and leaves it to us to clear it.
 		`UPDATE cards SET brand_logo_url = NULL WHERE brand_logo_url LIKE '` + deadLogos + `%'`,
 	}
+	// A statement that waits for a long read of a table holds up every read that
+	// comes after it. So it gives up soon, and the caller tries again.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+lockWait+`'`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		conn.ExecContext(ctx, `RESET lock_timeout`)
+	}()
 	for _, s := range stmts {
-		if _, err := db.ExecContext(ctx, s); err != nil {
+		if _, err := conn.ExecContext(ctx, s); err != nil {
 			return fmt.Errorf("migrate: %q: %w", firstLine(s), err)
 		}
 	}

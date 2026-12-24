@@ -31,7 +31,7 @@ On a platform that mounts secrets as files, these variables replace the older on
 | Variable | Meaning |
 |---|---|
 | `VCARD_FILES_DIR` | Folder with one file per value, see below. One trailing line break is ignored |
-| `DB_BINDING_DIR` | `vcard-api`: folder with `host`, `port`, `database`, `username`, `password`, `sslmode`, `ca.crt` (may be empty). Goes before `DATABASE_URL`. While the database is not up, `/healthz` is 200, `/readyz` 503, and the service tries again after a growing pause |
+| `DB_BINDING_DIR` | `vcard-api`: folder with `host`, `port`, `database`, `username`, `password`, `sslmode`, `ca.crt` (may be empty). Goes before `DATABASE_URL`. With either of them: while the database is not up, `/healthz` is 200, `/readyz` 503, and the service tries again after a growing pause |
 | `STORE_BINDING_DIR` | `photo-cdn`: folder with `endpoint` (with scheme), `bucket`, `region`, `access-key-id`, `secret-access-key`, `path-style` (`true` or `false`), `ca.crt` (may be empty). Goes before `S3_*`. The bucket has to exist |
 | `VCARD_STRICT` | `true`: no start without the folder of the database or of the store, and `signing-value` for `vcard-api` and `linkedin-oauth` |
 | `WALLET_ENABLED` | `true`: Apple Wallet with the files below; while one is missing it is off and the log says so. `false`: off. Goes before `WALLET_WEBSERVICE_TOKEN` and `APPLE_PASS_*_PATH` |
