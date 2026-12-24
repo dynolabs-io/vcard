@@ -43,7 +43,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 |---|---|
 | `.github/workflows/ios.yml`, job `simulator` | On push to `main` when the app, its assets, `package*.json`, `.maestro/**` or the workflow change. macOS runner → `npx expo prebuild` → CocoaPods → build for the simulator → Maestro flows. Needs no Apple secret, and talks to a closed local port instead of the live API |
 | `.github/workflows/ios.yml`, job `release` | Only by hand, after `simulator` passed. Checks the signing certificate → renews the profile `Dynolabs vCard App Store` → archive → TestFlight upload → `Founders` group |
-| `.github/workflows/ios-archive.yml` | In a pull request that changes the native project. Runs `scripts/ios-build.sh`: a clean checkout becomes the unsigned `build/App.xcarchive`, without any secret |
+| `.github/workflows/ios-archive.yml` | In a pull request that changes the native project, or by hand. Runs `scripts/ios-build.sh`: a clean checkout becomes the unsigned `build/App.xcarchive`, without any secret. It is an artifact of the run for 7 days, to compare one of ioGrid with: start it by hand with the same `install-way`, before `main` moves on. The build number, the version of macOS, the path of the build folder and 16 bytes of `Assets.car` differ in every pair |
 | `.github/workflows/ios-archive-iogrid.yml` | Only by hand, on `main`. A trial: runs `scripts/ios-build.sh` on a Mac of ioGrid, for the days when GitHub has none free. The choice `install-way` says who signs it, see "An app for testers without the team's certificate" below. No secret of Apple's goes there; the archive is an artifact of the run for 3 days. Do not sign it before it was compared with one from a Mac of GitHub. Needs the repository secret `IOGRID_API_KEY`, ioGrid's key for builds: not the proxy key of the same name below |
 | `.github/workflows/asc-assign-build.yml` | `workflow_dispatch` only — re-assigns a specific build to `Founders` if the post-upload assign step failed |
 
@@ -70,6 +70,7 @@ The new app cannot list its cards on the old server, which wants the device id i
 `INSTALL_WAY=own-account bash scripts/ios-build.sh` builds the app for testers who sign it with a free Apple account of their own. Apple gives such an account no Sign in with Apple, so permission and button are left out (`app.config.js`); the script fails if only one of the two is gone. Without the switch, or with `team`, the app is the usual one. `ios.yml` does not know the switch.
 
 - Who signs has to add the application identifier of the tester's own profile to `build/App.entitlements`: the app keeps its session in the keychain.
+- Each archive has a higher build number than the one before (the time in UTC, as in `release`), so an iPhone that has the app takes the next one for newer.
 - Tell testers: whoever signed in with Apple before does not find that account in this app. LinkedIn makes another one, without the old cards.
 
 ### The signing certificate
