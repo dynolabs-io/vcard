@@ -2837,12 +2837,13 @@ const OLDER = { status: 404, body: '404 page not found' }; // a server that does
 const saysNo = [['the server fails', refuses(500)], ['no connection', unreachable], ['an older server', () => OLDER]];
 
 /** An Inbox with one person who was met twice, and three callback requests. `change` answers what is
- *  not a GET, and may take something out of `has`, what the server has. */
-const fullInbox = async (change = () => ({ status: 204 })) => {
+ *  not a GET, and may take something out of `has`, what the server has; `prepare` changes that first. */
+const fullInbox = async (change = () => ({ status: 204 }), prepare = () => {}) => {
   const has = {
     leads: ['Eve', 'Mia', 'Zoe'].map(n => ({ id: `lead-${n}`, fromName: n, fromEmail: `${n}@web.example`, message: 'Hi', createdAt: '2026-12-24T10:00:00Z' })),
     connections: ['s1', 's2'].map((id, i) => ({ id, userId: 'u2', name: 'Bob', email: 'bob@web.example', scannedAt: `2026-12-2${i}T10:00:00Z` })),
   };
+  prepare(has);
   const p = await phone({ signedIn: true, server: c => {
     if (c.method !== 'GET') return change(c, has);
     if (c.url.endsWith('/v1/leads')) return has.slow?.() ?? { body: [...has.leads] };
@@ -3014,6 +3015,137 @@ test('blocked people: an older server sends no names, nobody is blocked, the lis
   assert.match(text(page.list().ListEmptyComponent), /not blocked anybody/);
   page = await blockedPage({ status: 500 });
   assert.match(text(page.screen()), /Could not load the list/);
+});
+
+// ── What may be offensive is covered ─────────────────────────────────
+
+/** Our own components in it replaced by what they draw. */
+const drawn = n => (Array.isArray(n) ? n.map(drawn) : typeof n?.type === 'function' ? drawn(n.type(n.props))
+  : n?.props ? { ...n, props: { ...n.props, children: drawn(n.props.children) } } : n);
+/** All words on the screen, and those that VoiceOver reads or iOS shows above it. */
+const words = n => nodes(drawn(n)).map(k => `${k.type === 'Text' ? text(k) : ''} ${k.props.accessibilityLabel ?? ''} ${k.props.options?.title ?? ''}`).join('\n');
+const showButtons = n => nodes(drawn(n)).filter(k => k.props.accessibilityLabel?.startsWith('Show this ')).map(k => k.props);
+
+/** `fullInbox`, where Mia's request and what Bob shows of himself are rude. */
+const rudeInbox = (change, mark = { offensive: true }) => fullInbox(change, has => {
+  Object.assign(has.leads[1], { fromName: 'RUDE', fromEmail: 'rude@web.example', message: 'RUDE words', ...mark });
+  for (const c of has.connections) Object.assign(c, { name: 'RUDE', email: 'rude@web.example', placeName: 'RUDE', eventName: 'RUDE', ...mark });
+});
+const COVERED = 'this person this person Eve this request Zoe';
+
+test('Inbox: what may be offensive is covered until "Show", each entry for itself, and again when the user comes back', async () => {
+  const i = await rudeInbox();
+  const stored = new Map(env.storage);
+  assert.equal(i.names(), COVERED);
+  assert.doesNotMatch(words(i.rows()), /rude/i);
+  assert.equal(words(i.rows()).match(/Hidden: this entry may be offensive\./g).length, 2);
+  assert.equal(words(i.rows()).match(/Hidden: this message may be offensive\./g).length, 1);
+  assert.match(words(i.rows()), /Eve[^]*Hi[^]*Zoe/);
+
+  const [first,, message] = showButtons(i.rows());
+  message.onPress();
+  assert.equal(i.names(), 'this person this person Eve RUDE Zoe');
+  assert.match(words(i.rows()), /RUDE words[^]*rude@web\.example/);
+  first.onPress();
+  assert.equal(i.names(), 'RUDE this person Eve RUDE Zoe');
+  assert.equal(showButtons(i.rows()).length, 1);
+
+  env.blur();
+  assert.equal(i.names(), COVERED);
+  assert.deepEqual([i.changes(), env.storage], [[], stored]);
+});
+
+test('Inbox: VoiceOver finds "Show": it is a button and in nothing else that can be tapped', async () => {
+  const i = await rudeInbox();
+  assert.deepEqual(showButtons(i.rows()).map(p => [p.accessibilityLabel, p.accessibilityRole]),
+    [['Show this entry', 'button'], ['Show this entry', 'button'], ['Show this message', 'button']]);
+  for (const n of nodes(drawn(i.rows())).filter(n => n.type === 'Pressable')) assert.ok(!nodes(n.props.children).some(k => k.type === 'Pressable'));
+});
+
+for (const [who, taps, request, left] of [
+  ['this person', ['Block', 'Block'], ['POST', '/v1/blocks', { userId: 'u2' }], 'Eve this request Zoe'],
+  ['this person', ['Report', 'Report'], ['POST', '/v1/reports', { kind: 'connection', id: 's1' }], COVERED],
+  ['this request', ['Delete', 'Delete'], ['DELETE', '/v1/leads/lead-Mia', undefined], 'this person this person Eve Zoe'],
+  ['this request', ['Report', 'Report'], ['POST', '/v1/reports', { kind: 'lead', id: 'lead-Mia' }], 'this person this person Eve Zoe'],
+]) {
+  test(`Inbox: ${taps[0]} on ${who}, which is covered: done, and nothing of it is shown`, async () => {
+    const i = await rudeInbox((c, has) => {
+      if (c.url.endsWith('/v1/blocks')) has.connections = [];
+      if (c.method === 'DELETE' || c.body.kind === 'lead') has.leads = has.leads.filter(l => l.id !== 'lead-Mia');
+      return { status: 204 };
+    });
+    await i.choose(who, ...taps);
+    await quiet();
+    assert.deepEqual(i.changes(), [request]);
+    assert.equal(i.names(), left);
+    assert.doesNotMatch(words(i.rows()) + JSON.stringify(env.alerts), /rude/i);
+  });
+}
+
+test('Inbox: an older server does not say what is offensive: all is shown', async () => {
+  const i = await rudeInbox(undefined, {});
+  assert.equal(i.names(), 'RUDE RUDE Eve RUDE Zoe');
+  assert.match(words(i.rows()), /📍 RUDE · 📅 RUDE[^]*RUDE words/);
+  assert.doesNotMatch(words(i.rows()), /Hidden/);
+});
+
+test('blocked people: an offensive name is covered until "Show", and Unblock works without it', async () => {
+  const page = await blockedPage({ body: { blocked: ['u2', 'u3'], people: [{ userId: 'u2', name: 'RUDE', offensive: true }, { userId: 'u3', name: 'Eve' }] } });
+  const row = i => page.list().renderItem({ item: page.list().data[i] });
+  assert.doesNotMatch(words([row(0), row(1)]), /rude/i);
+  assert.match(words(row(0)), /Hidden: this name may be offensive\.[^]*Unblock this person/);
+  assert.match(words(row(1)), /Eve[^]*Unblock Eve/);
+  showButtons(row(0))[0].onPress();
+  assert.match(words(row(0)), /RUDE[^]*Unblock RUDE/);
+  await page.unblock(0);
+  assert.equal(page.count(), 1);
+});
+
+test('a scanned card that may be offensive: covered on every page of it until "Show"', async () => {
+  const w = cardServer();
+  const p = await phone({ signedIn: true, server: w.server });
+  w.card = slug => ({ body: { ...person(slug), name: 'RUDE', title: 'RUDE', offensive: true } });
+  w.far('far');
+  const open = async (file, params) => {
+    env.params = params;
+    const page = mount(require(path.join(ROOT, `app/scan/${file}.tsx`)).default);
+    page();
+    await quiet();
+    return page;
+  };
+  const uncover = page => {
+    assert.doesNotMatch(words(page()), /rude/i);
+    assert.match(words(page()), /Hidden: this card may be offensive\./);
+    showButtons(page())[0].onPress();
+    assert.match(words(page()), /RUDE/);
+  };
+
+  const save = await open('save', await scanCode('https://web.test/c/near'));
+  assert.match(words(save()), /Reveal me to this contact/);
+  uncover(save);
+  await button(save(), 'Save').onPress();
+
+  const list = await openTab('scanned');
+  const rows = () => { const { data, renderItem } = nodes(list()).find(n => n.type === 'FlatList').props; return data.map(item => renderItem({ item })); };
+  await comes('the card of the other phone', () => (words(rows()).match(/Hidden: this card/g) ?? []).length === 2);
+  assert.doesNotMatch(words(rows()), /rude/i);
+
+  const { card } = w;
+  for (const { id } of await p.lib('scans').listScans()) {
+    for (const answer of [card, unreachable]) {
+      w.card = answer;
+      const page = await open('[id]', { id });
+      button(page(), 'Delete contact').onPress();
+      assert.match(env.alerts.at(-1).text, /^Remove this contact from/);
+      uncover(page);
+    }
+  }
+
+  // Its owner has changed it since: what the server says now counts.
+  w.card = slug => { const { body } = card(slug); return { body: { ...body, name: 'Ada', title: '', offensive: undefined } }; };
+  const page = await open('[id]', { id: (await p.lib('scans').listScans())[0].id });
+  assert.match(words(page()), /Ada/);
+  assert.doesNotMatch(words(page()), /Hidden/);
 });
 
 test('error screen: the name in the address of a shared file stays out of the report', async () => {

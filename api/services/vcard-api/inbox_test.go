@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -291,5 +292,91 @@ func TestBlockedPersonStaysOutOfTheInbox(t *testing.T) {
 	e.want(204, owner, "DELETE", "/v1/blocks/"+e.uid(bob), ``)
 	if all := e.connections(owner); len(all) != 1 {
 		t.Errorf("after the block: %+v", all)
+	}
+}
+
+// Somebody else's words are marked for the one they reach. The sender does not
+// hear of it, and nobody sees more or less than without the mark.
+func TestOffensiveWordsAreMarkedForTheOneTheyReach(t *testing.T) {
+	e := setup(t)
+	owner, other, bob, rude := e.signIn("owner"), e.signIn("other"), e.signIn("bob"), e.signIn("whore")
+	c := e.card(e.want(201, owner, "POST", "/v1/cards", `{"name":"Ada"}`))
+	// words gives a field of each entry, and * after it if the entry is marked.
+	words := func(all []map[string]any, field string) (got []string) {
+		for _, entry := range all {
+			s := fmt.Sprint(entry[field])
+			if entry["offensive"] == true {
+				s += "*"
+			} else if entry["offensive"] != nil {
+				t.Errorf("offensive: %v", entry["offensive"])
+			}
+			got = append(got, s)
+		}
+		return got
+	}
+	list := func(w who, path, field string) string {
+		t.Helper()
+		var all []map[string]any
+		e.get(w, path, &all)
+		return strings.Join(words(all, field), ", ")
+	}
+	is := func(got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+
+	for _, more := range []string{`"message":"Scunthorpe"`, `"message":"you whore"`, `"message":"in the name","fromName":"WH0RE"`, `"message":"in the number","fromPhone":"whore"`} {
+		sent := e.want(201, who{}, "POST", "/v1/leads", `{"targetSlug":"`+c.Slug+`","fromEmail":"eve@example.com",`+more+`}`)
+		if strings.Contains(string(sent), "offensive") {
+			t.Errorf("the sender gets %s", sent)
+		}
+	}
+	is(list(owner, "/v1/leads", "message"), "in the number*, in the name*, you whore*, Scunthorpe")
+	is(list(other, "/v1/leads", "message"), "")
+	e.want(204, owner, "DELETE", "/v1/leads/"+e.leads(owner)[0].ID, ``)
+	e.want(204, owner, "POST", "/v1/reports", `{"kind":"lead","id":"`+e.leads(owner)[0].ID+`"}`)
+	is(list(owner, "/v1/leads", "message"), "you whore*, Scunthorpe")
+
+	for _, s := range []struct {
+		by   who
+		more string
+	}{{bob, `"eventName":"Fair"`}, {bob, `"eventName":"whore"`}, {bob, `"eventName":"at","placeName":"Whore"`}, {rude, `"eventName":"by name"`}} {
+		sent := e.want(201, s.by, "POST", "/v1/scans", `{"targetSlug":"`+c.Slug+`","reveal":true,`+s.more+`}`)
+		if strings.Contains(string(sent), "offensive") {
+			t.Errorf("the scanner gets %s", sent)
+		}
+	}
+	is(list(owner, "/v1/scans/connections", "eventName"), "by name*, at*, whore*, Fair")
+	is(list(other, "/v1/scans/connections", "eventName"), "")
+	is(list(bob, "/v1/scans", "eventName"), "at, whore, Fair")
+	// Looked at when the list is read, not when the text came in.
+	e.want(200, bob, "PATCH", "/v1/scans/"+e.connections(owner)[2].ID, `{"eventName":"changed"}`)
+	is(list(owner, "/v1/scans/connections", "eventName"), "by name*, at*, changed, Fair")
+
+	for _, w := range []who{bob, rude} {
+		e.want(204, owner, "POST", "/v1/blocks", `{"userId":"`+e.uid(w)+`"}`)
+	}
+	is(list(owner, "/v1/scans/connections", "eventName"), "")
+	var blocks struct{ People []map[string]any }
+	e.get(owner, "/v1/blocks", &blocks)
+	is(strings.Join(words(blocks.People, "name"), ", "), t.Name()+"/whore*, "+t.Name()+"/bob")
+
+	for _, card := range []struct{ body, want string }{
+		{`{"name":"Dick Hancock","company":"Essex Ltd"}`, "Dick Hancock"},
+		{`{"name":"Whore"}`, "Whore*"},
+		{`{"name":"Eve","title":"whore"}`, "Eve*"},
+		{`{"name":"Eve","company":"whore"}`, "Eve*"},
+		{`{"name":"Eve","emails":["eve@example.com","whore@example.com"]}`, "Eve*"},
+		{`{"name":"Eve","phones":["whore"]}`, "Eve*"},
+	} {
+		made := e.want(201, other, "POST", "/v1/cards", card.body)
+		var seen map[string]any
+		e.get(who{}, "/v1/c/"+e.card(made).Slug, &seen)
+		is(strings.Join(words([]map[string]any{seen}, "name"), ""), card.want)
+		if strings.Contains(string(made), "offensive") {
+			t.Errorf("the owner of the card gets %s", made)
+		}
 	}
 }

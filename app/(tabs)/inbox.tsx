@@ -6,7 +6,8 @@
 //   • Leads       — people who used the "request callback" form on
 //                   your public web profile dynolabs.io/c/<slug>
 //
-// Every connection and lead has a "..." button: block, delete, report.
+// Every connection and lead has a "..." button: block, delete, report. One that may
+// be offensive is covered, with a "Show" button.
 //
 // All require sign-in (the server can only attribute reach/leads to
 // a user via their card's user_id). Anonymous users see a sign-in CTA.
@@ -19,13 +20,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
+import { Covered } from '@/components/Covered';
 import { useTakeOut } from '@/hooks/use-take-out';
 import { api, isGone, type InboxSummary, type Lead, type ReachStats, type RevealedScanner } from '@/lib/api';
 import { getAuthSnapshot } from '@/lib/auth';
 import { listCards } from '@/lib/storage';
-
-const nameOf = (c: RevealedScanner) => c.name || c.email || '(unknown)';
-const senderOf = (l: Lead) => l.fromName || l.fromEmail || l.fromPhone || '(anonymous)';
 
 const CANCEL = { text: 'Cancel', style: 'cancel' } as const;
 /** Asks first, then does it. */
@@ -41,6 +40,12 @@ export default function InboxScreen() {
   const [reach, setReach] = useState<ReachStats['totals'] | null>(null);
   const [signedIn, setSignedIn] = useState(getAuthSnapshot().signedIn);
   const { isIn, takeOut } = useTakeOut();
+  const [shown, setShown] = useState<string[]>([]); // the ids, until the user leaves the Inbox
+
+  const isCovered = (e: Lead | RevealedScanner) => !!e.offensive && !shown.includes(e.id ?? '');
+  const show = (e: Lead | RevealedScanner) => setShown(ids => [...ids, e.id ?? '']);
+  const nameOf = (c: RevealedScanner) => (isCovered(c) ? 'this person' : c.name || c.email || '(unknown)');
+  const senderOf = (l: Lead) => (isCovered(l) ? 'this request' : l.fromName || l.fromEmail || l.fromPhone || '(anonymous)');
 
   const latest = useRef(0);
   const load = useCallback(async () => {
@@ -70,7 +75,7 @@ export default function InboxScreen() {
 
   useFocusEffect(useCallback(() => {
     load();
-    return () => { latest.current++; };
+    return () => { latest.current++; setShown([]); };
   }, [load]));
 
   // After each of these the Inbox is loaded again: an answer that was on its way may
@@ -84,7 +89,7 @@ export default function InboxScreen() {
   const reportConnection = (c: RevealedScanner) => api.report('connection', c.id).then(sayReported,
     e => Alert.alert('Could not report', isGone(e) ? 'This entry is not there any more.' : 'Please try again later.')).then(load);
 
-  const connectionOptions = (c: RevealedScanner) => Alert.alert(nameOf(c), undefined, [
+  const connectionOptions = (c: RevealedScanner) => Alert.alert(isCovered(c) ? 'Hidden person' : nameOf(c), undefined, [
     { text: 'Block', style: 'destructive', onPress: () => ask(
       `Block ${nameOf(c)}?`,
       'You no longer see them under Connections, also if they scan a card of yours again. They are not told. You can unblock them at the top of the Inbox. The callback form on your public profile stays open to everybody.',
@@ -96,7 +101,7 @@ export default function InboxScreen() {
     CANCEL,
   ]);
 
-  const leadOptions = (l: Lead) => Alert.alert(senderOf(l), undefined, [
+  const leadOptions = (l: Lead) => Alert.alert(isCovered(l) ? 'Hidden request' : senderOf(l), undefined, [
     { text: 'Delete', style: 'destructive', onPress: () => ask(
       'Delete this request?', 'This cannot be undone.',
       'Delete', () => dropLead(l, () => api.leadsDelete(l.id), 'Could not delete')) },
@@ -191,14 +196,16 @@ export default function InboxScreen() {
                     <Text style={[styles.sectionTitle, { marginTop: 16 }]}>CONNECTIONS</Text>
                     {shownConnections.map(c => (
                       <View key={c.userId + c.scannedAt} style={styles.connectionRow}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.connName}>{nameOf(c)}</Text>
-                          <Text style={styles.connMeta}>
-                            {c.placeName ? `📍 ${c.placeName} · ` : ''}
-                            {c.eventName ? `📅 ${c.eventName} · ` : ''}
-                            {new Date(c.scannedAt).toLocaleString()}
-                          </Text>
-                        </View>
+                        {isCovered(c) ? <Covered what="entry" onShow={() => show(c)} /> : (
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.connName}>{nameOf(c)}</Text>
+                            <Text style={styles.connMeta}>
+                              {c.placeName ? `📍 ${c.placeName} · ` : ''}
+                              {c.eventName ? `📅 ${c.eventName} · ` : ''}
+                              {new Date(c.scannedAt).toLocaleString()}
+                            </Text>
+                          </View>
+                        )}
                         <OptionsButton of={nameOf(c)} onPress={() => connectionOptions(c)} />
                       </View>
                     ))}
@@ -216,28 +223,30 @@ export default function InboxScreen() {
           }
           renderItem={({ item }) => (
             <View style={styles.leadRow}>
-              <Pressable
-                style={{ flex: 1 }}
-                onPress={() => {
-                  if (item.fromEmail) {
-                    Linking.openURL(`mailto:${item.fromEmail}`).catch(() => {});
-                  } else if (item.fromPhone) {
-                    Linking.openURL(`tel:${item.fromPhone}`).catch(() => {});
-                  }
-                }}
-              >
-                <Text style={styles.leadName}>{senderOf(item)}</Text>
-                {item.message ? (
-                  <Text style={styles.leadMessage} numberOfLines={3}>{item.message}</Text>
-                ) : null}
-                <View style={styles.leadMeta}>
-                  {item.fromEmail ? <Text style={styles.leadMetaText}>✉️ {item.fromEmail}</Text> : null}
-                  {item.fromPhone ? <Text style={styles.leadMetaText}>📞 {item.fromPhone}</Text> : null}
-                  <Text style={styles.leadMetaText}>
-                    {new Date(item.createdAt).toLocaleString()}
-                  </Text>
-                </View>
-              </Pressable>
+              {isCovered(item) ? <Covered what="message" onShow={() => show(item)} /> : (
+                <Pressable
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    if (item.fromEmail) {
+                      Linking.openURL(`mailto:${item.fromEmail}`).catch(() => {});
+                    } else if (item.fromPhone) {
+                      Linking.openURL(`tel:${item.fromPhone}`).catch(() => {});
+                    }
+                  }}
+                >
+                  <Text style={styles.leadName}>{senderOf(item)}</Text>
+                  {item.message ? (
+                    <Text style={styles.leadMessage} numberOfLines={3}>{item.message}</Text>
+                  ) : null}
+                  <View style={styles.leadMeta}>
+                    {item.fromEmail ? <Text style={styles.leadMetaText}>✉️ {item.fromEmail}</Text> : null}
+                    {item.fromPhone ? <Text style={styles.leadMetaText}>📞 {item.fromPhone}</Text> : null}
+                    <Text style={styles.leadMetaText}>
+                      {new Date(item.createdAt).toLocaleString()}
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
               <OptionsButton of={senderOf(item)} onPress={() => leadOptions(item)} />
             </View>
           )}

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Covered } from '@/components/Covered';
 import { useTakeOut } from '@/hooks/use-take-out';
 import { api, type BlockedPerson } from '@/lib/api';
 
@@ -10,6 +11,8 @@ export default function BlockedScreen() {
   const [people, setPeople] = useState<BlockedPerson[] | null>(null);
   const [failed, setFailed] = useState(false);
   const { isIn, takeOut } = useTakeOut();
+  const [shown, setShown] = useState<string[]>([]);
+  const isCovered = (p: BlockedPerson) => !!p.offensive && !shown.includes(p.userId);
 
   useEffect(() => {
     api.blocksList()
@@ -43,7 +46,8 @@ export default function BlockedScreen() {
         renderItem={({ item }) => (
           <View style={styles.row}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.name}>{item.name || '(unknown)'}</Text>
+              {isCovered(item) ? <Covered what="name" onShow={() => setShown(ids => [...ids, item.userId])} />
+                : <Text style={styles.name}>{item.name || '(unknown)'}</Text>}
               {item.blockedAt ? (
                 <Text style={styles.meta}>Blocked on {new Date(item.blockedAt).toLocaleDateString()}</Text>
               ) : null}
@@ -51,7 +55,7 @@ export default function BlockedScreen() {
             <Pressable
               onPress={() => unblock(item)}
               style={styles.button}
-              accessibilityLabel={`Unblock ${item.name || '(unknown)'}`}
+              accessibilityLabel={`Unblock ${isCovered(item) ? 'this person' : item.name || '(unknown)'}`}
               accessibilityRole="button"
             >
               <Text style={styles.buttonText}>Unblock</Text>

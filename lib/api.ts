@@ -161,6 +161,8 @@ export type Lead = {
   fromPhone?: string;
   message?: string;
   createdAt: string;
+  /** What the sender wrote may be offensive. Not from an older server, here and below. */
+  offensive?: boolean;
 };
 
 export type RevealedScanner = {
@@ -173,10 +175,11 @@ export type RevealedScanner = {
   placeName?: string;
   eventName?: string;
   scannedAt: string;
+  offensive?: boolean;
 };
 
 /** An older server tells the ids only. */
-export type BlockedPerson = { userId: string; name?: string; blockedAt?: string };
+export type BlockedPerson = { userId: string; name?: string; blockedAt?: string; offensive?: boolean };
 
 export const api = {
   healthz: () => request<{ status: string; service: string; version: string; time: string }>('/healthz'),

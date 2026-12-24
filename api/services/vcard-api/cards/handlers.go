@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dynolabs-io/api/services/vcard-api/offensive"
 	"github.com/dynolabs-io/api/shared/assertion"
 	"github.com/dynolabs-io/api/shared/limit"
 )
@@ -265,7 +266,10 @@ func (h *Handlers) publicBySlug(w http.ResponseWriter, r *http.Request) {
 		respondErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c.Public())
+	writeJSON(w, http.StatusOK, struct {
+		Card
+		Offensive bool `json:"offensive,omitempty"` // the app of whoever scanned it then covers it
+	}{c.Public(), offensive.In(c.Name, c.Title, c.Company, strings.Join(c.Emails, " "), strings.Join(c.Phones, " "))})
 }
 
 func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {

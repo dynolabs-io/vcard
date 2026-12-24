@@ -36,6 +36,7 @@ export type ScanRecord = {
     phones?: string[];
     emails?: string[];
     photoUrl?: string;
+    offensive?: boolean;
   };
   notes: string;
   tags: string[];
@@ -147,8 +148,8 @@ export async function fetchMissingCards(show: () => Promise<boolean>): Promise<v
       await writeAll(all.map(s => {
         const card = nameless(s) && cards.get(s.targetSlug);
         if (!card) return s;
-        const { name, title, company, phones, emails, photoUrl } = card;
-        return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
+        const { name, title, company, phones, emails, photoUrl, offensive } = card;
+        return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined, offensive } };
       }));
     });
   }
