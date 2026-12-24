@@ -3077,6 +3077,13 @@ test('delete account while two versions of a card are here: both go, a card that
   assert.deepEqual(p.cards().map(c => c.id), ['c5']);
 });
 
+test('delete account while a choice of another account is open on this phone: its version stays', async () => {
+  const theirs = { ...HERE, id: 'c8', slug: 'theirs' };
+  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: refuses(204) });
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual(p.cards().map(c => c.id), ['c8']);
+});
+
 test('INSTALL_WAY=own-account: no Sign in with Apple, neither in the app nor on the Account tab', async () => {
   const build = way => {
     if (way) process.env.INSTALL_WAY = way;

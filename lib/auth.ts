@@ -357,10 +357,11 @@ async function forgetAccount(): Promise<void> {
   // If something cannot be cleared, the next start goes on here, or signing out.
   await SecureStore.setItemAsync(DELETION_KEY, gone()).catch(() => {});
   const cards = await inTurn(listLocal); // with the card that is being stored
-  const links = new Set(cards.filter(c => c.userId).map(c => c.slug));
+  const links = new Set(cards.filter(c => c.userId && c.userId === cachedUser?.id).map(c => c.slug));
   for (const c of cards) {
     // No slug: made in this account but never sent. Kept, it would be sent later.
-    // The link of a card of the account: this phone's version of that card (see MergeConflict).
+    // The link of a card of this account: the phone's version of that card (see MergeConflict). That of a card
+    // of another account is the only copy, and its owner still has to choose.
     if (c.userId || !c.slug || links.has(c.slug)) await deleteLocal(c.id);
   }
   await clearScans();

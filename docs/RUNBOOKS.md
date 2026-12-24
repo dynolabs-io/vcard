@@ -160,6 +160,8 @@ kubectl -n dynolabs rollout undo deploy/<service>
 - The newer `photo-cdn` is refused every upload, as above.
 - Each upload leaves a row in `photo_deletions` that comes due an hour later. The newer `vcard-api` then looks at the card and keeps a picture that is shown. An older one does not look: together with the newer `photo-cdn` it removes the picture, for good. The older `photo-cdn` refuses such a request (400), so with that one in place nothing is lost.
 
+A `vcard-api` from before the table `reports` does not remove reports after 90 days. The newer one makes up for it when it runs again.
+
 ## Database: dump and restore
 
 The CronJob `vcard-pg-dump` writes a dump every night at 02:30 in Muscat to the volume claim `vcard-pg-dump`, reads it back whole, and removes dumps older than 14 days. The dumps lie on the same machine as the database: they help against a wrong deletion or a bad update, **not when the machine is lost**. Photos are not in them.
