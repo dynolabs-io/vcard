@@ -5,11 +5,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 export const hidden = (what: string) => `Hidden: this ${what} may be offensive.`;
 
-/** Not inside of anything that can be tapped: VoiceOver would not find "Show" there. */
-export function Covered({ what, onShow }: { what: string; onShow: () => void }) {
+/** Not inside of anything that can be tapped: VoiceOver would not find "Show" there.
+ *  `at` is the time it came: one covered entry looks like the next. */
+export function Covered({ what, at, onShow }: { what: string; at?: string; onShow: () => void }) {
   return (
     <View style={styles.row}>
-      <Text style={styles.text}>{hidden(what)}</Text>
+      <Text style={styles.text}>{hidden(what)}{at ? `\n${new Date(at).toLocaleString()}` : ''}</Text>
       <Pressable onPress={onShow} style={styles.button} accessibilityLabel={`Show this ${what}`} accessibilityRole="button">
         <Text style={styles.buttonText}>Show</Text>
       </Pressable>

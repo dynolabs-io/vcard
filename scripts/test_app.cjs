@@ -3040,6 +3040,8 @@ test('Inbox: what may be offensive is covered until "Show", each entry for itsel
   assert.doesNotMatch(words(i.rows()), /rude/i);
   assert.equal(words(i.rows()).match(/Hidden: this entry may be offensive\./g).length, 2);
   assert.equal(words(i.rows()).match(/Hidden: this message may be offensive\./g).length, 1);
+  // When it came is what tells one covered entry from the next.
+  for (const at of ['2026-12-20T10:00:00Z', '2026-12-21T10:00:00Z', '2026-12-24T10:00:00Z']) assert.ok(words(i.rows()).includes(`offensive.\n${new Date(at).toLocaleString()}`), at);
   assert.match(words(i.rows()), /Eve[^]*Hi[^]*Zoe/);
 
   const [first,, message] = showButtons(i.rows());
@@ -3122,7 +3124,9 @@ test('a scanned card that may be offensive: covered on every page of it until "S
 
   const save = await open('save', await scanCode('https://web.test/c/near'));
   assert.match(words(save()), /Reveal me to this contact/);
+  assert.match(words(save()), /writes what is hidden above into your contacts/);
   uncover(save);
+  assert.doesNotMatch(words(save()), /hidden above/);
   await button(save(), 'Save').onPress();
 
   const list = await openTab('scanned');
@@ -3146,6 +3150,40 @@ test('a scanned card that may be offensive: covered on every page of it until "S
   const page = await open('[id]', { id: (await p.lib('scans').listScans())[0].id });
   assert.match(words(page()), /Ada/);
   assert.doesNotMatch(words(page()), /Hidden/);
+});
+
+test('the Scanned list shows a card as the page of the contact has last got it: covered, changed, or as it was', async () => {
+  const w = cardServer();
+  // Stored by an older version, which had no mark, with the notes of the user.
+  const old = { id: 'x', targetSlug: 'near', cardSnapshot: { name: 'RUDE' }, notes: 'mine', tags: ['fair'], scannedAt: '2026-12-20T10:00:00Z', createdAt: '2026-12-20T10:00:00Z', updatedAt: '2026-12-20T10:00:00Z' };
+  const p = await phone({ scans: [old], server: w.server });
+  const open = async answer => {
+    w.card = answer;
+    env.params = { id: 'x' };
+    mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default)();
+    await quiet();
+    return names(await openTab('scanned'));
+  };
+  const card = more => () => ({ body: { ...person('near'), ...more } });
+
+  assert.deepEqual(await open(card({ name: 'RUDE', offensive: true })), ['Hidden: this card may be offensive.']);
+  assert.deepEqual(await open(unreachable), ['Hidden: this card may be offensive.']);
+  assert.deepEqual(await open(refuses(404)), ['Hidden: this card may be offensive.']);
+  assert.deepEqual(await open(card({ name: 'Ada', photoUrl: null })), ['Ada']);
+  const [{ cardSnapshot, ...rest }] = await p.lib('scans').listScans();
+  assert.deepEqual([cardSnapshot.phones, cardSnapshot.photoUrl], [['1', '2'], undefined]);
+  delete old.cardSnapshot;
+  assert.deepEqual(rest, old);
+
+  // Deleted before the answer is there: it does not come back.
+  let done;
+  w.card = () => new Promise(r => { done = () => r(card({ name: 'Ada' })()); });
+  mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default)();
+  await quiet();
+  await p.lib('scans').deleteScan('x');
+  done();
+  await quiet();
+  assert.deepEqual(await p.lib('scans').listScans(), []);
 });
 
 test('error screen: the name in the address of a shared file stays out of the report', async () => {

@@ -28,9 +28,14 @@ func TestOffensiveTexts(t *testing.T) {
 	for _, text := range []string{
 		"Fuck you", "FUCK YOU!!!", "fuuuuck you", "f u c k you", "f.u.c.k", "f-u-c-k", "F U C K Y O U", "fück", "fu\u0308ck", "fu\u200bck", "fuck@you.example",
 		"you are a niggggger", "n1gger", "wh0re", "a$$ asshole", "just kill yourself", "I’ll kill you", "ill kill you", "I'm going to kill you.",
+		"You are a bitch", "You're a bitch!", "you’re a bitch", "YOUR A BITCH", "youre a bitch", "ur a bitch", "fat bitch", "shut up, bitch",
+		"you are a slut", "You're a slut", "you are a retard", "youre a retard", "You are faggots", "fucking faggots", "a whore's son", "Fuckyou",
+		"I'm gonna kill you", "im going to kill you", "We'll kill you", "I will murder you", "I'll murder you", "i want to kill you", "you're a kike",
 		"SİKTİR GİT", "SIKTIR GIT", "s1kt1r", "siktiiiir", "s i k t i r", "orospu çocuğu", "OROSPU ÇOCUĞU", "0r0spu", "piç kurusu", "pic kurusu", "PİÇ KURUSU",
 		"amına koyayım", "amina koyayim", "AMINA KOYAYIM", "aminakoyim", "seni oldururum", "Şerefsiz!", "serefsiz",
-		"يا شرموطه", "شـرمـوطـة", "شَرْمُوطَة", "كس امك", "کس امک", "کس\u200cکش", "Koss ommak", "иди НАХУЙ", "ебаный",
+		"amına koyduğum", "Amına koyduğumun çocuğu", "AMINA KOYDUĞUMUN", "amina koydugumun", "amına kodumun", "amina kodumun yeri", "amına koydum", "amına kodum",
+		"siktiğimin herifi", "SİKTİĞİMİN", "ananı siktim", "anani siktim", "amına sokayım", "orospu'nun", "Şerefsiz’sin",
+		"يا شرموطه", "شـرمـوطـة", "شَرْمُوطَة", "كس امك", "کس امک", "کس\u200cکش", "Koss ommak", "иди НАХУЙ", "иди на хуй", "ебаный", "мать твою, ХУЙ", "मादरचोद!", "तू मादरचोद है",
 	} {
 		if !In(text) {
 			t.Errorf("%q is not found", text)
@@ -58,15 +63,20 @@ func TestOrdinaryWords(t *testing.T) {
 		"Kos", "Omak, Washington", "Göttingen", "Kaltak", "Şikago",
 		// Companies, trades and other words
 		"analyst", "analysis", "assistant", "assessment", "associate", "assassin", "class", "compass", "bass", "document", "cumulative", "magna cum laude", "circumstances", "title",
+		"Who're you meeting at the fair?", "I have two colleagues who're interested in your product.", "We help founders who’re raising money", "WHO'RE WE?",
+		"You're a star", "You are a retailer", "Are you Kike from Madrid?", "Dick, Head of Sales", "Our bitch has five puppies", "faggots in gravy",
 		"therapist", "The Rapist", "grape", "rapeseed", "cockpit", "cocktail", "shuttlecock", "scrapbook", "snigger", "shiitake", "Matsushita", "swank", "FCUK", "PIC", "Send me a pic", "I got it", "sextant",
 		"chink in the armour", "Dyke Engineering", "Maine Coon", "a wetback fireplace", "The heat will kill you", "How do I kill a process?", "Break a leg",
 		"Fagott", "Retard de livraison", "Slut", "till slut", "siker", "sikerült", "sikereim", "Pust",
 		// Turkish
 		"sık sık", "SIK SIK", "sik sik", "çok sık görüşürüz", "sıkıntı", "sıkıntı yok", "sikinti yok", "sıkı", "sıkıcı", "sıkıştı", "sıktır", "canım sıkıldı", "canimi sikti", "elini sıkarım",
 		"bu çok şıktır", "BU ÇOK ŞIKTIR", "şıklık", "şık bir takım", "amca", "amcam", "amcacığım", "piç", "göt", "got", "götürürüm", "gotik", "yarar", "yarın", "yarak", "kahve", "kahveler", "şeref", "şerefe",
+		"Canınızı sıktığım için özür dilerim", "Caninizi siktigim icin ozur dilerim", "Adini Amina koydum", "Amina, kodum çalışmıyor", "Amina'nın kartı",
 		"Adını Amina koydum", "Adını Amina koyarım", "öldürücü", "Seni ararım", "fahiş fiyat", "ananın adı", "anneannem", "piknik",
 		// Arabic and Persian
 		"كسكس", "كسمك في الماء", "وأعز جنده", "هر کس", "هیچ کس", "شرطة", "مرحبا", "شرمساری", "أحمد القحطاني", "ساق تلك الشجرة", "مادر", "جناب",
+		// Hindi and Marathi
+		"मदर टेरेसा", "मेरी बहन", "मी दरच दिला", "Behen, chod do",
 		// Russian
 		"Хуэй", "Блюдо", "тебя", "нахожу", "сука", "ублажать", "шляпа",
 		// Contact details

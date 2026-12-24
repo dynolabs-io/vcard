@@ -196,7 +196,7 @@ export default function InboxScreen() {
                     <Text style={[styles.sectionTitle, { marginTop: 16 }]}>CONNECTIONS</Text>
                     {shownConnections.map(c => (
                       <View key={c.userId + c.scannedAt} style={styles.connectionRow}>
-                        {isCovered(c) ? <Covered what="entry" onShow={() => show(c)} /> : (
+                        {isCovered(c) ? <Covered what="entry" at={c.scannedAt} onShow={() => show(c)} /> : (
                           <View style={{ flex: 1 }}>
                             <Text style={styles.connName}>{nameOf(c)}</Text>
                             <Text style={styles.connMeta}>
@@ -223,7 +223,7 @@ export default function InboxScreen() {
           }
           renderItem={({ item }) => (
             <View style={styles.leadRow}>
-              {isCovered(item) ? <Covered what="message" onShow={() => show(item)} /> : (
+              {isCovered(item) ? <Covered what="message" at={item.createdAt} onShow={() => show(item)} /> : (
                 <Pressable
                   style={{ flex: 1 }}
                   onPress={() => {

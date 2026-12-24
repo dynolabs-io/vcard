@@ -266,6 +266,7 @@ export default function ScanSaveScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>Save to iPhone Contacts</Text>
                 {offline && <Text style={styles.rowHint}>The name is not known yet. Scan the code again when you are online.</Text>}
+                {covered && <Text style={styles.rowHint}>This also writes what is hidden above into your contacts.</Text>}
               </View>
               <Switch value={saveToContacts} onValueChange={setSaveToContacts} disabled={offline} />
             </View>

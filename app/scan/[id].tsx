@@ -13,7 +13,7 @@ import { SymbolView } from 'expo-symbols';
 import * as Linking from 'expo-linking';
 import { Covered } from '@/components/Covered';
 import { api } from '@/lib/api';
-import { deleteScan, getScan, knownTags, updateScan, type ScanRecord } from '@/lib/scans';
+import { deleteScan, getScan, keepCard, knownTags, updateScan, type ScanRecord } from '@/lib/scans';
 import type { Card } from '@/lib/types';
 
 export default function ScanDetailScreen() {
@@ -44,8 +44,9 @@ export default function ScanDetailScreen() {
       try {
         const fresh = await api.publicCard(s.targetSlug);
         if (!cancelled) setLive(fresh);
+        await keepCard(id, fresh);
       } catch {
-        // Offline — fall back to the snapshot stored at scan time.
+        // Offline — fall back to the stored snapshot.
       }
     })();
     return () => { cancelled = true; };

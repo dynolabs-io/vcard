@@ -327,7 +327,7 @@ func TestOffensiveWordsAreMarkedForTheOneTheyReach(t *testing.T) {
 		}
 	}
 
-	for _, more := range []string{`"message":"Scunthorpe"`, `"message":"you whore"`, `"message":"in the name","fromName":"WH0RE"`, `"message":"in the number","fromPhone":"whore"`} {
+	for _, more := range []string{`"message":"Scunthorpe"`, `"message":"you whore"`, `"message":"in the name","fromName":"WH0RE"`, `"message":"in the number","fromPhone":"whore","offensive":true`} {
 		sent := e.want(201, who{}, "POST", "/v1/leads", `{"targetSlug":"`+c.Slug+`","fromEmail":"eve@example.com",`+more+`}`)
 		if strings.Contains(string(sent), "offensive") {
 			t.Errorf("the sender gets %s", sent)

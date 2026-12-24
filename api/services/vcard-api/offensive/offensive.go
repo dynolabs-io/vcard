@@ -19,8 +19,7 @@ func In(texts ...string) bool {
 	for _, t := range texts {
 		text := fold(t[:min(len(t), maxBytes)])
 		for i, word := range text {
-			first, _ := utf8.DecodeRuneInString(word)
-			for _, entry := range listed[first] {
+			for _, entry := range listed[squeeze(word)] {
 				if startsWith(text[i:], entry) {
 					return true
 				}
@@ -30,20 +29,39 @@ func In(texts ...string) bool {
 	return false
 }
 
-// listed has the words by their first letter: as fold writes them, and spelled
-// letter by letter ("w o r d"). Both also as somebody writes them who has no
-// Turkish keyboard.
-var listed = func() map[rune][][]string {
-	m := map[rune][][]string{}
-	for _, w := range words {
-		for _, w := range []string{w, strings.NewReplacer("ı", "i", "ş", "s").Replace(w)} {
-			entry := fold(w)
-			first, _ := utf8.DecodeRuneInString(entry[0])
-			m[first] = append(m[first], entry, strings.Split(strings.Join(entry, ""), ""))
+// listed has the entries, squeezed first word -> entries: as fold writes them, and
+// spelled letter by letter ("w o r d"). Both in each of the spellings.
+var listed = func() map[string][][]string {
+	m := map[string][][]string{}
+	add := func(w string) {
+		entry := fold(w)
+		for _, e := range [][]string{entry, strings.Split(strings.Join(entry, ""), "")} {
+			first := squeeze(e[0])
+			m[first] = append(m[first], e)
 		}
+	}
+	for _, w := range words {
+		add(w)
+		for _, s := range spellings {
+			if other := s.Replace(w); other != w {
+				add(other)
+			}
+		}
+	}
+	for _, w := range onlyAsWritten {
+		add(w)
 	}
 	return m
 }()
+
+// spellings are the other ways to write an entry: without a Turkish keyboard, and
+// short, with the apostrophe or without it.
+var spellings = []*strings.Replacer{
+	strings.NewReplacer("ı", "i", "ş", "s"),
+	strings.NewReplacer("you are ", "you're ", "i will ", "i'll ", "i am ", "i'm "),
+	strings.NewReplacer("you are ", "youre ", "i will ", "ill ", "i am ", "im "),
+	strings.NewReplacer("you are ", "ur "),
+}
 
 func startsWith(text, entry []string) bool {
 	if len(text) < len(entry) {
@@ -72,8 +90,22 @@ func same(word, listed string) bool {
 	return listed == ""
 }
 
+// squeeze leaves one of a letter that stands more than once in a row: words that are
+// the same have the same letters then.
+func squeeze(word string) string {
+	last := ' '
+	return strings.Map(func(r rune) rune {
+		if r == last {
+			return -1
+		}
+		last = r
+		return r
+	}, word)
+}
+
 // fold gives the words of a text in small letters without accents. ı and ş stay:
 // in Turkish "şık" is elegant, "sık" is often, and the same with i and s is neither.
+// An apostrophe ends a word: without it "who're" would be a word of the list.
 func fold(text string) []string {
 	return strings.Fields(strings.Map(func(r rune) rune {
 		r = unicode.ToLower(r)
@@ -81,7 +113,7 @@ func fold(text string) []string {
 			return p
 		}
 		switch {
-		case unicode.IsLetter(r) || unicode.IsNumber(r):
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Mc, r): // Mc: a vowel of Hindi
 			return r
 		case unicode.In(r, unicode.Mn, unicode.Cf): // an accent of its own, or invisible
 			return -1
@@ -91,9 +123,9 @@ func fold(text string) []string {
 }
 
 // plain is what fold writes for a letter with an accent, or for a digit that stands
-// for a letter. -1 is nothing: "I'll" is "ill", and an Arabic word may be stretched.
+// for a letter. -1 is nothing: an Arabic word may be stretched.
 var plain = func() map[rune]rune {
-	m := map[rune]rune{'\'': -1, '’': -1, 'ـ': -1}
+	m := map[rune]rune{'ـ': -1}
 	for _, row := range []string{
 		"aàáâãäåāăą", "cçćč", "eèéêëēėęě", "gğ", "i1ìíîïī", "lł", "nñńň", "o0òóôõöøōő", "rř", "sśš", "uùúûüūůű", "yýÿ", "zźżž",
 		"её", "ий", "اأإآ", "هة", "يىی", "كک",

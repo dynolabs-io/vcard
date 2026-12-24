@@ -27,7 +27,7 @@ export type ScanRecord = {
   serverId?: string;      // server id once synced
   account?: string;       // the account it was made in, or that has it on the server
   targetSlug: string;
-  /** The card as it was when it was scanned, or when `fetchMissingCards` got it. The list shows this one;
+  /** The card as it was when it was scanned, or when the server was last asked for it. The list shows this one;
    *  the page of the contact asks the server for the latest and needs this only when it gets no answer. */
   cardSnapshot?: {
     name: string;
@@ -129,6 +129,12 @@ function change(id: string, how: (now: ScanRecord) => ScanRecord): Promise<ScanR
 export const OFFLINE_NAME = '(offline scan)';
 const nameless = (s: ScanRecord) => !!s.targetSlug && [undefined, '', OFFLINE_NAME].includes(s.cardSnapshot?.name);
 
+const snapshot = ({ name, title, company, phones, emails, photoUrl, offensive }: Card) =>
+  ({ name, title, company, phones, emails, photoUrl: photoUrl ?? undefined, offensive });
+
+/** The page of a contact has got its card: from now on the list shows that one too, covered or not. */
+export const keepCard = (id: string, card: Card) => change(id, now => ({ ...now, cardSnapshot: snapshot(card) }));
+
 /** A scan that came from the server says only whose card it is, and one made without a connection
  *  not much more. Gets those cards and keeps them, or the list has no names. `show` is called at the
  *  start and after every round, and says whether to go on. */
@@ -147,9 +153,7 @@ export async function fetchMissingCards(show: () => Promise<boolean>): Promise<v
       if (!all.length) return; // deleted meanwhile, or the phone could not read them
       await writeAll(all.map(s => {
         const card = nameless(s) && cards.get(s.targetSlug);
-        if (!card) return s;
-        const { name, title, company, phones, emails, photoUrl, offensive } = card;
-        return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined, offensive } };
+        return card ? { ...s, cardSnapshot: snapshot(card) } : s;
       }));
     });
   }

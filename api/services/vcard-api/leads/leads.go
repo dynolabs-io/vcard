@@ -151,6 +151,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "message too long")
 		return
 	}
+	l.Offensive = false // the sender does not decide it, and does not hear of it
 	if err := h.Repo.Create(r.Context(), &l); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err.Error())
