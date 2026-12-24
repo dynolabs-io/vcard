@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-archive-${{ github.ref }}
+  group: ios-archive-${{ github.ref }}-${{ inputs.install-way || 'team' }}
   cancel-in-progress: true
 
 jobs:

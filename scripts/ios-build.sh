@@ -14,6 +14,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# scripts/ios-simulator.sh changes app.json for its test. Killed, it leaves that file behind.
+if grep -q 'http://127.0.0.1:9' app.json; then
+  echo "ios-build: app.json is still the one of a test: git checkout app.json" >&2
+  exit 1
+fi
+
 export INSTALL_WAY=${INSTALL_WAY:-team}
 case "$INSTALL_WAY" in
   team) apple=yes ;;
