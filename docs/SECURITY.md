@@ -25,10 +25,10 @@ All under ns `dynolabs` on the production cluster. Source-of-truth for refs is e
 
 | Secret | Consumed by | Purpose | Provisioned? |
 |---|---|---|---|
-| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens. Two more keys are derived from it, one per purpose: for the LinkedIn assertion between the two services, and for the request of `vcard-api` to remove the photos of a deleted card | Yes for `vcard-api`; `linkedin-oauth` needs it since 2026-12-23 ([`RUNBOOKS.md`](RUNBOOKS.md)) |
+| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens. Two more keys are derived from it, one per purpose: for the LinkedIn assertion between the two services, and for the request of `vcard-api` to remove the photos of a deleted card | Yes, for both (`linkedin-oauth` since 2026-12-24) |
 | `vcard-postgres-app` (CNPG-issued) | `vcard-api` env `DATABASE_URL` | PG connection string | Yes (CNPG-managed) |
 | `iogrid-proxy-creds` | `vcard-api` env `IOGRID_API_KEY` / `IOGRID_WORKSPACE` / `IOGRID_PROXY_URL` | iogrid customer auth for LinkedIn-vanity enrichment | Yes (minted 2026-05-21). Canonical empty-shape lives in-tree at `api/deploy/iogrid-proxy-creds.example.yaml` (PR #3, 2026-05-22) — committed with empty values so the shape is discoverable without leaking real keys |
-| `minio-root-credentials` | `photo-cdn` env `S3_*` | MinIO root creds for the `vcard-photos` bucket | Yes (MinIO StatefulSet) |
+| `vcard-objectstore` | `photo-cdn` env `S3_*`, and the Deployment `objectstore` | The login of the photo store (SeaweedFS). A NetworkPolicy lets only Pods of the namespace `dynolabs` reach the store | Yes (2026-12-24, sealed in the deployment repository) |
 | the wallet web-service secret | `vcard-api` and `pass-signer`, env `WALLET_WEBSERVICE_TOKEN` (the same value in both) | The key for the token of each Wallet pass is derived from it. The value itself is never in a pass | Not checked. While it is unset, the wallet web-service is closed |
 | `ghcr-pull` | every `Deployment` `imagePullSecrets` | Pull `ghcr.io/dynolabs-io/vcard/api/*` images | Yes |
 | `dynolabs-apple-pass` | `pass-signer` | Apple Pass Type ID `.p12` + key + WWDR cert | Yes (see [`STATUS.md`](STATUS.md)) |
