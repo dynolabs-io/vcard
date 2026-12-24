@@ -5,6 +5,7 @@
 //
 //	POST /v1/leads               PUBLIC — visitor submits form
 //	GET  /v1/leads               AUTH   — list leads for my cards
+//	DELETE /v1/leads/{id}        AUTH   — delete a lead for one of my cards
 package leads
 
 import (
@@ -94,6 +95,23 @@ func (r *Repo) ListForUser(ctx context.Context, userID string) ([]Lead, error) {
 	return out, rows.Err()
 }
 
+// Delete removes a lead on a card owned by the user: ErrNotFound otherwise.
+func (r *Repo) Delete(ctx context.Context, userID, id string) error {
+	res, err := r.db.ExecContext(ctx, `
+		DELETE FROM leads l USING cards c
+		WHERE l.id = $1 AND c.slug = l.target_slug AND c.user_id = $2`, id, userID)
+	if pgerr.BadID(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("delete lead: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 type Handlers struct {
 	Repo       *Repo
 	AuthVerify func(r *http.Request) string
@@ -102,6 +120,7 @@ type Handlers struct {
 func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/leads", h.create)
 	mux.HandleFunc("GET /v1/leads", h.list)
+	mux.HandleFunc("DELETE /v1/leads/{id}", h.delete)
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -140,11 +159,33 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, l)
 }
 
-func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
-	uid := ""
-	if h.AuthVerify != nil {
-		uid = h.AuthVerify(r)
+func (h *Handlers) userID(r *http.Request) string {
+	if h.AuthVerify == nil {
+		return ""
 	}
+	return h.AuthVerify(r)
+}
+
+func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
+	uid := h.userID(r)
+	if uid == "" {
+		writeErr(w, http.StatusUnauthorized, "auth required")
+		return
+	}
+	err := h.Repo.Delete(r.Context(), uid, r.PathValue("id"))
+	if errors.Is(err, ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		internalErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
+	uid := h.userID(r)
 	if uid == "" {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return

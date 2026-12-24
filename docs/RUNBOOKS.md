@@ -179,6 +179,34 @@ psql -d vcard -c 'select count(*) from cards'
 
 Tried this way on 2026-12-24: all eight tables had the counts of the live database. To put it back into production, suspend the Flux unit `vcard` (above), scale `vcard-api` to 0, restore with `--clean --if-exists` into `vcard-postgres-rw` with the login of the Secret `vcard-postgres-app`, scale `vcard-api` up again and resume the unit. That last step has not been tried.
 
+## Reports from the Inbox
+
+A card owner can report a call-back request (`lead`) or a person who has revealed themselves (`connection`). Look every day: the app promises that we look into every report, and Apple wants a timely answer. The log of `vcard-api` has one line for each, `inbox entry reported`.
+
+```bash
+kubectl -n dynolabs exec -it vcard-postgres-1 -c postgres -- psql -d vcard
+```
+
+| To do | In `psql` |
+|---|---|
+| Read what is open, the oldest first | `SELECT id, created_at, kind, reporter_user_id, reported_user_id, jsonb_pretty(content) AS content FROM reports ORDER BY created_at;` |
+| Close one, after it was judged. This deletes the copy too | `DELETE FROM reports WHERE id = '<id>';` |
+| Erase what somebody sent through the public form, when they ask for it | `DELETE FROM reports WHERE kind = 'lead' AND lower(content->>'email') = lower('<address>'); DELETE FROM leads WHERE lower(from_email) = lower('<address>');` |
+
+A report that nobody closes goes by itself after 90 days ([`SECURITY.md`](SECURITY.md) "Audit + GDPR posture").
+
+To remove the account of somebody who abuses the app (`reported_user_id`), with its cards, their pictures and the reports about it, as "Delete account" in the app does. It cannot be undone, and nothing stops the person from signing in again with an empty account:
+
+```sql
+BEGIN;
+SELECT id FROM users WHERE id = '<reported_user_id>' FOR UPDATE;
+WITH gone AS (DELETE FROM cards WHERE user_id = '<reported_user_id>' RETURNING slug)
+INSERT INTO photo_deletions (slug) SELECT slug FROM gone
+ON CONFLICT (slug) DO UPDATE SET next_try_at = now();
+DELETE FROM users WHERE id = '<reported_user_id>';
+COMMIT;
+```
+
 ## Mint a fresh iogrid API key for vcard-prod
 
 If the existing key (last-four `0506`, id `efd20c9d-…`) is revoked or rotated, mint a new one, with access to the iogrid cluster:
