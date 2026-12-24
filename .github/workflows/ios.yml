@@ -555,6 +555,9 @@ jobs:
             exit 1
           fi
           echo "=== Found app: $APP ==="
+          # As in scripts/ios-build.sh: `pod install` writes this file again.
+          grep -q NSPrivacyCollectedDataTypeName "$APP/PrivacyInfo.xcprivacy" \
+            || { echo "::error::The privacy manifest does not say what the app collects"; exit 1; }
           mkdir -p $RUNNER_TEMP/export/Payload
           cp -R "$APP" $RUNNER_TEMP/export/Payload/
           IPA_NAME=$(basename "$APP" .app).ipa

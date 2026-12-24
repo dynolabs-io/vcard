@@ -55,6 +55,11 @@ const forget = written => {
   env.unreadable = env.unreadable?.filter(k => k !== written);
 };
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
+/** An event in the calendar of the phone, `from` and `to` in minutes from now. */
+const event = (title, from, to) => {
+  const [startDate, endDate] = [from, to].map(m => new Date(Date.now() + m * 60_000).toISOString());
+  return { title, startDate, endDate };
+};
 const stubs = {
   react: {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
@@ -93,7 +98,10 @@ const stubs = {
   },
   'expo-calendar': {
     EntityTypes: {}, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
-    getCalendarsAsync: async () => [{ id: 'cal' }], getEventsAsync: async () => [{ title: 'Fair', startDate: 0, endDate: 0 }],
+    getCalendarsAsync: async () => [{ id: 'cal' }],
+    // As iOS: all that touch the time asked for.
+    getEventsAsync: async (_, from, to) => (env.events ?? [event('Fair', -60, 60)])
+      .filter(e => new Date(e.startDate) < to && new Date(e.endDate) > from),
   },
   'expo-contacts': {
     Fields: {}, ContactTypes: { Person: 'person' },
@@ -885,6 +893,18 @@ for (const [location, asked, shown] of [[false, ['place', 'calendar'], []], [und
     assert.deepEqual(env.asked, asked);
     const texts = nodes(screen()).filter(n => n.type === 'Text').map(text);
     for (const t of ['Fair', ...shown]) assert.ok(texts.includes(t), `"${t}" is not on the screen`);
+  });
+}
+
+for (const [what, from, to, sent] of [['is on', -60, 60, 'Fair'], ['ended 20 minutes ago', -80, -20], ['starts in 25 minutes', 25, 60]]) {
+  test(`a calendar event that ${what} ${sent ? 'goes' : 'does not go'} to the server with a scan`, async () => {
+    const p = await phone({ signedIn: true, server: () => ({ body: { id: 's1' } }) });
+    Object.assign(env, { params: { slug: 'abc', name: 'Ada' }, mayRead: true, events: [event('Fair', from, to)] });
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    screen();
+    await quiet();
+    await button(screen(), 'Save').onPress();
+    assert.equal(p.calls('POST').find(c => c.url.endsWith('/v1/scans')).body.eventName, sent);
   });
 }
 
@@ -3356,7 +3376,7 @@ test('an existing device id stays, and travels in the header only', async () => 
 /** Info.plist as a prebuild writes it, with what the packages add. */
 const infoPlist = way => JSON.parse(execFileSync(
   process.execPath, [path.join(ROOT, 'node_modules/expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
-  { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way }, encoding: 'utf8' },
+  { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way, EXPO_NO_TELEMETRY: '1' }, encoding: 'utf8' },
 )).ios.infoPlist;
 
 const ASKED = [

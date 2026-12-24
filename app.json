@@ -106,7 +106,7 @@
       [
         "expo-calendar",
         {
-          "calendarPermission": "The app adds the title of the event you are at to a card you scan, for example a conference, so that you can search for the person by it later. With an account, our server stores it. The owner of the card sees it only if you turn on Reveal me.",
+          "calendarPermission": "When you scan a card, the app adds the title of the calendar event that is on at that time, for example a conference, so that you can search for the person by it later. With an account, our server stores it. The owner of the card sees it only if you turn on Reveal me.",
           "remindersPermission": "The app does not use your reminders and never asks for access to them."
         }
       ]
