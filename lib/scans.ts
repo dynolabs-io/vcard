@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api, ApiError, type ServerScan } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
 import { inTurn } from './storage';
+import type { Card } from './types';
 
 const KEY = 'dynolabs.scans.v1';
 /** Scans deleted on this phone that the server may still have. */
@@ -26,9 +27,8 @@ export type ScanRecord = {
   serverId?: string;      // server id once synced
   account?: string;       // the account it was made in, or that has it on the server
   targetSlug: string;
-  /** Snapshot of the card at scan time. We DON'T use this to display
-   *  in the rolodex — we always fetch the latest from the server. This
-   *  is only the offline fallback when the card is unreachable. */
+  /** The card as it was when it was scanned, or when `fetchMissingCards` got it. The list shows this one;
+   *  the page of the contact asks the server for the latest and needs this only when it gets no answer. */
   cardSnapshot?: {
     name: string;
     title?: string;
@@ -122,6 +122,36 @@ function change(id: string, how: (now: ScanRecord) => ScanRecord): Promise<ScanR
     await writeAll(all);
     return all[idx];
   });
+}
+
+/** The name of a card that was scanned without a connection. */
+export const OFFLINE_NAME = '(offline scan)';
+const nameless = (s: ScanRecord) => !!s.targetSlug && [undefined, '', OFFLINE_NAME].includes(s.cardSnapshot?.name);
+
+/** A scan that came from the server says only whose card it is, and one made without a connection
+ *  not much more. Gets those cards and keeps them, or the list has no names. `show` is called at the
+ *  start and after every round, and says whether to go on. */
+export async function fetchMissingCards(show: () => Promise<boolean>): Promise<void> {
+  const slugs = [...new Set((await readAll()).filter(nameless).map(s => s.targetSlug))];
+  let answered = true;
+  while (await show() && answered && slugs.length) {
+    const cards = new Map<string, Card>();
+    await Promise.all(slugs.splice(0, 8).map(slug => api.publicCard(slug).then(
+      card => { cards.set(slug, card); },
+      e => { answered &&= e instanceof ApiError && e.status === 404; }, // 404: only this card is gone
+    )));
+    if (!cards.size) continue;
+    await inTurn(async () => {
+      const all = await readAll();
+      if (!all.length) return; // deleted meanwhile, or the phone could not read them
+      await writeAll(all.map(s => {
+        const card = nameless(s) && cards.get(s.targetSlug);
+        if (!card) return s;
+        const { name, title, company, phones, emails, photoUrl } = card;
+        return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
+      }));
+    });
+  }
 }
 
 /** The server leaves out what is empty. */

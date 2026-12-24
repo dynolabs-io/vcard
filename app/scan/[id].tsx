@@ -73,7 +73,7 @@ export default function ScanDetailScreen() {
   const onDelete = () => {
     Alert.alert(
       'Delete contact',
-      `Remove ${scan?.cardSnapshot?.name || 'this contact'} from your rolodex?`,
+      `Remove ${live?.name || scan?.cardSnapshot?.name || 'this contact'} from your rolodex?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {

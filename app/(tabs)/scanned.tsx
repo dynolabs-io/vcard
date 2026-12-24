@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
-import { listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
+import { fetchMissingCards, listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
 import {
   findDynolabsContacts, getContactsPermissionStatus, needsUpdate, requestContactsPermission,
   updateContactFromCard,
@@ -30,10 +30,15 @@ export default function ScannedScreen() {
         await pullServerScans();
         await pushLocalScans();
       }
-      const list = await listScans();
-      if (!cancelled) setScans(list);
-      // Check iOS Contacts for Dynolabs cards that need updating.
-      await checkContactsBanner();
+      await Promise.all([
+        fetchMissingCards(async () => {
+          const list = await listScans();
+          if (!cancelled) setScans(list);
+          return !cancelled;
+        }),
+        // Check iOS Contacts for Dynolabs cards that need updating.
+        checkContactsBanner(),
+      ]);
     })();
     return () => { cancelled = true; };
   }, []));

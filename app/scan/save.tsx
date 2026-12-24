@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
-import { createScan, knownTags } from '@/lib/scans';
+import { createScan, OFFLINE_NAME, knownTags } from '@/lib/scans';
 import { createContactFromCard } from '@/lib/iosContacts';
 
 type Permission = () => Promise<{ granted: boolean; canAskAgain: boolean }>;
@@ -40,6 +40,7 @@ export default function ScanSaveScreen() {
     photoUrl?: string;
   }>();
 
+  const offline = params.name === OFFLINE_NAME;
   const [notes, setNotes] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
@@ -254,12 +255,15 @@ export default function ScanSaveScreen() {
 
           <View style={styles.section}>
             <View style={styles.row}>
-              <Text style={styles.rowLabel}>Save to iPhone Contacts</Text>
-              <Switch value={saveToContacts} onValueChange={setSaveToContacts} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>Save to iPhone Contacts</Text>
+                {offline && <Text style={styles.rowHint}>The name is not known yet. Scan the code again when you are online.</Text>}
+              </View>
+              <Switch value={saveToContacts} onValueChange={setSaveToContacts} disabled={offline} />
             </View>
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.rowLabel}>Reveal me to {params.name || 'this contact'}</Text>
+                <Text style={styles.rowLabel}>Reveal me to {(!offline && params.name) || 'this contact'}</Text>
                 <Text style={styles.rowHint}>
                   Default: anonymous. Turn on so they see you in their Inbox.
                 </Text>

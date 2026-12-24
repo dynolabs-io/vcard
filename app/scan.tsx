@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { SymbolView } from 'expo-symbols';
 import { api, slugIn } from '@/lib/api';
+import { OFFLINE_NAME } from '@/lib/scans';
 import type { Card } from '@/lib/types';
 
 // vCard or URL — detect which.
@@ -74,7 +75,7 @@ export default function ScanScreen() {
           card = full;
         } catch {
           // Offline — server unreachable. Show a minimal record.
-          card = { name: '(offline scan)' };
+          card = { name: OFFLINE_NAME };
         }
       } else {
         card = parseVCard(parsed.text);
