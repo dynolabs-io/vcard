@@ -288,16 +288,18 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   };
 }
 
+/** The user has asked to delete the account, whatever came of it. What was made in it and never
+ *  sent must not be published by itself any more: the user has to save it once more. */
+async function holdBack(): Promise<void> {
+  for (const { id } of await listLocal()) {
+    await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
+  }
+}
+
 export async function signOut(): Promise<void> {
   // First, while it is known who that was: the next one to sign in is somebody else.
   if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
-  // Perhaps the account is gone. What was made in it and never sent must not be
-  // published by itself: the user has to save it once more.
-  if (deletionOpen) {
-    for (const { id } of await listLocal()) {
-      await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
-    }
-  }
+  if (deletionOpen) await holdBack();
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
@@ -320,12 +322,16 @@ export function deleteAccount(): Promise<void> {
 
 async function askForDeletion(): Promise<void> {
   const session = cachedToken;
-  if (!session) throw new ApiError(401, null, 'signed out'); // while the user was being asked
+  if (!session) { // the user was signed out while being asked
+    await holdBack().catch(() => {});
+    throw new ApiError(401, null, 'signed out');
+  }
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
     await api.deleteAccount();
   } catch (e) {
+    await holdBack().catch(() => {});
     const unauthorized = e instanceof ApiError && e.status === 401;
     if (!unauthorized) await setDeletionOpen(true).catch(() => {});
     // The session has ended meanwhile. What stayed would be the mark of the next one.

@@ -1506,13 +1506,13 @@ test('Cards tab open while the deletion ends: its cards leave the screen', async
 
 const UNSENT = n => ({ ...DRAFT, id: `local-${n}`, name: `Unsent ${n}` });
 /** The Account tab after a tap on "Delete account", on a server that has done it. `s.go()` ends
- *  the request: with the answer 204, or with none. `rest`: other requests, if not refused. */
-async function tapDelete({ lost, token = true, rest = () => undefined, ...stored }) {
+ *  the request: with the answer `status`, or with none. `rest`: other requests, if not refused. */
+async function tapDelete({ lost, status = 204, token = true, rest = () => undefined, ...stored }) {
   const s = afterDeletion(settle);
   const p = await phone({ signedIn: token, ...stored, server: async c => {
     if (c.method !== 'DELETE') return (await rest(c)) ?? s.server(c);
     await new Promise((r, no) => { s.go = lost ? () => no(new TypeError('Network request failed')) : r; });
-    return { status: 204 };
+    return { status };
   } });
   env.slow = 2;
   const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
@@ -1724,6 +1724,47 @@ for (const [how, reply] of [['gets no answer', unreachable], ['is answered with 
     assert.deepEqual(env.alerts, []);
   });
 }
+
+for (const how of ['answered with 401', 'lost on its way', 'not sent, the session had just ended']) {
+  test(`delete account, ${how}: a card that was never sent stays here and is not published until it is saved again`, async () => {
+    const published = [];
+    const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: c => {
+      if (c.method === 'DELETE' && how.startsWith('lost')) unreachable();
+      if (c.headers.Authorization && !how.startsWith('lost')) return { status: 401 };
+      if (c.method === 'POST') published.push(c.body.name);
+      return { body: c.method === 'POST' ? { ...c.body, id: 'c9', slug: 'pub' } : [] };
+    } });
+    const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+    screen();
+    await settle();
+    button(screen(), 'Delete account').onPress();
+    if (how.startsWith('not')) await p.lib('api').api.scansInbox().catch(() => {});
+    await answer('Delete account');
+    await openTab('index');
+    assert.deepEqual([published, p.cards().map(c => c.name)], [[], ['Ada', 'Unsent 1']]);
+    await rename(await edit('local-1'), 'Unsent 1', 'Mine');
+    await openTab('index');
+    assert.deepEqual(published, ['Mine']);
+  });
+}
+
+test('the deletion is answered with 401 while a card is on its way in that session: the card is not published', async () => {
+  const { s, p, end } = await tapDelete({ status: 401, cards: [CARD, UNSENT(1)] });
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await comes('the card on the server', () => p.calls('POST').length);
+  await end();
+  await list;
+  assert.deepEqual([s.published, p.cards().map(c => c.name)], [[], ['Ada', 'Unsent 1']]);
+});
+
+test('a card is made while the deletion is on its way, and both are answered with 401: the form keeps it, it is not published', async () => {
+  const { s, p, end } = await tapDelete({ status: 401, cards: [CARD] });
+  const saved = p.lib('sync').createCardSynced(DRAFT).catch(e => e.message);
+  await comes('the card on the server', () => p.calls('POST').length);
+  await end();
+  assert.match(await saved, /signed out/);
+  assert.deepEqual([s.published, p.cards().length], [[], 1]);
+});
 
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });

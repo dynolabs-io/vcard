@@ -103,7 +103,7 @@ async function create(card: Card, madeIn: string | null): Promise<Card> {
   // 401: the account behind the session is gone and the app has just signed
   // itself out. The card then belongs to this device, like any other, unless the
   // user has asked to delete that account: then the card has left the phone with
-  // it, or it waits there until it is saved again (see signOut).
+  // it, or it waits there until it is saved again (see holdBack).
   const post = async () => {
     if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
     return api.createCard(body);
