@@ -274,7 +274,8 @@ export default function ScanSaveScreen() {
                   </Text>
                   <Text style={styles.rowHint}>Off: they see only that somebody scanned it.</Text>
                   <Text style={styles.rowHint}>
-                    This is for this scan only. Earlier scans stay as you saved them. To take it back, delete this contact.
+                    This is for this scan only. Earlier scans stay as you saved them. To take it back, delete this
+                    contact{signedIn ? ' while you are online and signed in' : ''}.
                   </Text>
                 </View>
                 <Switch value={reveal} onValueChange={setReveal} />

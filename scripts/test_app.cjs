@@ -637,6 +637,45 @@ for (const [winner, here, there] of [
   });
 }
 
+for (const lost of [false, true]) {
+  test(`"both" is chosen and the account has a third card with the same details and a photo${lost ? ', the answer gets lost' : ''}: it keeps its photo`, async () => {
+    const link = 'https://media.example/ada.jpg', third = { ...HERE, id: 'c3', slug: 'ghi', userId: 'u1', photoUrl: `${CDN}/p/ghi?v=1` };
+    const s = accountCards({ ...CARD, photoUrl: link }, third);
+    const p = await phone({ signedIn: true, cards: [{ ...HERE, photoUrl: 'file:///new.jpg' }], server: s.server });
+    const screen = await mergePage();
+    choose(screen, 'c0', 'both');
+    s.lose = lost;
+    if (lost) await button(screen(), 'Save').onPress();
+    s.lose = false;
+    await button(screen(), 'Save').onPress();
+    assert.equal(env.left, true);
+    await openTab('index');
+    const photos = cards => Object.fromEntries(cards.map(c => [c.id, c.photoUrl]));
+    const { n2, ...others } = photos(s.cards);
+    assert.deepEqual(others, { c1: link, c3: third.photoUrl });
+    assert.match(n2, /\/p\/new2\?v=9/);
+    assert.deepEqual(photos(p.cards()), photos(s.cards));
+  });
+}
+
+test('a choice is open from an earlier session: its row does nothing while the user signs in again', async () => {
+  const go = {}, s = accountCards(CARD);
+  await phone({ signedIn: true, cards: [HERE, CARD], server: async c => {
+    if (c.url.endsWith('/v1/cards/claim')) await new Promise(r => { go.claim = r; });
+    return s.server(c);
+  } });
+  const tab = await openTab('account');
+  const row = () => nodes(tab()).find(n => n.props.testID === 'account-merge').props;
+  assert.equal(row().disabled, false);
+  await button(tab(), 'Sign out').onPress();
+  const signing = appleButton(tab()).onPress();
+  await comes('the claim', () => go.claim);
+  assert.equal(row().disabled, true, 'or two pages to choose are open');
+  go.claim();
+  await signing;
+  assert.deepEqual([env.pushed, row().disabled], ['/merge', false]);
+});
+
 test('two cards differ and the server does only the first: the second stays to choose', async () => {
   const s = accountCards(CARD, { ...CARD, id: 'c2', slug: 'def', name: 'Bea' });
   const p = await phone({ signedIn: true, cards: [HERE, { ...HERE, id: 'c9', slug: 'def', name: 'Bea L' }], server: s.server });
@@ -1123,6 +1162,8 @@ for (const signedIn of [true, false]) {
     const row = nodes(screen()).filter(n => n.type === 'View' && nodes(n).some(k => k.type === 'Switch') && /Reveal me/.test(text(n))).pop();
     for (const what of [/your name and e-mail address/, /when you scanned/, /the place and the event/, /this scan only/, /Earlier scans stay/]) assert.match(text(row), what);
     assert.equal(/once you sign in/.test(text(row)), !signedIn);
+    // Not sent yet: then to delete it is enough, also without a connection.
+    assert.match(text(row), signedIn ? /delete this contact while you are online and signed in\./ : /delete this contact\./);
   });
 }
 
@@ -2826,6 +2867,12 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+test('delete account while two versions of a card are here: both go, a card that is only of this phone stays', async () => {
+  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: refuses(204) });
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual(p.cards().map(c => c.id), ['c5']);
+});
+
 test('INSTALL_WAY=own-account: no Sign in with Apple, neither in the app nor on the Account tab', async () => {
   const build = way => {
     if (way) process.env.INSTALL_WAY = way;
@@ -3611,13 +3658,19 @@ test('an existing device id stays, and travels in the header only', async () => 
   assert.equal(env.calls[0].url, `${API}/v1/cards`);
 });
 
-// ── What iOS shows when the app asks ─────────────────────────────────
+// ── What a prebuild writes for iOS ───────────────────────────────────
 
 /** Info.plist as a prebuild writes it, with what the packages add. */
 const infoPlist = way => JSON.parse(execFileSync(
   process.execPath, [path.join(ROOT, 'node_modules/expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
   { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way }, encoding: 'utf8' },
 )).ios.infoPlist;
+
+// Most texts have no colour of their own, and React Native writes those in black. In dark mode the pages
+// behind them are nearly black. A `dark` block of expo-splash-screen would set this back to Automatic.
+test('the app is light, also on an iPhone in dark mode', () => {
+  assert.equal(infoPlist('team').UIUserInterfaceStyle, 'Light');
+});
 
 const ASKED = [
   'NSCalendarsFullAccessUsageDescription', 'NSCalendarsUsageDescription', 'NSCameraUsageDescription',

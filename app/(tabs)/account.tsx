@@ -149,7 +149,8 @@ export default function AccountScreen() {
             {toChoose > 0 && (
               <Pressable
                 onPress={() => router.push('/merge')}
-                style={styles.linkRow}
+                disabled={busy}
+                style={[styles.linkRow, busy && styles.btnDisabled]}
                 accessibilityRole="button"
                 testID="account-merge"
               >

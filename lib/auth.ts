@@ -255,11 +255,14 @@ export async function resolveConflict({ slug, local, remote }: MergeConflict, wi
   const card = await inWords((async () => {
     if (winner === 'both') {
       // The server makes a new card each time it is asked. If only its answer got lost, that card is there.
-      const twin = (await api.listCards()).find(c => c.slug !== slug && sameDetails(c, local));
+      // It has no picture where a new one waits here: a card that has one there is another card.
+      const twin = (await api.listCards()).find(c => c.slug !== slug && sameDetails(c, local)
+        && !PICTURES.some(field => isFile(local[field]) && c[field]));
       if (twin) return twin;
     }
     const sent = { ...local };
-    for (const field of PICTURES) if (isFile(local[field])) sent[field] = remote[field]; // it goes up later
+    // A new picture goes up later. Until then the account's card keeps its own, and a second card has none.
+    for (const field of PICTURES) if (isFile(local[field])) sent[field] = winner === 'both' ? undefined : remote[field];
     const { resolved, userCards } = await api.claim(did, [{ slug, winner, local: sent }]);
     // The server answers 200 also when it could not do it, and then leaves the card out.
     const done = userCards?.find(c => c.id === resolved?.[0]?.id);
@@ -353,9 +356,12 @@ async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
   // If something cannot be cleared, the next start goes on here, or signing out.
   await SecureStore.setItemAsync(DELETION_KEY, gone()).catch(() => {});
-  for (const c of await inTurn(listLocal)) { // with the card that is being stored
+  const cards = await inTurn(listLocal); // with the card that is being stored
+  const links = new Set(cards.filter(c => c.userId).map(c => c.slug));
+  for (const c of cards) {
     // No slug: made in this account but never sent. Kept, it would be sent later.
-    if (c.userId || !c.slug) await deleteLocal(c.id);
+    // The link of a card of the account: this phone's version of that card (see MergeConflict).
+    if (c.userId || !c.slug || links.has(c.slug)) await deleteLocal(c.id);
   }
   await clearScans();
   await leave();
