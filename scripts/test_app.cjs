@@ -1700,6 +1700,31 @@ test('signed out while "Delete account?" is on the screen, then a tap on "Delete
   assert.equal(env.alerts.at(-1).title, 'You have been signed out');
 });
 
+for (const [how, reply] of [['gets no answer', unreachable], ['is answered with 401', refuses(401)]]) {
+  test(`"Delete account" is tapped just when a refused session ends, and ${how}: no mark stays, a later 401 erases nothing`, async () => {
+    let expired = false;
+    const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: c => {
+      if (c.method === 'DELETE') return reply();
+      if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id: 'u1' } } };
+      if (c.url.endsWith('/v1/cards/claim')) return { body: {} };
+      return c.headers.Authorization === 'Bearer tok2' && !expired ? { body: [] } : { status: 401 };
+    } });
+    env.slow = 5;
+    const inbox = p.lib('api').api.scansInbox().catch(() => {});
+    await comes('the end of the session', () => !env.keychain.has('dynolabs.session.user'));
+    assert.equal(p.signedIn(), true);
+    await assert.rejects(p.lib('auth').deleteAccount(), { status: 401 });
+    await inbox;
+    assert.equal(env.keychain.size, 0);
+    env.slow = 0;
+    await p.lib('auth').signInWithApple();
+    expired = true;
+    await p.lib('api').api.scansInbox().catch(() => {});
+    await kept(p, ['Ada']);
+    assert.deepEqual(env.alerts, []);
+  });
+}
+
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });
   await end();

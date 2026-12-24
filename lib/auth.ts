@@ -327,11 +327,11 @@ async function askForDeletion(): Promise<void> {
     await api.deleteAccount();
   } catch (e) {
     const unauthorized = e instanceof ApiError && e.status === 401;
-    if (!unauthorized) {
-      await setDeletionOpen(true).catch(() => {});
-      if (lastRefused !== session) throw e;
-      // Another request has heard it meanwhile: that is as good as an answer.
-    }
+    if (!unauthorized) await setDeletionOpen(true).catch(() => {});
+    // The session has ended meanwhile. What stayed would be the mark of the next one.
+    if (cachedToken !== session) await setDeletionOpen(false).catch(() => {});
+    // Another request may have heard it: that is as good as an answer.
+    if (!unauthorized && lastRefused !== session) throw e;
     if (cachedToken === session) await sessionRefused();
     if (accountDeleted(session)) return; // by this request or an earlier one
     throw unauthorized ? e : new ApiError(401, null, 'the session was refused');
