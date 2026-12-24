@@ -44,7 +44,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 | `.github/workflows/ios.yml`, job `simulator` | On push to `main` when the app, its assets, `package*.json`, `.maestro/**` or the workflow change. macOS runner → `npx expo prebuild` → CocoaPods → build for the simulator → Maestro flows. Needs no Apple secret, and talks to a closed local port instead of the live API |
 | `.github/workflows/ios.yml`, job `release` | Only by hand, after `simulator` passed. Checks the signing certificate → renews the profile `Dynolabs vCard App Store` → archive → TestFlight upload → `Founders` group |
 | `.github/workflows/ios-archive.yml` | In a pull request that changes the native project. Runs `scripts/ios-build.sh`: a clean checkout becomes the unsigned `build/App.xcarchive`, without any secret |
-| `.github/workflows/ios-archive-iogrid.yml` | Only by hand, on `main`. The same archive from a Mac of ioGrid, when GitHub has none free. No secret of Apple's goes there; the archive is an artifact of the run for 3 days. Needs the repository secret `IOGRID_API_KEY` |
+| `.github/workflows/ios-archive-iogrid.yml` | Only by hand, on `main`. A trial: runs `scripts/ios-build.sh` on a Mac of ioGrid, for the days when GitHub has none free. No secret of Apple's goes there; the archive is an artifact of the run for 3 days. Do not sign it before it was compared with one from a Mac of GitHub. Needs the repository secret `IOGRID_API_KEY`, ioGrid's key for builds: not the proxy key of the same name below |
 | `.github/workflows/asc-assign-build.yml` | `workflow_dispatch` only — re-assigns a specific build to `Founders` if the post-upload assign step failed |
 
 ### Release order

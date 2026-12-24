@@ -1,10 +1,12 @@
 name: iOS archive on ioGrid
 
-# The same unsigned archive as ios-archive.yml, built on a Mac of ioGrid instead of one of
+# Runs scripts/ios-build.sh as ios-archive.yml does, on a Mac of ioGrid instead of one of
 # GitHub, which are often all busy. Nothing is signed or uploaded to Apple: that is ios.yml.
+# A trial: do not sign this archive before it was compared with one from a Mac of GitHub.
 #
-# By hand and from main only, never for a pull request: its code would be in reach of the
-# key. Only the code of this public repository goes to that Mac, and no secret of Apple's.
+# By hand, never for a pull request: its code would be in reach of the key. The `if` below
+# only stops a start from another branch by mistake; who may write here can change it there.
+# Only the code of this public repository goes to that Mac, and no secret of Apple's.
 on:
   workflow_dispatch:
 
