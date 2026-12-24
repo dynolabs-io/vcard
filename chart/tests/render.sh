@@ -223,9 +223,9 @@ check "R the photo host serves photos only" "PathPrefix:/p>cards-photos" "$(rout
 PUBLIC="PathPrefix:/oauth>cards-linkedin PathPrefix:/pass>cards-pass PathPrefix:/v1/auth>cards-api PathPrefix:/v1/blocks>cards-api PathPrefix:/v1/c>cards-api PathPrefix:/v1/cards>cards-api PathPrefix:/v1/crash>cards-api"
 REST="PathPrefix:/v1/enrich/linkedin>cards-api PathPrefix:/v1/inbox>cards-api PathPrefix:/v1/leads>cards-api"
 check "R the API host: every public prefix by name" \
-  "$PUBLIC $REST PathPrefix:/v1/scans>cards-api PathPrefix:/v1/users/me>cards-api PathPrefix:/v>cards-pass" "$(routes bound.yaml cards-api)"
+  "$PUBLIC $REST PathPrefix:/v1/reports>cards-api PathPrefix:/v1/scans>cards-api PathPrefix:/v1/users/me>cards-api PathPrefix:/v>cards-pass" "$(routes bound.yaml cards-api)"
 check "R with Wallet: also what an iPhone calls to refresh a pass" \
-  "$PUBLIC PathPrefix:/v1/devices>cards-api $REST PathPrefix:/v1/log>cards-api PathPrefix:/v1/passes>cards-api PathPrefix:/v1/scans>cards-api PathPrefix:/v1/users/me>cards-api PathPrefix:/v>cards-pass" \
+  "$PUBLIC PathPrefix:/v1/devices>cards-api $REST PathPrefix:/v1/log>cards-api PathPrefix:/v1/passes>cards-api PathPrefix:/v1/reports>cards-api PathPrefix:/v1/scans>cards-api PathPrefix:/v1/users/me>cards-api PathPrefix:/v>cards-pass" \
   "$(routes on.yaml cards-api)"
 for f in bound.yaml on.yaml; do
   # A match covers /v1/internal when it is that path, below it, or a prefix above it.

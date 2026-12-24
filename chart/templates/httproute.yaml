@@ -8,7 +8,7 @@ adds its start page and its icons, each path exactly.
 {{- if include "vcard.bound" . }}
 {{- $api := list
   "/v1/auth" "/v1/users/me" "/v1/cards" "/v1/c"
-  "/v1/scans" "/v1/leads" "/v1/inbox" "/v1/blocks"
+  "/v1/scans" "/v1/leads" "/v1/inbox" "/v1/blocks" "/v1/reports"
   "/v1/enrich/linkedin" "/v1/crash" }}
 {{- /* What an iPhone calls to register a pass, to refresh it and to complain. */}}
 {{- if .Values.wallet.enabled }}{{ $api = concat $api (list "/v1/devices" "/v1/passes" "/v1/log") }}{{ end }}
