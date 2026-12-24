@@ -50,7 +50,7 @@ func main() {
 	// Postgres is wired in if there is an address for it. If absent (e.g.
 	// unit-test runs of this binary), we skip wiring the cards endpoints and
 	// /readyz reports DB:disabled — the pod still passes liveness.
-	address, bound, err := databaseAddress()
+	address, err := databaseAddress()
 	if err != nil {
 		refuseToStart(err)
 	}
@@ -64,14 +64,6 @@ func main() {
 			refuseToStart(err)
 		}
 		door.db = db
-		if !bound {
-			// An address in DATABASE_URL has to work at the start. A database
-			// the platform makes for us may come up later, see gate.await.
-			if err := prepare(ctx, db); err != nil {
-				refuseToStart(err)
-			}
-			door.open.Store(true)
-		}
 
 		// Sign-in with Apple: optional. Bundle ID identifies the iOS
 		// app; the signing value signs our own session tokens.

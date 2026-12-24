@@ -25,18 +25,16 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// databaseAddress returns where the database is, "" when there is none. bound
-// means that it comes from the files of a database the platform made for us.
-func databaseAddress() (address string, bound bool, err error) {
+// databaseAddress returns where the database is, "" when there is none.
+func databaseAddress() (string, error) {
 	dir := os.Getenv("DB_BINDING_DIR")
 	if dir == "" {
 		if files.Strict() {
-			return "", false, errors.New("DB_BINDING_DIR is not set, and the files of the database are needed from there")
+			return "", errors.New("DB_BINDING_DIR is not set, and the files of the database are needed from there")
 		}
-		return os.Getenv("DATABASE_URL"), false, nil
+		return os.Getenv("DATABASE_URL"), nil
 	}
-	address, err = boundDatabase(dir)
-	return address, true, err
+	return boundDatabase(dir)
 }
 
 // boundDatabase builds the address from the files of a database binding. An
@@ -145,7 +143,8 @@ type gate struct {
 }
 
 // await prepares the database, however long that takes, and opens the gate. It
-// returns false when ctx ends first.
+// returns false when ctx ends first. The database may come up after us, and a
+// network policy may refuse a new Pod in its first second.
 func (g *gate) await(ctx context.Context) bool {
 	if g.open.Load() {
 		return true

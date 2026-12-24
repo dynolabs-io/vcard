@@ -97,8 +97,8 @@ func TestWrongFilesAreNamed(t *testing.T) {
 		"sslmode": ptr(content), "ca.crt": ptr(content),
 	} {
 		t.Setenv("DB_BINDING_DIR", bind(t, map[string]*string{name: v}))
-		_, bound, err := databaseAddress()
-		if !bound || err == nil || !strings.Contains(err.Error(), filepath.Join(os.Getenv("DB_BINDING_DIR"), name)) || strings.Contains(err.Error(), content) {
+		_, err := databaseAddress()
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(os.Getenv("DB_BINDING_DIR"), name)) || strings.Contains(err.Error(), content) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -109,21 +109,21 @@ func TestWhichDatabase(t *testing.T) {
 	for name, c := range map[string]struct {
 		dir, older, strict string
 		want               string // part of the address
-		bound, fails       bool
+		fails              bool
 	}{
 		"none":                       {},
 		"today's variable":           {older: older, want: older},
-		"the files go first":         {dir: bind(t, nil), older: older, want: "db.example", bound: true},
-		"strict with files":          {dir: bind(t, nil), strict: "1", want: "db.example", bound: true},
+		"the files go first":         {dir: bind(t, nil), older: older, want: "db.example"},
+		"strict with files":          {dir: bind(t, nil), strict: "1", want: "db.example"},
 		"strict without":             {older: older, strict: "1", fails: true},
-		"a folder that is not there": {dir: "/does/not/exist", older: older, bound: true, fails: true},
+		"a folder that is not there": {dir: "/does/not/exist", older: older, fails: true},
 	} {
 		t.Setenv("DB_BINDING_DIR", c.dir)
 		t.Setenv("DATABASE_URL", c.older)
 		t.Setenv("VCARD_STRICT", c.strict)
-		got, bound, err := databaseAddress()
-		if (err != nil) != c.fails || bound != c.bound || !strings.Contains(got, c.want) || (c.want == "") != (got == "") {
-			t.Errorf("%s: %q, %v, %v", name, got, bound, err)
+		got, err := databaseAddress()
+		if (err != nil) != c.fails || !strings.Contains(got, c.want) || (c.want == "") != (got == "") {
+			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
 }
@@ -189,7 +189,7 @@ func TestWaitsForItsDatabase(t *testing.T) {
 		"host": ptr("127.0.0.1"), "port": ptr(strconv.Itoa(here.Port)), "database": &real.Database,
 		"username": &real.User, "password": &password, "sslmode": ptr("disable"),
 	}))
-	address, _, err := databaseAddress()
+	address, err := databaseAddress()
 	if err != nil {
 		t.Fatal(err)
 	}
