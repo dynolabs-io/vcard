@@ -1,0 +1,46 @@
+name: iOS simulator on ioGrid
+
+# The walk through the app (scripts/ios-simulator.sh) on a Mac of ioGrid, for the days
+# when GitHub has none free. Only by hand, on main: ioGrid's key is a secret, and a pull
+# request from outside must not reach it. The order itself holds no secret.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-iogrid
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: iogrid/iogrid/.github/actions/ios-build@9b893c7cf2eae32bbd5f9bd01ebd8b1d19202ffd
+        with:
+          api-key: ${{ secrets.IOGRID_API_KEY }}
+          command: bash scripts/ios-simulator.sh
+          env: RESULT_IN_FILE=yes
+          results: build/simulator.tar.gz
+          xcode-version: '26.5'
+          timeout: 90m
+          max-wait: 60m
+      - uses: actions/upload-artifact@v6
+        with:
+          name: simulator-results
+          path: iogrid-results
+          retention-days: 7
+          if-no-files-found: error
+      # A failed flow does not fail the order, or its pictures would not come back.
+      - name: Did every flow pass
+        run: |
+          tar -xzf iogrid-results/simulator.tar.gz
+          grep -o '<testcase [^>]*' simulator/junit.xml || true
+          find simulator -name '*.png'
+          test "$(cat simulator/exit)" = 0
