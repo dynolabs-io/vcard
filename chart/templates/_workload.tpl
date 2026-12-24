@@ -27,6 +27,7 @@
 {{- with .binding }}{{ $bound = get (include "vcard.bindings" $root | fromJson) . }}{{ end }}
 {{- $folder := get $bound "mountPath" }}
 {{- if $folder }}{{ $_ := set $env .bindingVariable $folder }}{{ end }}
+{{- $classes := include "vcard.classes" $root | fromJson }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,10 +50,6 @@ spec:
   template:
     metadata:
       labels: {{- $labels | nindent 8 }}
-      annotations:
-        # A running Pod keeps the folders it was started with: another path (a
-        # raised epoch, a new binding) starts new Pods.
-        checksum/mounted-files: {{ printf "%s %s" (toJson $files) (get $bound "path") | sha256sum }}
     spec:
       serviceAccountName: {{ .serviceAccount }}
       automountServiceAccountToken: false
@@ -104,14 +101,14 @@ spec:
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
-            volumeAttributes: {secretProviderClass: {{ $root.Release.Name }}-{{ .binding }}}
+            volumeAttributes: {secretProviderClass: {{ get (get $classes .binding) "name" }}}
         {{- end }}
         {{- if $files }}
         - name: files
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
-            volumeAttributes: {secretProviderClass: {{ $name }}-files}
+            volumeAttributes: {secretProviderClass: {{ get (get $classes (printf "%s-files" .component)) "name" }}}
         {{- end }}
         - name: tmp
           emptyDir: {}

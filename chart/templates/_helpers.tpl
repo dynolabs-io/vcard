@@ -135,6 +135,34 @@ http://{{ .root.Release.Name }}-{{ .component }}.{{ .root.Release.Namespace }}.s
 {{- toJson $out }}
 {{- end }}
 
+{{/* Which entries of OpenBao become which files: the SecretProviderClasses, as
+     {alias: {name, spec}}. One per binding (db, photos: every file of the
+     contract), and one per service that reads fixed files (<component>-files),
+     so that no Pod sees a file it does not use.
+     The name holds a hash of the spec. At an upgrade Helm writes a class after
+     the Deployments: under a fixed name a new Pod could mount the old list. A
+     new list so starts new Pods by itself, and they wait until it is there. */}}
+{{- define "vcard.classes" -}}
+{{- $lists := dict }}
+{{- range $alias, $binding := include "vcard.bindings" . | fromJson }}
+{{- $list := list }}
+{{- range $binding.keys }}{{ $list = append $list (dict "file" . "path" $binding.path "entry" .) }}{{ end }}
+{{- $_ := set $lists $alias $list }}
+{{- end }}
+{{- range $component := list "api" "linkedin" "pass" }}
+{{- with include "vcard.files" (dict "root" $ "component" $component) | fromJsonArray }}{{ $_ := set $lists (printf "%s-files" $component) . }}{{ end }}
+{{- end }}
+{{- $address := .Values.openbao.addr | default (include "openova.openbao.address" .) }}
+{{- $out := dict }}
+{{- range $alias, $list := $lists }}
+{{- $objects := list }}
+{{- range $list }}{{ $objects = append $objects (dict "objectName" .file "secretPath" .path "secretKey" .entry) }}{{ end }}
+{{- $spec := dict "provider" "openbao" "parameters" (dict "openbaoAddress" $address "roleName" $.Values.openbao.role "audience" "openbao" "objects" (toYaml $objects)) }}
+{{- $_ := set $out $alias (dict "name" (printf "%s-%s-%s" $.Release.Name $alias (toJson $spec | sha256sum | trunc 8)) "spec" $spec) }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
 {{/* The security context of a Pod and of a container. */}}
 {{- define "vcard.podSecurity" -}}
 runAsNonRoot: true

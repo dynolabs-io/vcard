@@ -43,8 +43,10 @@ pod() { printf '%s | .spec.template.spec' "$(deploy "$1")"; }
 main() { printf '%s | .spec.template.spec.containers[0]' "$(deploy "$1")"; }
 # env <file> <component> <variable>
 env_of() { query "$1" "$(main "$2") | .env[] | select(.name == \"$3\") | .value"; }
-# files <file> <SecretProviderClass>: "<file name>=<path>#<entry>" of each mounted file
-files() { yq ea "select(.kind == \"SecretProviderClass\" and .metadata.name == \"$2\") | .spec.parameters.objects" "$TMP/$1" | yq '[.[] | .objectName + "=" + .secretPath + "#" + .secretKey] | join(" ")'; }
+# class <file> <name without its hash>: the name of a SecretProviderClass
+class() { query "$1" "select(.kind == \"SecretProviderClass\") | .metadata.name | select(test(\"^$2-[0-9a-f]{8}$\"))"; }
+# files <file> <name without its hash>: "<file name>=<path>#<entry>" of each file of a SecretProviderClass
+files() { yq ea "select(.kind == \"SecretProviderClass\" and .metadata.name == \"$(class "$1" "$2")\") | .spec.parameters.objects" "$TMP/$1" | yq '[.[] | .objectName + "=" + .secretPath + "#" + .secretKey] | join(" ")'; }
 # routes <file> <route>: "<path>><service>" of each match, sorted; several services stand joined with +
 routes() { query "$1" "select(.kind == \"HTTPRoute\" and .metadata.name == \"$2\") | .spec.rules[] | (.backendRefs | map(.name) | join(\"+\")) as \$s | .matches[] | .path.type + \":\" + .path.value + \">\" + \$s" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
 # stores <file>: the OpenBao the files of the Pods come from, and the one the Job writes to
@@ -141,9 +143,21 @@ for pair in db:postgres photos:object-storage; do
   check "B $alias: the files are the keys of the contract $capability v1" "$want" "$(files bound.yaml "cards-$alias")"
 done
 check "B only vcard-api sees the database" "cards-api" \
-  "$(query on.yaml 'select(.kind == "Deployment") | select(.spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass == "cards-db") | .metadata.name')"
+  "$(query on.yaml 'select(.kind == "Deployment") | select(.spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass == "'"$(class on.yaml cards-db)"'") | .metadata.name')"
 check "B only photo-cdn sees the store" "cards-photos" \
-  "$(query on.yaml 'select(.kind == "Deployment") | select(.spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass == "cards-photos") | .metadata.name')"
+  "$(query on.yaml 'select(.kind == "Deployment") | select(.spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass == "'"$(class on.yaml cards-photos)"'") | .metadata.name')"
+# At an upgrade Helm writes a list after the Deployments, and removes what it no longer renders.
+mounted() { query "$1" '[select(.kind == "Deployment") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass | select(. != null)] | sort | .[]'; }
+listed() { query "$1" '[select(.kind == "SecretProviderClass") | .metadata.name] | sort | .[]'; }
+check "B every list is mounted, and every mounted list is there" "$(listed on.yaml)" "$(mounted on.yaml)"
+render again.yaml
+check "B the same values, the same lists" "$(listed bound.yaml)" "$(listed again.yaml)"
+check "B one more file: that list gets a new name, the others keep theirs" "cards-api-files cards-linkedin-files cards-pass-files" \
+  "$(comm -13 <(listed bound.yaml | tr ' ' '\n') <(listed on.yaml | tr ' ' '\n') | sed 's/-[0-9a-f]*$//' | xargs)"
+render moved.yaml --set openbao.addr=https://bao.example.org:1
+check "B another OpenBao: no list keeps its name" "" "$(comm -12 <(listed bound.yaml | tr ' ' '\n') <(listed moved.yaml | tr ' ' '\n'))"
+check "B Helm keeps the lists of the release before" "keep" \
+  "$(yq ea '[select(.kind == "SecretProviderClass") | .metadata.annotations."helm.sh/resource-policy"] | unique | join(",")' "$TMP/on.yaml")"
 check "B vcard-api is told where the database files are" "/bindings/db" "$(env_of bound.yaml api DB_BINDING_DIR)"
 check "B photo-cdn is told where the store files are" "/bindings/photos" "$(env_of bound.yaml photos STORE_BINDING_DIR)"
 
