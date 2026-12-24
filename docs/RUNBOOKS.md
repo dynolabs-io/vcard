@@ -129,7 +129,7 @@ python3 -I scripts/live_checks.py                      # from anywhere, in this 
 
 `live_checks.py` makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
 
-**Before a rollout that changes the database**, back it up (`pg_dump` in the pod `vcard-postgres-1`).
+**Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 
 **To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo. Never delete the unit while it is active: it removes what it applied.
 
@@ -137,6 +137,29 @@ python3 -I scripts/live_checks.py                      # from anywhere, in this 
 kubectl -n flux-system patch kustomization vcard --type merge -p '{"spec":{"suspend":true}}'
 kubectl -n dynolabs rollout undo deploy/<service>
 ```
+
+## Database: dump and restore
+
+The CronJob `vcard-pg-dump` writes a dump every night at 02:30 in Muscat to the volume claim `vcard-pg-dump`, reads it back whole, and removes dumps older than 14 days. The dumps lie on the same machine as the database: they help against a wrong deletion or a bad update, **not when the machine is lost**. Photos are not in them.
+
+```bash
+# One more dump now:
+kubectl -n dynolabs create job vcard-pg-dump-now --from=cronjob/vcard-pg-dump
+kubectl -n dynolabs wait job/vcard-pg-dump-now --for=condition=complete --timeout=120s
+```
+
+A file is named after the Pod that wrote it. A file of 0 bytes is a try that failed. The dumps hold personal data: do not copy them off the cluster.
+
+To restore, start a Pod in the namespace with the image of the database (user 26), the claim `vcard-pg-dump` read-only and an empty volume `/work`. Restore into an empty database there first and look at the counts:
+
+```bash
+export PGHOST=/work PGDATA=/work/data PATH=$PATH:/usr/lib/postgresql/16/bin
+initdb -A trust && pg_ctl -w -o "-k /work -c listen_addresses=''" start && createdb vcard
+pg_restore --exit-on-error --no-owner --no-privileges -d vcard /dumps/<file>.dump
+psql -d vcard -c 'select count(*) from cards'
+```
+
+Tried this way on 2026-12-24: all eight tables had the counts of the live database. To put it back into production, suspend the Flux unit `vcard` (above), scale `vcard-api` to 0, restore with `--clean --if-exists` into `vcard-postgres-rw` with the login of the Secret `vcard-postgres-app`, scale `vcard-api` up again and resume the unit. That last step has not been tried.
 
 ## Mint a fresh iogrid API key for vcard-prod
 
