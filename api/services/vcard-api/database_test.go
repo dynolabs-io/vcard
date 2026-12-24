@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -128,6 +129,24 @@ func TestWhichDatabase(t *testing.T) {
 	}
 }
 
+func TestFailuresGetLouder(t *testing.T) {
+	quiet(t)
+	var log strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		retry(t.Context(), "test", func(context.Context) error {
+			if tries++; tries < 8 {
+				return errors.New("down")
+			}
+			return nil
+		})
+	})
+	if w, e := strings.Count(log.String(), "level=WARN"), strings.Count(log.String(), "level=ERROR"); w != 4 || e != 3 {
+		t.Errorf("%d warnings, then %d errors, want 4 and 3", w, e)
+	}
+}
+
 func TestPausesGrow(t *testing.T) {
 	quiet(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -161,6 +180,62 @@ func TestPausesGrow(t *testing.T) {
 			t.Errorf("went on for %v after the end", time.Since(start)-time.Minute)
 		}
 	})
+}
+
+// An address that nobody can read is a mistake: say so once, without the password.
+func TestUnreadableAddress(t *testing.T) {
+	for _, address := range []string{"postgres://u:sEc/ReTpw@db.example/cards", "postgres://u:sEcReTpw@db.example/cards?sslmode=maybe"} {
+		db, err := openDB(address)
+		if db != nil || err == nil || strings.Contains(err.Error(), "sEc") {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// The program itself, as in a new Pod whose first connections are refused.
+func TestStartsBeforeItsDatabase(t *testing.T) {
+	if os.Getenv("RUN_THE_PROGRAM") != "" {
+		main()
+		return
+	}
+	var free [2]string
+	for i := range free {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		free[i] = l.Addr().String()
+		l.Close()
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStartsBeforeItsDatabase$")
+	cmd.Env = []string{"RUN_THE_PROGRAM=1", "LISTEN_ADDR=" + free[0], "DATABASE_URL=postgres://u:p@" + free[1] + "/cards"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	defer cmd.Process.Kill()
+
+	ask := func(path string) int {
+		res, err := http.Get("http://" + free[0] + path)
+		if err != nil {
+			return 0
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for deadline := time.Now().Add(20 * time.Second); ask("/healthz") != 200 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("gave up: %v", err)
+	case <-time.After(firstPause + 200*time.Millisecond): // it has tried twice
+	}
+	if a, b, c := ask("/healthz"), ask("/readyz"), ask("/v1/c/abcd2345"); a != 200 || b != 503 || c != 503 {
+		t.Errorf("healthz %d, readyz %d, a card %d", a, b, c)
+	}
 }
 
 // The database comes up after us. Nothing restarts, nobody is let in early.

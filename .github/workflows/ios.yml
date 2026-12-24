@@ -380,7 +380,8 @@ jobs:
         # App Store Connect takes each CFBundleVersion once, and only a higher
         # one within a version of the app. The time in UTC as
         # year.monthday.hourminute (2026.1224.200) is the rule of every place
-        # that builds this app, so their numbers never collide. Glob the
+        # that builds this app. If the other one has uploaded a later number
+        # meanwhile, Apple refuses this build: start it again. Glob the
         # Info.plist since the directory name varies with app slug.
         run: |
           read -r year day minute <<< "$(date -u +'%Y %m%d %H%M')"
