@@ -894,6 +894,8 @@ function scanServer() {
     const now = new Date(time = Math.max(Date.now(), time + 1)).toISOString(); // never the same twice
     if (c.method === 'POST') s.scans.set(`r${++last}`, [account, { ...c.body, createdAt: now, updatedAt: now }]);
     const mine = s.scans.get(id)?.[0] === account;
+    const seen = c.headers['If-Match'];
+    if (c.method === 'PATCH' && mine && seen && seen !== `"${s.scans.get(id)[1].updatedAt}"`) return { status: 412 };
     if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], { placeName: undefined, eventName: undefined, updatedAt: now }, c.body);
     const answer = c.method === 'POST' ? { status: 201, body: { ...c.body, id: `r${last}`, createdAt: now, updatedAt: now } }
       : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b, scannedAt: asGo(b.scannedAt) })) }
@@ -1424,7 +1426,7 @@ for (const tab of ['index', 'scanned']) {
 test('a tag is added before the first list of this version, notes were written on another phone: both stay', async () => {
   const s = scanServer();
   s.scans.set('r9', ['u1', { ...NEW_SCAN, notes: 'Theirs', createdAt: MAY(10), updatedAt: MAY(30) }]);
-  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', serverId: 'r9', createdAt: MAY(10), updatedAt: MAY(10) }], server: s.server });
+  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, notes: 'Old', id: 's1', serverId: 'r9', createdAt: MAY(10), updatedAt: MAY(10) }], server: s.server });
   s.online = false;
   await p.lib('scans').updateScan('s1', { tags: ['fair'] });
   s.online = true;
@@ -1443,6 +1445,25 @@ test('the answer to a change got lost, and another phone has written more behind
   await openTab('scanned');
   assert.deepEqual([await here(), there().notes], ['First half, second half', 'First half, second half']);
 });
+
+for (const [more, tab] of [[0], [1], [99], [0, 'index'], [1, 'scanned']]) {
+  test(`another phone changes the scan between the list and our change${tab ? `, sent by the tab "${tab}"` : ''}, ${more + 1} times: ${more < 5 ? 'both changes stay' : 'given up for now, ours waits'}`, async () => {
+    const { s, p, scans, id, here, there } = await sentScan();
+    s.online = !tab;
+    if (tab) await scans().updateScan(id, { notes: 'Mine' });
+    s.online = true;
+    env.calls = [];
+    let n = 0;
+    s.hold = c => { if (c.method === 'GET' && n <= more) Object.assign(there(), { tags: [`t${++n}`], updatedAt: `2099-01-01T00:00:${String(n).padStart(2, '0')}Z` }); };
+    await (tab ? openTab(tab) : scans().updateScan(id, { notes: 'Mine' }));
+    assert.equal(there().notes ?? '', more < 5 ? 'Mine' : '');
+    if (!tab) assert.equal(p.calls('PATCH').length, more < 5 ? more + 2 : 5);
+    s.hold = undefined;
+    await openTab('index');
+    const { tags } = await scans().getScan(id);
+    assert.deepEqual([await here(), there().notes, tags, there().tags], ['Mine', 'Mine', [`t${n}`], [`t${n}`]]);
+  });
+}
 
 test('the server refuses changed notes with 500: they are sent again when a tab opens', async () => {
   const { s, p, note, here, there } = await sentScan();
@@ -1483,6 +1504,11 @@ test('the clock of the server goes back: a change is sent once, and the next one
   await note('Two');
   await openTab('scanned');
   assert.deepEqual([await here(), there().notes, patches(), s.scans.size], ['Two', 'Two', ['One tok', 'Two tok'], 1]);
+  Object.assign(there(), LATER);
+  await openTab('scanned');
+  Object.assign(there(), { tags: ['fair'], updatedAt: '2098-01-01T00:00:00Z' });
+  await note('Three');
+  assert.deepEqual([await here(), there().notes, there().tags], ['Three', 'Three', ['fair']]);
 });
 
 test('notes are changed and sent while the list is on its way: the older ones in the list do not come back', async () => {
@@ -1505,6 +1531,7 @@ for (const [what, here, there, notes, sentTimes] of [ // minutes of creation and
   ['edited, and it did not arrive', [10, 20, 'Mine'], [11, 11, ''], 'Mine', 1],
   ['edited, and it did not arrive, the clock of the phone is slow', [10, 20, 'Mine'], [31, 31, 'Old'], 'Mine', 1],
   ['never edited, but emptied on another phone', [10, 10, 'Old'], [11, 30, ''], '', 0],
+  ['edited later than on another phone, but it has no notes', [10, 40, ''], [11, 30, 'Theirs'], 'Theirs', 0],
   ['edited, later on another phone too', [10, 20, 'Mine'], [11, 30, 'Theirs'], 'Theirs', 0],
   ['edited after another phone, and it did not arrive', [10, 40, 'Mine'], [11, 30, 'Theirs'], 'Mine', 1],
   ['edited, and another old phone sent its empty notes later, with a tag', [10, 20, 'Mine'], [11, 30, ''], 'Mine', 1],
@@ -1519,14 +1546,17 @@ for (const [what, here, there, notes, sentTimes] of [ // minutes of creation and
   });
 }
 
-test('scan of an older version with a tag, and another old phone sent its own without one later: the tag stays, and so do the other notes', async () => {
-  const s = scanServer();
-  s.scans.set('r9', ['u1', { ...NEW_SCAN, notes: 'Theirs', tags: [], createdAt: MAY(10), updatedAt: MAY(30) }]);
-  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', serverId: 'r9', tags: ['fair'], createdAt: MAY(10), updatedAt: MAY(20) }], server: s.server });
-  await openTab('scanned');
-  const { notes, tags } = await p.lib('scans').getScan('s1');
-  assert.deepEqual([notes, tags, s.scans.get('r9')[1].notes, s.scans.get('r9')[1].tags], ['Theirs', ['fair'], 'Theirs', ['fair']]);
-});
+for (const [what, minute] of [['earlier', 20], ['later', 40]]) {
+  const tags = ['theirs', 'mine'];
+  test(`scan of an older version with a tag, ${what} than another old phone gave it one: both tags stay`, async () => {
+    const s = scanServer();
+    s.scans.set('r9', ['u1', { ...NEW_SCAN, notes: 'Theirs', tags: ['theirs'], createdAt: MAY(10), updatedAt: MAY(30) }]);
+    const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', serverId: 'r9', tags: ['mine'], createdAt: MAY(10), updatedAt: MAY(minute) }], server: s.server });
+    await openTab('scanned');
+    const mine = await p.lib('scans').getScan('s1');
+    assert.deepEqual([mine.notes, mine.tags, s.scans.get('r9')[1].notes, s.scans.get('r9')[1].tags], ['Theirs', tags, 'Theirs', tags]);
+  });
+}
 
 test('notes changed without a connection, then another account signs in that has the scan with a tag of its own: both stay there', async () => {
   const { s, p, note, refuse } = await sentScan();
@@ -1542,6 +1572,7 @@ test('notes changed without a connection, then another account signs in that has
   s.scans.get('r2')[1].tags = ['theirs'];
   await signIn('u2');
   assert.deepEqual([s.scans.get('r2')[1].notes, s.scans.get('r2')[1].tags, s.scans.size], ['Mine', ['theirs'], 2]);
+  assert.equal(p.calls('PATCH').filter(c => c.url.endsWith('/r2')).length, 1); // the version of the other account's copy is none here
 });
 
 test('scan of an older version, edited in an account that does not have it: the notes go to the one that has it', async () => {

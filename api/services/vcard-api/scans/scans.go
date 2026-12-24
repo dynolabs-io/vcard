@@ -6,7 +6,7 @@
 //
 //	POST   /v1/scans         create a scan record
 //	GET    /v1/scans         list the user's scans, newest first
-//	PATCH  /v1/scans/{id}    update notes/tags/etc on an existing scan
+//	PATCH  /v1/scans/{id}    replace notes/tags/etc of a scan; with If-Match: "<updatedAt>" only that version (412)
 //	DELETE /v1/scans/{id}    delete a scan
 //	GET    /v1/scans/inbox   reach analytics + signed-in scanners of THIS user's cards
 package scans
@@ -28,6 +28,8 @@ import (
 
 var (
 	ErrNotFound = errors.New("scan not found")
+	// ErrChanged means that the scan is no longer the one the caller has seen.
+	ErrChanged = errors.New("the scan has changed since")
 	// ErrNoAccount means the account was deleted while its session was in use.
 	ErrNoAccount = errors.New("account no longer exists")
 	errBadUserID = errors.New("userId is not an id")
@@ -211,7 +213,9 @@ func (r *Repo) ListByUser(ctx context.Context, userID string) ([]Scan, error) {
 	return out, rows.Err()
 }
 
-func (r *Repo) Update(ctx context.Context, userID string, s *Scan) error {
+// Update replaces what the user can edit. seen is the UpdatedAt of the copy the
+// caller has worked with, nil if it does not say: then the last one wins.
+func (r *Repo) Update(ctx context.Context, userID string, s *Scan, seen *time.Time) error {
 	tags, _ := json.Marshal(orEmpty(s.Tags))
 	const q = `
 		UPDATE scans SET
@@ -220,13 +224,21 @@ func (r *Repo) Update(ctx context.Context, userID string, s *Scan) error {
 			place_name = NULLIF($3, ''),
 			event_name = NULLIF($4, ''),
 			updated_at = now()
-		WHERE id = $5 AND scanner_user_id = $6
+		WHERE id = $5 AND scanner_user_id = $6 AND ($7::timestamptz IS NULL OR updated_at = $7)
 		RETURNING updated_at`
-	if err := r.db.QueryRowContext(ctx, q,
-		s.Notes, tags, s.PlaceName, s.EventName, s.ID, userID).Scan(&s.UpdatedAt); err != nil {
-		if errors.Is(err, sql.ErrNoRows) || pgerr.BadID(err) {
-			return ErrNotFound
+	err := r.db.QueryRowContext(ctx, q,
+		s.Notes, tags, s.PlaceName, s.EventName, s.ID, userID, seen).Scan(&s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) && seen != nil {
+		var there bool
+		err = r.db.QueryRowContext(ctx, `SELECT true FROM scans WHERE id = $1 AND scanner_user_id = $2`, s.ID, userID).Scan(&there)
+		if there {
+			return ErrChanged
 		}
+	}
+	if errors.Is(err, sql.ErrNoRows) || pgerr.BadID(err) {
+		return ErrNotFound
+	}
+	if err != nil {
 		return fmt.Errorf("update scan: %w", err)
 	}
 	return nil
@@ -415,7 +427,16 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ID = id
-	if err := h.Repo.Update(r.Context(), uid, &s); err != nil {
+	var seen *time.Time
+	if v := strings.Trim(r.Header.Get("If-Match"), `"`); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "If-Match is not an updatedAt")
+			return
+		}
+		seen = &t
+	}
+	if err := h.Repo.Update(r.Context(), uid, &s, seen); err != nil {
 		respondErr(w, err)
 		return
 	}
@@ -455,6 +476,8 @@ func respondErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrChanged):
+		writeErr(w, http.StatusPreconditionFailed, ErrChanged.Error())
 	case errors.Is(err, ErrNoAccount):
 		writeErr(w, http.StatusUnauthorized, ErrNoAccount.Error())
 	case errors.Is(err, errBadUserID):

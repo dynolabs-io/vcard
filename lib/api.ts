@@ -234,8 +234,11 @@ export const api = {
   scansCreate: (s: Partial<ServerScan> & { targetSlug: string }) =>
     request<ServerScan>('/v1/scans', { method: 'POST', body: JSON.stringify(s) }),
   scansList: () => request<ServerScan[]>('/v1/scans'),
-  scansUpdate: (id: string, patch: Partial<ServerScan>) =>
-    request<ServerScan>(`/v1/scans/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  /** `seen` is the updatedAt of the copy that `patch` comes from: 412 if there is a newer one. */
+  scansUpdate: (id: string, patch: Partial<ServerScan>, seen?: string) =>
+    request<ServerScan>(`/v1/scans/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(patch), headers: seen ? { 'If-Match': `"${seen}"` } : {},
+    }),
   scansDelete: (id: string) =>
     request<null>(`/v1/scans/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   scansInbox: () => request<InboxSummary>('/v1/scans/inbox'),

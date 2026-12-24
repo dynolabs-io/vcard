@@ -74,6 +74,8 @@ A new picture has the same name in the store as the one before it, so a late rem
 
 A phone's copy of a card may be older than the server's. So the app sends a picture with an edit only if its user changed that picture on this phone, and remembers it on the card (`unsent`) when the server did not answer. An edit without an answer also survives a sign-in: only the pictures that were not changed here are then taken from the server. App builds of May 2026 send the whole card; the server knows them by the missing `X-Device-Id` and leaves the pictures as they are. Logos at `logo.clearbit.com`, which no longer exists, are cleared by `Migrate`.
 
+Notes and tags of a scanned contact can be changed on several phones, also without a connection. `PATCH /v1/scans/{id}` replaces every field, so the app keeps what the server had when it was last heard (`known`) and sends an edit in three steps: get the server's copy, take over each field that was changed only there (tags: all changes of both sides), send the result with `If-Match: "<updatedAt>"`. If another phone was faster the server answers 412 and the app starts again. Notes that were changed on both phones cannot be combined: the text that arrives last stays, unless the other one holds it. Without `If-Match` (older apps) the last one wins, as before.
+
 ## Deploy
 
 CI publishes images to `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (no `:latest`) via `.github/workflows/api-build.yml` (paths-filtered to `api/**`). Flux reconciles from the private deployment repository, one manifest per service. Image SHA bumps in those manifests are **manual today** — see [`RUNBOOKS.md`](RUNBOOKS.md) `### Bump backend image SHA` and the auto-bump workflow gap in [`STATUS.md`](STATUS.md).

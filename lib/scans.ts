@@ -138,12 +138,14 @@ const same = (a: Scanned, b: Scanned) => a.targetSlug === b.targetSlug && second
 const edited = (s: ScanRecord) => (s.known ? !sameDetails(s, s.known) : s.known === undefined && s.updatedAt !== s.createdAt);
 
 /** Versions before `known` sent an edit once and noted nothing. Their edit counts if nobody has changed
- *  the server's copy, or only earlier. Later but empty is no reason to lose a text: they sent every field. */
+ *  the server's copy, or only earlier. But they sent every field, also what they had not heard of: so no
+ *  notes win over notes only by being later, and the tags of both sides stay. */
 function guess(s: ScanRecord, remote: ServerScan): Details {
-  const there = details(remote);
-  if (s.updatedAt === s.createdAt) return details(s);
-  if (remote.updatedAt === remote.createdAt || second(s.updatedAt) > second(remote.updatedAt)) return there;
-  return { ...details(s), ...(!there.notes && { notes: '' }), ...(!there.tags.length && { tags: [] }) };
+  const here = details(s), there = details(remote);
+  if (s.updatedAt === s.createdAt) return here;
+  const later = remote.updatedAt === remote.createdAt || second(s.updatedAt) > second(remote.updatedAt);
+  const ours = later ? here.notes : !there.notes;
+  return { ...here, notes: ours ? there.notes : here.notes, tags: [] };
 }
 
 /** Whether the server has said something newer about this scan already. Both times are the server's,
@@ -159,7 +161,6 @@ const bothTags = (here: string[], there: string[], was: string[]) => [
 /** The scan with the server's copy taken in. A field that was changed on one side only is the changed
  *  one. Notes changed on both sides: the ones from here, unless the others hold them. */
 function takeIn(s: ScanRecord, remote: ServerScan): ScanRecord {
-  if (outdated(s, remote.updatedAt)) return s;
   const here = details(s), there = details(remote), was = s.known ?? guess(s, remote);
   const ours = here.notes !== was.notes && (there.notes === was.notes || !there.notes.includes(here.notes));
   return {
@@ -183,7 +184,7 @@ async function send(id: string, again = false): Promise<boolean> {
   const { signedIn, user, token } = getAuthSnapshot();
   if (!signedIn || sending.has(id)) return false;
   sending.add(id);
-  const list = () => (again ? (there ??= api.scansList()) : api.scansList());
+  const list = (fresh = !again) => (there = (fresh ? undefined : there) ?? api.scansList());
   try {
     const rec = await getScan(id);
     if (!rec?.targetSlug) return false;
@@ -223,27 +224,31 @@ async function send(id: string, again = false): Promise<boolean> {
 /** Give the server the edits of a scan it has. It replaces every field, so what another phone has changed
  *  there comes here first. Only `send` calls this: one request at a time for each scan, or an earlier edit
  *  could arrive after a later one. */
-async function sendEdits(id: string, list: () => Promise<ServerScan[]>): Promise<void> {
-  for (;;) {
+async function sendEdits(id: string, list: (fresh?: boolean) => Promise<ServerScan[]>): Promise<void> {
+  for (let refused = 0; ;) {
     const { signedIn, user } = getAuthSnapshot();
     const rec = await getScan(id);
     if (!signedIn || !rec?.serverId || !edited(rec)) return;
     if (rec.account && rec.account !== user?.id) return; // only that account can do it
     const { serverId } = rec;
     // Not in the list: it may be older than the scan, so the next request decides.
-    const theirs = (await list()).find(r => r.id === serverId);
-    const mine = theirs ? await change(id, now => (now.serverId === serverId ? takeIn(now, theirs) : now)) : rec;
+    const theirs = (await list(refused > 0 || undefined)).find(r => r.id === serverId);
+    // After a refusal the new list counts, whatever the times say.
+    const old = (now: ScanRecord) => !refused && outdated(now, theirs?.updatedAt);
+    const mine = theirs ? await change(id, now => (now.serverId !== serverId || old(now) ? now : takeIn(now, theirs))) : rec;
     if (mine?.serverId !== serverId || !edited(mine)) return;
     // 404: deleted on another phone. That stands, a new scan could show the user's name again. The
     // text stays here, and is sent only if a list from the server has the scan after all.
-    const known = await api.scansUpdate(serverId, details(mine)).then(
+    const known = await api.scansUpdate(serverId, details(mine), mine.known?.updatedAt).then(
       ({ updatedAt }) => ({ ...details(mine), updatedAt }),
       e => {
         if (e instanceof ApiError && e.status === 404) return null;
+        // 412: another phone was faster. Once more, with what it has changed.
+        if (e instanceof ApiError && e.status === 412 && ++refused < 5) return undefined;
         throw e;
       },
     );
-    await change(id, now => (now.serverId === serverId ? { ...now, known } : now));
+    if (known !== undefined) await change(id, now => (now.serverId === serverId ? { ...now, known } : now));
   }
 }
 
@@ -384,7 +389,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
       let added = 0;
       for (const r of remote) {
         const at = local.findIndex(s => s.serverId === r.id);
-        if (at >= 0) local[at] = { ...takeIn(local[at], r), account: user?.id };
+        if (at >= 0) local[at] = { ...(outdated(local[at], r.updatedAt) ? local[at] : takeIn(local[at], r)), account: user?.id };
         if (known.has(r.id) || deletedNow.has(r.id) || unsure.some(s => same(s, r))) continue;
         local.push({
           id: freshId(),
