@@ -1377,6 +1377,90 @@ test('notes that never went out, another account in between that cannot send the
   assert.deepEqual([await here(), there().notes, s.scans.size], ['Mine', 'Mine', 1]);
 });
 
+for (const open of [false, true]) {
+  test(`notes changed on another phone${open ? ', and here without a connection: the ones from here stay, on both' : ': they come here'}`, async () => {
+    const { s, id, scans, note, there } = await sentScan();
+    s.online = false;
+    if (open) await note('Mine');
+    s.online = true;
+    Object.assign(there(), { notes: 'Theirs', tags: ['fair'], placeName: 'London', eventName: 'Fair', updatedAt: '2099-01-01T00:00:00Z' });
+    await openTab('scanned');
+    const { notes, tags, placeName, eventName } = await scans().getScan(id);
+    assert.deepEqual([notes, tags, placeName, eventName], open ? ['Mine', [], undefined, undefined] : ['Theirs', ['fair'], 'London', 'Fair']);
+    assert.equal(there().notes, notes);
+    Object.assign(there(), { notes: undefined, tags: [], placeName: undefined, eventName: undefined }); // emptied there
+    await openTab('scanned');
+    assert.deepEqual(await scans().getScan(id).then(x => [x.notes, x.tags, x.placeName]), ['', [], undefined]);
+  });
+}
+
+test('notes are changed and sent while the list is on its way: the older ones in the list do not come back', async () => {
+  const { s, scans, note, here, there } = await sentScan();
+  let go;
+  s.hold = c => c.method === 'GET' && new Promise(r => { go = r; });
+  const pull = scans().pullServerScans();
+  await quiet();
+  await note('Mine');
+  assert.equal(there().notes, 'Mine');
+  go();
+  await pull;
+  assert.equal(await here(), 'Mine');
+});
+
+const MAY = minute => `2026-05-20T10:${minute}:00.000Z`;
+for (const [what, here, there, notes, sentTimes] of [ // minutes of creation and last change, notes
+  ['never edited, but on another phone', [10, 10, 'Old'], [11, 30, 'Theirs'], 'Theirs', 0],
+  ['edited, and it arrived', [10, 20, 'Mine'], [11, 21, 'Mine'], 'Mine', 0],
+  ['edited before the scan was sent', [10, 20, 'Mine'], [31, 31, 'Mine'], 'Mine', 0],
+  ['edited, and it did not arrive', [10, 20, 'Mine'], [11, 11, ''], 'Mine', 1],
+  ['edited, and it did not arrive, the clock of the phone is slow', [10, 20, 'Mine'], [31, 31, ''], 'Mine', 1],
+  ['edited, later on another phone too', [10, 20, 'Mine'], [11, 30, 'Theirs'], 'Theirs', 0],
+  ['edited after another phone, and it did not arrive', [10, 40, 'Mine'], [11, 30, 'Theirs'], 'Mine', 1],
+  ['taken from the server with an edit, which was emptied since', [11, 20, 'Old'], [11, 30, ''], '', 0],
+]) {
+  test(`scan of an older version, ${what}: "${notes}" stays, sent ${sentTimes} times`, async () => {
+    const s = scanServer();
+    const stored = ([created, updated, text]) => ({ ...NEW_SCAN, notes: text, createdAt: MAY(created), updatedAt: MAY(updated) });
+    s.scans.set('r9', ['u1', stored(there)]);
+    const p = await phone({ signedIn: true, scans: [{ ...stored(here), id: 's1', serverId: 'r9', placeName: '' }], server: s.server });
+    for (const tab of ['index', 'scanned', 'index', 'scanned']) await openTab(tab);
+    assert.deepEqual([(await p.lib('scans').getScan('s1')).notes, s.scans.get('r9')[1].notes, p.calls('PATCH').length], [notes, notes, sentTimes]);
+  });
+}
+
+test('scan of an older version, edited in an account that does not have it: the notes go to the one that has it', async () => {
+  const s = scanServer();
+  s.scans.set('r9', ['u2', { ...NEW_SCAN, createdAt: MAY(10), updatedAt: MAY(10) }]);
+  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', serverId: 'r9', createdAt: MAY(10), updatedAt: MAY(10) }], server: s.server });
+  await p.lib('scans').updateScan('s1', { notes: 'Mine' });
+  await p.lib('auth').signOut();
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  await openTab('index');
+  assert.deepEqual([(await p.lib('scans').getScan('s1')).notes, s.scans.get('r9')[1].notes], ['Mine', 'Mine']);
+});
+
+for (const [what, change, notes, sentNotes] of [
+  ['nothing is changed', () => {}, 'Theirs', []],
+  ['a tag is removed', form => button(form(), 'old').onPress(), 'Theirs', ['Theirs tok']],
+  ['the notes are changed', form => input(form, 'First').onChangeText('Mine'), 'Mine', ['Mine tok']],
+]) {
+  test(`newer notes arrive while a scan is open, ${what}, Save: "${notes}" stays`, async () => {
+    const { p, id, scans, here, there, patches } = await sentScan();
+    await scans().updateScan(id, { notes: 'First', tags: ['old'] });
+    env.calls = [];
+    env.params = { id };
+    const form = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    form();
+    await quiet();
+    Object.assign(there(), { notes: 'Theirs' });
+    await p.lib('scans').pullServerScans();
+    change(form);
+    await button(form(), 'Save').onPress();
+    assert.deepEqual([await here(), there().notes, patches()], [notes, notes, sentNotes]);
+  });
+}
+
 // ── iPhone Contacts ──────────────────────────────────────────────────
 
 const LIVE = { ...CARD, name: 'Ada L', title: 'Engineer', company: 'Engines', phones: ['+44 20 5550100', '+44 20 5550199'], emails: ['Ada@example.com', 'ada@new.example'] };

@@ -314,20 +314,29 @@ async function takeOverScans(): Promise<void> {
   await AsyncStorage.removeItem(LEFT_BY_KEY);
 }
 
-/** Merge the user's server scans into local store (run after sign-in). */
+/** Merge the user's server scans into local store (run after sign-in). A scan that is
+ *  here already takes the server's notes, tags and places, unless it is `ahead`. */
 export async function pullServerScans(): Promise<{ added: number }> {
   const { signedIn, user } = getAuthSnapshot();
   if (!signedIn) return { added: 0 };
   await takeOverScans(); // first, or the ids of this account's own scans would go too
   try {
+    const before = new Map((await readAll()).map(s => [s.id, JSON.stringify(s)]));
     const remote = await api.scansList();
     return await inTurn(async () => {
       const local = await readAll();
+      const stored = JSON.stringify(local);
       const here = [...local, ...await read<Deletion>(DELETED_KEY)];
       const known = new Set(here.map(s => s.serverId));
       const unsure = here.filter(s => !s.serverId); // sent or deleted by the next push
       let added = 0;
       for (const r of remote) {
+        const at = local.findIndex(s => s.serverId === r.id);
+        const mine = local[at];
+        // Changed here since the list was asked for: the list may be older than that, the next one is not.
+        if (mine && before.get(mine.id) === JSON.stringify(mine)) {
+          local[at] = { ...mine, account: user?.id, ...(ahead(mine, r) ? { unsent: true } : { ...details(r), unsent: false }) };
+        }
         if (known.has(r.id) || deletedNow.has(r.id) || unsure.some(s => same(s, r))) continue;
         local.push({
           id: freshId(),
@@ -346,7 +355,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
         });
         added++;
       }
-      if (added > 0) await writeAll(local);
+      if (JSON.stringify(local) !== stored) await writeAll(local);
       return { added };
     });
   } catch {
