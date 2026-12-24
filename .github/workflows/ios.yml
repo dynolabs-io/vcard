@@ -10,6 +10,7 @@ on:
     paths:
       - 'app/**'
       - 'app.json'
+      - 'app.config.js'
       - 'package.json'
       - 'package-lock.json'
       - 'lib/**'

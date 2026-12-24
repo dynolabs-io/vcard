@@ -41,7 +41,7 @@ The signing secret, the database, the store, the wallet and the LinkedIn values 
 
 Without its secret a surface runs in **stub mode**: today that is Google Wallet, where `pass-signer` answers 503.
 
-The iOS release has its own secrets, in this GitHub repository: the App Store Connect API key, and the team's **shared** Apple Distribution certificate (`IOS_DIST_CERT_P12`, `IOS_DIST_P12_PASSWORD`). Every app of the team signs with that certificate. No workflow creates or revokes one; `scripts/test_ios_signing.py` holds that rule.
+The iOS release has its own secrets, in this GitHub repository: the App Store Connect API key, and the team's **shared** Apple Distribution certificate (`IOS_DIST_CERT_P12`, `IOS_DIST_P12_PASSWORD`). Every app of the team signs with that certificate. No workflow creates or revokes one; `scripts/test_ios_signing.py` holds that rule. None of them goes to ioGrid: `ios-archive-iogrid.yml` sees only `IOGRID_API_KEY`, in GitHub the key for ioGrid's builds. The proxy key of the same name in the cluster is another one.
 
 ## Secret operational rules
 

@@ -10,6 +10,7 @@ on:
       - 'scripts/ios-build.sh'
       - 'scripts/ios_podfile.py'
       - 'app.json'
+      - 'app.config.js'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/ios-archive.yml'

@@ -8,8 +8,9 @@ import * as SecureStore from 'expo-secure-store';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Alert } from 'react-native';
 import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
-import { mustBeReadable } from './disk';
+import { config } from './config';
 import { getDeviceId } from './device';
+import { mustBeReadable } from './disk';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, listScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
 import { changeCard, deleteCard as deleteLocal, inTurn, listCards as listLocal, saveCard as saveLocal } from './storage';
@@ -138,7 +139,7 @@ async function setDeletionOpen(open: boolean): Promise<void> {
 }
 
 export async function isAppleSignInAvailable(): Promise<boolean> {
-  try { return await AppleAuthentication.isAvailableAsync(); }
+  try { return config.appleSignIn && await AppleAuthentication.isAvailableAsync(); }
   catch { return false; }
 }
 
