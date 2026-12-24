@@ -12,6 +12,7 @@ type Extra = {
   apiBase: string;
   cdnBase: string;
   webBase: string;
+  appleSignIn: boolean;
 };
 
 const extra = (Constants.expoConfig?.extra ?? {}) as Partial<Extra>;
@@ -22,6 +23,8 @@ export const config = {
   apiBase: extra.apiBase ?? 'https://api.dynolabs.io',
   cdnBase: extra.cdnBase ?? 'https://cdn.dynolabs.io',
   webBase,
+  /** false in an app that testers sign with their own Apple account, see app.config.js. */
+  appleSignIn: extra.appleSignIn ?? true,
   privacyUrl: `${webBase}/vcard/privacy/`,
   supportUrl: `${webBase}/vcard/support/`,
 } as const;

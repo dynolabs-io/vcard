@@ -9,6 +9,12 @@ name: iOS archive on ioGrid
 # Only the code of this public repository goes to that Mac, and no secret of Apple's.
 on:
   workflow_dispatch:
+    inputs:
+      install-way:
+        description: Who signs it - the team, or testers with a free Apple account of their own (no Sign in with Apple)
+        type: choice
+        options: [team, own-account]
+        default: team
 
 permissions:
   contents: read
@@ -30,6 +36,7 @@ jobs:
         with:
           api-key: ${{ secrets.IOGRID_API_KEY }}
           command: bash scripts/ios-build.sh
+          env: INSTALL_WAY=${{ inputs.install-way }}
           results: |
             build/App.xcarchive
             build/App.entitlements
@@ -55,7 +62,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v6
         with:
-          name: unsigned-archive
+          name: unsigned-archive-${{ inputs.install-way }}
           path: iogrid-results
           retention-days: 3
           if-no-files-found: error

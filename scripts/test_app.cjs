@@ -2233,6 +2233,31 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+test('INSTALL_WAY=own-account: no Sign in with Apple, neither in the app nor on the Account tab', async () => {
+  const build = way => {
+    if (way) process.env.INSTALL_WAY = way;
+    try { return require(path.join(ROOT, 'app.config.js'))({ config: require(path.join(ROOT, 'app.json')).expo }); } finally { delete process.env.INSTALL_WAY; }
+  };
+  const [plain, team, own] = [undefined, 'team', 'own-account'].map(build);
+  assert.deepEqual([plain, team], [require(path.join(ROOT, 'app.json')).expo, plain]);
+  const { mods, extra: { appleSignIn: shown, ...rest }, ...same } = own;
+  assert.deepEqual([shown, { ...same, extra: rest }], [false, team]);
+  const { modResults } = await mods.ios.entitlements({ modResults: { 'com.apple.developer.applesignin': ['Default'], other: 1 } });
+  assert.deepEqual(modResults, { other: 1 });
+
+  const { extra } = stubs['expo-constants'].default.expoConfig;
+  for (const { extra: { appleSignIn } } of [team, own]) {
+    if (appleSignIn !== undefined) extra.appleSignIn = appleSignIn;
+    try {
+      await phone();
+      const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+      screen();
+      await quiet();
+      assert.deepEqual(['Sign in with Apple', 'Continue with LinkedIn'].map(label => nodes(screen()).some(n => n.type === 'Pressable' && text(n) === label)), [appleSignIn !== false, true]);
+    } finally { delete extra.appleSignIn; }
+  }
+});
+
 test('Account tab: the real version, and no switch that does nothing', async () => {
   await phone();
   const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default)();
