@@ -5,21 +5,26 @@
 // (b) auto-fill from LinkedIn (Build 128), (c) Inbox attribution
 // (Build 130).
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  AppleAuthenticationButton, AppleAuthenticationButtonStyle, AppleAuthenticationButtonType,
+} from 'expo-apple-authentication';
 import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
-  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
+  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, openConflicts, signInWithApple, signInWithLinkedIn,
   sayNotCleared, signOut, subscribe, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
 import { UnreadableError } from '@/lib/disk';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 
 const openPage = (url: string) =>
   Linking.openURL(url).catch(() => Alert.alert('Could not open the page', url));
@@ -29,7 +34,10 @@ const version = [Constants.expoConfig?.version, Constants.platform?.ios?.buildNu
   .filter(Boolean).join(' ');
 
 export default function AccountScreen() {
+  const router = useRouter();
+  const dark = useColorScheme() === 'dark';
   const [state, setState] = useState<AuthState>(getAuthSnapshot());
+  const [toChoose, setToChoose] = useState(0);
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -39,36 +47,17 @@ export default function AccountScreen() {
     return unsub;
   }, []);
 
-  const onSignInApple = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const r = await signInWithApple();
-      if (!r) return;
-      // Silent on success — Account tab flips to SIGNED IN state.
-      // Conflicts still need user intervention.
-      if (r.conflicts.length > 0) {
-        Alert.alert(
-          'Resolve sync conflicts',
-          `${r.conflicts.length} cards exist both on this device and your account. Pick which to keep.`,
-          [{ text: 'OK' }],
-        );
-      }
-    } catch (e) {
-      Alert.alert('Sign in failed', String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { signedIn } = state;
+  useFocusEffect(useCallback(() => { if (signedIn) openConflicts().then(setToChoose).catch(() => {}); }, [signedIn]));
 
-  const onSignInLinkedIn = async () => {
+  const signIn = async (how: typeof signInWithApple, failed: string) => {
     if (busy) return;
     setBusy(true);
     try {
-      await signInWithLinkedIn();
-      // Silent on success.
+      // Silent on success, this tab then says so. Two versions of a card need a choice.
+      if ((await how()).length > 0) router.push('/merge');
     } catch (e) {
-      Alert.alert('LinkedIn sign in failed', String(e));
+      Alert.alert(failed, String(e));
     } finally {
       setBusy(false);
     }
@@ -121,28 +110,25 @@ export default function AccountScreen() {
               devices and auto-fill from LinkedIn.
             </Text>
             <Pressable
-              onPress={onSignInLinkedIn}
-              style={[styles.btnPrimary, busy && styles.btnDisabled]}
+              onPress={() => signIn(signInWithLinkedIn, 'LinkedIn sign in failed')}
+              style={[styles.signInBtn, styles.linkedInBtn, busy && styles.btnDisabled]}
               accessibilityLabel="Continue with LinkedIn"
               accessibilityRole="button"
               testID="signin-linkedin"
             >
               <SymbolView name="link" tintColor="#fff" resizeMode="scaleAspectFit"
                 style={{ width: 18, height: 18, marginRight: 8 }} weight="semibold" />
-              <Text style={styles.btnPrimaryText}>Continue with LinkedIn</Text>
+              <Text style={styles.linkedInText} maxFontSizeMultiplier={1.2}>Continue with LinkedIn</Text>
             </Pressable>
             {appleAvailable && (
-              <Pressable
-                onPress={onSignInApple}
-                style={[styles.btnSecondary, busy && styles.btnDisabled]}
-                accessibilityLabel="Sign in with Apple"
-                accessibilityRole="button"
+              <AppleAuthenticationButton
+                onPress={() => signIn(signInWithApple, 'Sign in failed')}
+                buttonType={AppleAuthenticationButtonType.SIGN_IN}
+                buttonStyle={dark ? AppleAuthenticationButtonStyle.WHITE : AppleAuthenticationButtonStyle.BLACK}
+                cornerRadius={styles.linkedInBtn.borderRadius}
+                style={[styles.signInBtn, busy && styles.btnDisabled]}
                 testID="signin-apple"
-              >
-                <SymbolView name="applelogo" tintColor="#000" resizeMode="scaleAspectFit"
-                  style={{ width: 18, height: 18, marginRight: 8 }} weight="semibold" />
-                <Text style={styles.btnSecondaryText}>Sign in with Apple</Text>
-              </Pressable>
+              />
             )}
           </View>
         ) : (
@@ -157,9 +143,23 @@ export default function AccountScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.profileName}>{state.user?.name || '(no name)'}</Text>
                 {state.user?.email && <Text style={styles.profileEmail}>{state.user.email}</Text>}
-                <Text style={styles.profileSync}>Synced</Text>
+                {toChoose === 0 && <Text style={styles.profileSync}>Synced</Text>}
               </View>
             </View>
+            {toChoose > 0 && (
+              <Pressable
+                onPress={() => router.push('/merge')}
+                style={styles.linkRow}
+                accessibilityRole="button"
+                testID="account-merge"
+              >
+                <Text style={[styles.linkText, { flex: 1 }]}>
+                  {toChoose === 1 ? 'One card is' : `${toChoose} cards are`} different on this phone and in your account. Choose what to keep.
+                </Text>
+                <SymbolView name="chevron.right" tintColor="rgba(60,60,67,0.3)"
+                  resizeMode="scaleAspectFit" style={{ width: 12, height: 12 }} />
+              </Pressable>
+            )}
           </View>
         )}
 
@@ -224,10 +224,9 @@ const styles = StyleSheet.create({
   section: { gap: 8 },
   sectionTitle: { fontSize: 12, fontWeight: '700', letterSpacing: 1.2, opacity: 0.55, marginBottom: 6 },
   help: { fontSize: 13, opacity: 0.7, lineHeight: 18, marginBottom: 8 },
-  btnPrimary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', padding: 14, borderRadius: 12, backgroundColor: '#0A66C2', gap: 6 },
-  btnPrimaryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  btnSecondary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', padding: 14, borderRadius: 12, backgroundColor: '#fff', borderWidth: 1, borderColor: 'rgba(0,0,0,0.15)', gap: 6, marginTop: 10 },
-  btnSecondaryText: { color: '#000', fontSize: 16, fontWeight: '600' },
+  signInBtn: { height: 48, marginBottom: 10 },
+  linkedInBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: '#0A66C2', gap: 6 },
+  linkedInText: { color: '#fff', fontSize: 18, fontWeight: '600' }, // about what Apple writes in this height
   btnDisabled: { opacity: 0.5 },
   profile: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 16, backgroundColor: 'rgba(127,127,127,0.06)' },
   profileAvatar: { width: 56, height: 56, borderRadius: 28, backgroundColor: '#0A66C2', alignItems: 'center', justifyContent: 'center' },

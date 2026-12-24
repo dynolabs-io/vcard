@@ -149,7 +149,14 @@ async function current(card: Card): Promise<Card> {
  *  the card still has then: the user may have edited it in the meantime. Never
  *  throws; returns a notice as updateCardSynced does. */
 export async function sendPictures(id: string): Promise<string | undefined> {
-  const card = await getCard(id);
+  const cards = await listLocal();
+  const card = cards.find(c => c.id === id);
+  // Two versions of one card (app/merge.tsx): the pictures of both would go to the same address.
+  if (cards.some(c => c.slug && c.slug === card?.slug && c.id !== id)) {
+    return PICTURES.some(([field]) => card?.[field]?.startsWith('file:'))
+      ? 'Your account has another version of this card. Choose on the Account tab which one to keep: the picture is sent after that.'
+      : undefined;
+  }
   let failed = false;
   for (const [field, suffix] of PICTURES) {
     const file = card?.[field];
@@ -228,7 +235,7 @@ export async function deleteCardSynced(opened: Card): Promise<void> {
 
 const NOT_ACCEPTED = 'The server did not accept these details.';
 
-function refusal(e: unknown): string {
+export function refusal(e: unknown): string {
   switch (e instanceof ApiError ? e.status : 0) {
     case 401: return 'You have been signed out. Sign in again on the Account tab, then repeat this.';
     case 403: return 'This card belongs to another account or phone. Sign in with the account that owns it, then repeat this.';
@@ -238,7 +245,7 @@ function refusal(e: unknown): string {
   }
 }
 
-function sameDetails(a: Card, b: Card): boolean {
+export function sameDetails(a: Card, b: Card): boolean {
   const details = (c: Card) => JSON.stringify([
     c.name, c.label || 'Work', c.title || '', c.company || '', c.emails ?? [], c.phones ?? [],
     (c.socials ?? []).map(s => [s.kind, s.url]), c.template || 'mono', c.customColor || '',
