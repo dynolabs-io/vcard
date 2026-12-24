@@ -10,9 +10,9 @@
 // the scan is sent again or deleted. A scan of something else than a Dynolabs
 // card has no targetSlug and never leaves the phone.
 
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api, ApiError, type ServerScan } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
+import { disk } from './disk';
 import { inTurn } from './storage';
 import type { Card } from './types';
 
@@ -71,7 +71,7 @@ function freshId(): string {
 
 async function read<T>(key: string): Promise<T[]> {
   try {
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await disk.getItem(key);
     if (!raw) return [];
     return JSON.parse(raw) as T[];
   } catch {
@@ -82,7 +82,7 @@ async function read<T>(key: string): Promise<T[]> {
 const readAll = () => read<ScanRecord>(KEY);
 
 async function writeAll(scans: ScanRecord[]): Promise<void> {
-  await AsyncStorage.setItem(KEY, JSON.stringify(scans));
+  await disk.setItem(KEY, JSON.stringify(scans));
 }
 
 export async function listScans(): Promise<ScanRecord[]> {
@@ -347,7 +347,7 @@ const deletedNow = new Set<string>();
 async function queueDeletion(d: Deletion): Promise<void> {
   if (d.serverId) deletedNow.add(d.serverId);
   const others = (await read<Deletion>(DELETED_KEY)).filter(o => !o.id || o.id !== d.id);
-  await AsyncStorage.setItem(DELETED_KEY, JSON.stringify([...others, d]));
+  await disk.setItem(DELETED_KEY, JSON.stringify([...others, d]));
 }
 
 /** Look up the server ids that waiting deletions lack. A scan that is not in the
@@ -362,7 +362,7 @@ async function findDeleted(): Promise<void> {
     if (accountDeleted(token)) return; // and the server has erased them all
     const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId || !open.some(o => o.id === d.id));
     for (const { id } of found) deletedNow.add(id);
-    await AsyncStorage.setItem(DELETED_KEY,
+    await disk.setItem(DELETED_KEY,
       JSON.stringify([...left, ...found.map(r => ({ serverId: r.id, account: user?.id }))]));
   });
 }
@@ -384,7 +384,7 @@ async function sendDeletions(): Promise<void> {
     }
     await inTurn(async () => {
       const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId !== serverId);
-      await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
+      await disk.setItem(DELETED_KEY, JSON.stringify(left));
     });
   }
 }
@@ -393,16 +393,16 @@ async function sendDeletions(): Promise<void> {
 export async function clearScans(): Promise<void> {
   const me = getAuthSnapshot().user?.id;
   await inTurn(async () => {
-    await AsyncStorage.removeItem(KEY);
+    await disk.removeItem(KEY);
     // The server has erased the scans of this account. Another one still has its own.
     const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.account && d.account !== me);
-    await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
+    await disk.setItem(DELETED_KEY, JSON.stringify(left));
   });
 }
 
 /** The session of this account was refused; its scans stay on the phone. */
 export async function scansLeftBy(userId: string): Promise<void> {
-  await AsyncStorage.setItem(LEFT_BY_KEY, userId);
+  await disk.setItem(LEFT_BY_KEY, userId);
 }
 
 /** This account signs out. A scan that does not say whose it is (made before anybody
@@ -415,14 +415,14 @@ export async function scansBelongTo(userId: string): Promise<void> {
  *  old one mean nothing: without them the scans are sent like new ones. The same
  *  account (its session had only expired) has them already and keeps the ids. */
 async function takeOverScans(): Promise<void> {
-  const leftBy = await AsyncStorage.getItem(LEFT_BY_KEY);
+  const leftBy = await disk.getItem(LEFT_BY_KEY);
   if (leftBy === null) return;
   if (leftBy !== getAuthSnapshot().user?.id) {
     await inTurn(async () => writeAll((await readAll()).map(s => ({
       ...s, serverId: undefined, tried: undefined, known: s.known && edited(s) ? s.known : undefined,
     }))));
   }
-  await AsyncStorage.removeItem(LEFT_BY_KEY);
+  await disk.removeItem(LEFT_BY_KEY);
 }
 
 /** Merge the user's server scans into local store (run after sign-in). A scan that is

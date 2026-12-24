@@ -45,8 +45,8 @@ export default function CardsScreen() {
     listCardsRemoteOrLocal().then(r => {
       if (mine === latest.current) setCards(r.cards);
       if (r.notice) Alert.alert('Card not published', r.notice); // told once, on whatever tab
-      void pushLocalScans();
-    });
+      return pushLocalScans();
+    }).catch(() => {}); // if the phone cannot read its storage, lib/disk.ts has said so
   }, []);
 
   // When the tab opens, and when the app comes back while it is open.

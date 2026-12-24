@@ -10,14 +10,18 @@ import { Alert } from 'react-native';
 import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
 import { config } from './config';
 import { getDeviceId } from './device';
+import { mustBeReadable } from './disk';
 import { connectLinkedIn } from './linkedin';
-import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
+import { clearScans, listScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
 import { changeCard, deleteCard as deleteLocal, inTurn, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
 const USER_KEY  = 'dynolabs.session.user';
 const DELETION_KEY = 'dynolabs.session.deletion';
+/** Stands under DELETION_KEY when the server has deleted this account. '1': it was only asked to. With the id:
+ *  if the mark stays behind, it must not clear the cards of whoever signs in next. */
+const gone = () => `gone ${cachedUser?.id}`;
 
 let cachedToken: string | null = null;
 let cachedUser: User | null = null;
@@ -68,7 +72,10 @@ export async function bootAuth(): Promise<void> {
     cachedToken = await SecureStore.getItemAsync(TOKEN_KEY);
     const u = await SecureStore.getItemAsync(USER_KEY);
     cachedUser = u ? JSON.parse(u) : null;
-    deletionOpen = !!cachedToken && !!(await SecureStore.getItemAsync(DELETION_KEY));
+    const mark = await SecureStore.getItemAsync(DELETION_KEY);
+    deletionOpen = !!cachedToken && (mark === '1' || mark === gone());
+    // The account is gone, and the phone could not be cleared: now, before anybody sees the rest.
+    if (deletionOpen && mark !== '1') await forgetAccount().then(sayGone, sayNotCleared);
   } catch {
     cachedToken = null;
     cachedUser = null;
@@ -109,15 +116,21 @@ function hasEnded(session: string | null): boolean {
 }
 
 async function endSession(): Promise<void> {
-  if (!deletionOpen || hasEnded(cachedToken)) {
+  if (!accountDeleted(cachedToken) && (!deletionOpen || hasEnded(cachedToken))) {
     // Only the session ends. The cards and scans stay on the phone: the account
     // may well exist, and a 401 is no order to erase anything.
     await scansLeftBy(cachedUser?.id ?? '');
-    return signOut();
+    return leave();
   }
   await forgetAccount();
-  Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned are now gone from this phone too.');
+  sayGone();
 }
+
+const sayGone = () =>
+  Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned are now gone from this phone too.');
+
+export const sayNotCleared = () =>
+  Alert.alert('Account deleted', 'Your account is deleted. Its cards and the contacts you scanned could not all be removed from this phone. If the iPhone is full, free some space. Then close the app and open it again: it removes them then.');
 
 async function setDeletionOpen(open: boolean): Promise<void> {
   deletionOpen = open;
@@ -181,6 +194,9 @@ export async function signInWithApple(): Promise<SignInResult | null> {
     : undefined;
   const auth = await api.appleSignIn(idToken, name, credential.email || undefined);
 
+  const local = await listLocal();
+  mustBeReadable(); // or nobody would hear that a card differs from the one on the server
+  await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -188,7 +204,6 @@ export async function signInWithApple(): Promise<SignInResult | null> {
   notify();
 
   // Run claim + merge.
-  const local = await listLocal();
   const did = await getDeviceId();
   const r = await api.claim(did, []);
   const userCards = r.userCards || [];
@@ -256,6 +271,9 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   if (!li.profile.assertion) throw new Error('LinkedIn sign in is unavailable right now');
   const auth = await api.linkedInSignIn(li.profile.assertion);
 
+  const local = await listLocal();
+  mustBeReadable(); // or nobody would hear that a card differs from the one on the server
+  await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -265,7 +283,6 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   // Claim + merge — same flow as Apple. Note: server may return nil
   // slices as JSON null when claimed/resolved/userCards are empty —
   // coalesce defensively or `.length` blows up.
-  const local = await listLocal();
   const did = await getDeviceId();
   const r = await api.claim(did, []);
   const userCards = r.userCards || [];
@@ -300,10 +317,15 @@ async function holdBack(): Promise<void> {
   }
 }
 
-export async function signOut(): Promise<void> {
+/** The user signs out. If the server has deleted the account, what could not be cleared goes first:
+ *  afterwards nobody would know any more whose it is. */
+export const signOut = (): Promise<void> => (accountDeleted(cachedToken) ? forgetAccount().then(sayGone) : leave());
+
+async function leave(): Promise<void> {
   // First, while it is known who that was: the next one to sign in is somebody else.
   if (cachedToken) await scansBelongTo(cachedUser?.id ?? '').catch(() => {});
   if (deletionOpen) await holdBack();
+  mustBeReadable(); // or the next one to sign in would send what those two did not see
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(USER_KEY);
@@ -325,11 +347,15 @@ export function deleteAccount(): Promise<void> {
 }
 
 async function askForDeletion(): Promise<void> {
+  // What cannot be read could not be cleared either. So it is looked at before anything is asked for.
+  await Promise.all([listLocal(), listScans(), getDeviceId()]);
+  mustBeReadable();
   const session = cachedToken;
   if (!session) { // the user was signed out while being asked
     await holdBack().catch(() => {});
     throw new ApiError(401, null, 'signed out');
   }
+  if (accountDeleted(session)) return forgetAccount(); // the server has done it, only the phone is not cleared
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
@@ -338,6 +364,8 @@ async function askForDeletion(): Promise<void> {
     await holdBack().catch(() => {});
     const unauthorized = e instanceof ApiError && e.status === 401;
     if (!unauthorized) await setDeletionOpen(true).catch(() => {});
+    // Only the session was refused. If the sign-out fails now, the next start must not take that for a deletion.
+    else if (!deletionOpen) await setDeletionOpen(false).catch(() => {});
     // The session has ended meanwhile. What stayed would be the mark of the next one.
     if (cachedToken !== session) await setDeletionOpen(false).catch(() => {});
     // Another request may have heard it: that is as good as an answer.
@@ -352,12 +380,14 @@ async function askForDeletion(): Promise<void> {
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
+  // If something cannot be cleared, the next start goes on here, or signing out.
+  await SecureStore.setItemAsync(DELETION_KEY, gone()).catch(() => {});
   for (const c of await inTurn(listLocal)) { // with the card that is being stored
     // No slug: made in this account but never sent. Kept, it would be sent later.
     if (c.userId || !c.slug) await deleteLocal(c.id);
   }
   await clearScans();
-  await signOut();
+  await leave();
 }
 
 /** Take the server's card, but not over an edit of the same card that the server has not

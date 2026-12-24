@@ -44,8 +44,15 @@ const permission = (what, answer) => ({
 /** The phone takes its time to read and write, if the test says so (`env.slow`, in ms). */
 const slowly = o => Object.fromEntries(Object.entries(o).map(([k, f]) => [k, async (...a) => {
   if (env.slow) await new Promise(r => { setTimeout(r, env.slow); });
+  if (env.steps !== undefined && env.steps-- <= 0) await new Promise(() => {}); // the app has been ended
   return f(...a);
 }]));
+/** Any write makes it last what iOS has forgotten; what stands under `written` is new and can be read. */
+const forget = written => {
+  for (const k of env.forgotten) env.storage.delete(k);
+  env.forgotten.clear();
+  env.unreadable = env.unreadable?.filter(k => k !== written);
+};
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
 const stubs = {
   react: {
@@ -111,12 +118,17 @@ const stubs = {
   'expo-secure-store': slowly({
     getItemAsync: k => env.keychain.get(k) ?? null,
     setItemAsync: (k, v) => { env.keychain.set(k, v); },
-    deleteItemAsync: k => { env.keychain.delete(k); },
+    deleteItemAsync: k => { if (env.stuck !== k) env.keychain.delete(k); }, // as iOS: it does not say if it could not
   }),
   '@react-native-async-storage/async-storage': { __esModule: true, default: slowly({
-    getItem: k => env.storage.get(k) ?? null,
-    setItem: (k, v) => { env.storage.set(k, v); },
-    removeItem: k => { env.storage.delete(k); },
+    // As iOS: a key that cannot be read fails once and is then forgotten; the next write of any key makes that last.
+    getItem: k => {
+      if (env.forgotten.has(k)) return null;
+      if (env.unreadable?.includes(k)) { env.forgotten.add(k); throw new Error('unreadable'); }
+      return env.storage.get(k) ?? null;
+    },
+    setItem: (k, v) => { if (env.full) throw new Error('no space left'); forget(k); env.storage.set(k, v); },
+    removeItem: k => { forget(k); env.storage.delete(k); },
   }) },
   'expo-file-system': { Paths: { cache: 'cache' }, File: class { constructor(dir, name) { this.uri = `file:///${dir}/${name}`; } create() {} write() {} } },
   'expo-sharing': { shareAsync: async uri => {
@@ -138,6 +150,7 @@ function restart() {
   for (const f of Object.keys(require.cache)) {
     if (f.startsWith(ROOT) && !f.includes('node_modules') && f !== __filename) delete require.cache[f];
   }
+  env?.forgotten.clear();
 }
 
 /** A phone with these cards, a server that answers through `server`. */
@@ -145,7 +158,7 @@ async function phone({ cards = [], scans = [], signedIn = false /* or the sessio
   restart();
   env = {
     alerts: [], calls: [], params: {}, left: false, logged: '', storage: new Map(), keychain: new Map(),
-    app: new Set(), asked: [], contacts: [], contactWrites: [],
+    app: new Set(), asked: [], contacts: [], contactWrites: [], forgotten: new Set(),
   };
   if (deviceId) env.storage.set('device.id', deviceId);
   env.storage.set('cards.v1', JSON.stringify(cards));
@@ -1021,13 +1034,341 @@ for (const status of [200, 503]) {
     const wait = new Promise(r => { go = r; });
     w.card = slug => wait.then(() => (status === 200 ? card(slug) : { status }));
     await openTab('scanned');
-    env.storage.get = () => { throw new Error('unreadable'); };
+    env.unreadable = ['dynolabs.scans.v1'];
     go();
     await quiet();
-    delete env.storage.get;
+    env.unreadable = undefined;
+    restart();
     assert.deepEqual((await p.lib('scans').listScans()).map(s => s.notes), ['mine', 'mine']);
   });
 }
+
+// ── A storage that iOS cannot read ───────────────────────────────────
+
+const STORED = {
+  cards: [CARD, { ...CARD, id: 'c2', slug: 'two' }, { ...CARD, id: 'c3', slug: undefined }],
+  scans: [['s1', 'r1'], ['s2', undefined]].map(([id, serverId]) =>
+    ({ id, serverId, account: 'u1', targetSlug: id, notes: 'mine', tags: [], scannedAt: '2026-01-01T00:00:00Z', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })),
+};
+const CARDS = 'cards.v1', SCANS = 'dynolabs.scans.v1', DELETED = 'dynolabs.scans.deleted.v1', LEFT = 'dynolabs.scans.leftBy';
+const RESTART = 'Please restart the app';
+/** Signed in as u1, after another account; a deletion of a third one waits; the server has one more scan. */
+async function reader(list) {
+  const s = scanServer(), at = '2026-02-01T00:00:00Z';
+  s.scans.set('r9', ['u1', { targetSlug: 'far', notes: '', tags: [], scannedAt: at, createdAt: at, updatedAt: at }]);
+  const p = await phone({ ...STORED, signedIn: true, server: s.server });
+  env.storage.set(DELETED, JSON.stringify([{ serverId: 'r7', account: 'u2' }]));
+  if (list !== DELETED) env.storage.set(LEFT, 'u0'); // else the scans are taken over before that list is read
+  const was = new Map(env.storage);
+  env.unreadable = [list];
+  return { p, was };
+}
+const api = p => p.lib('api').api;
+
+for (const [what, list, run] of [
+  ['a card is saved', CARDS, p => p.lib('storage').saveCard({ ...CARD, id: 'c4' })],
+  ['a card is changed', CARDS, p => p.lib('storage').changeCard('c2', c => ({ ...c, name: 'x' }))],
+  ['a card is deleted', CARDS, p => p.lib('storage').deleteCard('c2')],
+  ['a scan is made', SCANS, p => p.lib('scans').createScan(NEW_SCAN)],
+  ['a scan is changed', SCANS, p => p.lib('scans').updateScan('s2', { notes: 'x' })],
+  ['a scan is deleted', SCANS, p => p.lib('scans').deleteScan('s1')],
+  ['a scan is deleted', DELETED, p => p.lib('scans').deleteScan('s1')],
+  ['the Cards tab opens', CARDS, () => openTab('index')],
+  ['the Scanned tab opens', SCANS, () => openTab('scanned')],
+  ['the Scanned tab opens', DELETED, () => openTab('scanned')],
+  ['the Scanned tab opens', LEFT, () => openTab('scanned')],
+  ['the server is asked', 'device.id', p => api(p).listCards()],
+  ['a small thing is stored', CARDS, async p => { await p.lib('storage').listCards(); await p.lib('scans').scansLeftBy('u1'); }],
+]) {
+  test(`iOS cannot read ${list} when ${what}, twice: all of it is there after a restart`, async () => {
+    const { p, was } = await reader(list);
+    for (let i = 0; i < 2; i++) await run(p).catch(() => {});
+    await quiet();
+    assert.equal(env.alerts.filter(a => a.title === RESTART).length, 1);
+    env.unreadable = undefined;
+    restart();
+    assert.deepEqual(env.storage, was);
+    assert.equal((await p.lib('storage').listCards()).length, 3);
+  });
+}
+
+test('something is stored at the moment when iOS cannot read the cards: it does not get ahead', async () => {
+  const { p, was } = await reader(CARDS);
+  env.slow = 5;
+  await Promise.allSettled([p.lib('storage').listCards(), p.lib('scans').scansLeftBy('u1')]);
+  env.slow = 0;
+  assert.deepEqual(env.storage, was);
+});
+
+for (const [title, press] of [
+  ['Save failed', async page => { nodes(page()).find(n => n.type === 'TextInput').props.onChangeText('new'); await button(page(), 'Save').onPress(); }],
+  ['Delete failed', async page => { button(page(), 'Delete contact').onPress(); await env.alerts.pop().buttons.at(-1).onPress(); }],
+]) {
+  test(`${title}: the page of a contact stays open and says so`, async () => {
+    await phone({ ...STORED, server: scanServer().server });
+    env.params = { id: 's2' };
+    const page = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    page();
+    await quiet();
+    env.unreadable = [SCANS];
+    await press(page);
+    assert.deepEqual([env.alerts.map(a => a.title), env.left], [[RESTART, title], false]);
+  });
+}
+
+test('a change is asked for when iOS cannot read the list: it fails, and is not taken for "nothing to change"', async () => {
+  const { p } = await reader(CARDS);
+  await assert.rejects(p.lib('storage').changeCard('c2', c => ({ ...c, name: 'x' })), /open it again/);
+  await assert.rejects(p.lib('scans').updateScan('s2', { notes: 'x' }), /open it again/);
+});
+
+test('a card is edited when iOS cannot read the cards: the server hears nothing, and the user is told', async () => {
+  const p = await phone({ cards: [CARD], server: patched });
+  await p.lib('device').getDeviceId(); // else nothing can be sent anyway
+  const form = await edit('c1');
+  env.unreadable = [CARDS];
+  await rename(form, 'Ada', 'Eve');
+  assert.deepEqual([p.calls('PATCH'), env.alerts.map(a => a.title), env.left], [[], [RESTART, 'Could not save card'], false]);
+});
+
+for (const [how, label] of [['Apple', 'Sign in with Apple'], ['LinkedIn', 'Continue with LinkedIn']]) {
+  test(`signing in with ${how} when iOS cannot read the cards: it fails, and nobody is signed in`, async () => {
+    const p = await phone({ ...STORED, server: accountServer({ online: true, card: CARD }) });
+    env.unreadable = [CARDS];
+    const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+    screen();
+    await quiet();
+    await button(screen(), label).onPress();
+    assert.match(env.alerts.at(-1).title, /sign in failed/i);
+    assert.match(env.alerts.at(-1).text, /open it again/);
+    assert.deepEqual([p.signedIn(), env.keychain.size, env.calls.filter(c => c.url.endsWith('/claim'))], [false, 0, []]);
+  });
+}
+
+const MARK = 'dynolabs.session.deletion';
+const accountTab = async () => {
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await quiet();
+  return { signOut: () => button(screen(), 'Sign out').onPress(), remove: async () => { button(screen(), 'Delete account').onPress(); await answer('Delete account'); } };
+};
+/** What the server does with DELETE is up to the test; afterwards it refuses the session if `refuses`, or cannot be reached. */
+const deletionServer = (onDelete, after = {}) => c => {
+  if (after.offline) unreachable();
+  if (after.refuses && c.headers.Authorization) return { status: 401 };
+  if (c.method === 'DELETE' && c.url.endsWith('/v1/users/me')) return onDelete();
+  return { status: c.method === 'GET' ? 200 : 201, body: c.method === 'GET' ? [] : { ...CARD, id: 'new', slug: 'new' } };
+};
+const nothingSent = p => assert.deepEqual([...p.calls('POST'), ...p.calls('PUT'), ...p.calls('PATCH')], []);
+
+for (const list of [CARDS, SCANS, DELETED]) {
+  test(`the account is deleted, then iOS cannot read ${list}: the phone is empty at the latest after the next start, also without a connection`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [list]; after.refuses = true; return { status: 204 }; }, after) });
+    env.storage.set(DELETED, JSON.stringify([{ serverId: 'r7', account: 'u2' }]));
+    const tab = await accountTab();
+    await tab.remove();
+    if (list !== SCANS) { // those are removed without a look at them
+      assert.deepEqual(env.alerts.slice(-2).map(a => a.title), [RESTART, 'Account deleted']);
+      assert.match(env.alerts.at(-1).text, /open it again/);
+      await tab.signOut(); // it must not end here: the next start has to go on
+      assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+      env.unreadable = undefined;
+      after.offline = true;
+      restart();
+      await p.lib('auth').bootAuth();
+      assert.match(env.alerts.at(-1).text, /gone from this phone too/);
+    }
+    assert.equal(p.signedIn(), false);
+    after.offline = false;
+    await openTab('index');
+    await openTab('scanned');
+    assert.deepEqual([p.cards(), await p.lib('scans').listScans(), env.keychain.size], [[], [], 0]);
+    assert.deepEqual(JSON.parse(env.storage.get(DELETED)), [{ serverId: 'r7', account: 'u2' }]);
+    nothingSent(p);
+  });
+}
+
+for (const [how, days] of [['the next start', 90], ['signing out', 90], ['signing out after a start on the full phone', 90], ['a refused session in its last day', 0.5], ['"Delete account" once more', 90]]) {
+  test(`the account is deleted while the phone is full, then there is space: ${how} clears the phone`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: session(days), server: deletionServer(() => { env.full = true; return { status: 204 }; }, after) });
+    let tab = await accountTab();
+    await tab.remove();
+    assert.match(env.alerts.at(-1).text, /could not all be removed.*free some space.*open it again/);
+    await tab.signOut();
+    assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+    if (how.endsWith('full phone')) {
+      restart();
+      await p.lib('auth').bootAuth();
+      assert.match(env.alerts.at(-1).text, /could not all be removed/);
+      tab = await accountTab();
+    }
+    env.full = false;
+    after.offline = !how.startsWith('a refused');
+    after.refuses = true;
+    if (how === 'the next start') { restart(); await p.lib('auth').bootAuth(); }
+    else if (how.startsWith('signing out')) await tab.signOut();
+    else if (how.startsWith('a refused')) await p.lib('api').api.listCards().catch(() => {});
+    else await tab.remove();
+    assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans(), env.keychain.size], [false, [], [], 0]);
+    assert.equal(p.calls('DELETE').length, 1);
+  });
+}
+
+/** u1 asks to delete the account; afterwards u2 can sign in, with either way. */
+const nextPerson = onDelete => {
+  let deleted = false;
+  return c => {
+    if (deleted && c.headers.Authorization === 'Bearer tok') return { status: 401 };
+    if (c.method === 'DELETE' && c.url.endsWith('/v1/users/me')) { deleted = true; onDelete(); return { status: 204 }; }
+    if (/\/v1\/auth\/(apple|linkedin)$/.test(c.url)) return { body: { token: 'tok2', user: { id: 'u2' } } };
+    if (c.url.includes('/oauth/linkedin/') || c.url.endsWith('/claim')) return accountServer({ online: true, card: {} })(c);
+    return { status: c.method === 'GET' ? 200 : 201, body: [] };
+  };
+};
+const MINE = { ...CARD, id: 'mine', slug: 'mine', userId: 'u2' };
+
+test('the app is ended after any step of the clearing: the next start finishes it, and the next person to sign in keeps the cards', async () => {
+  let n = 0;
+  for (let whole = false; !whole; n++) {
+    const p = await phone({ ...STORED, signedIn: true, server: nextPerson(() => { env.steps = n; }) });
+    void p.lib('auth').deleteAccount();
+    for (let i = 0; i < 4; i++) await quiet();
+    whole = env.steps > 0;
+    env.steps = undefined;
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    await openTab('scanned');
+    assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans()], [false, [], []], `ended after step ${n}`);
+    nothingSent(p);
+    await p.lib('storage').saveCard({ ...MINE });
+    await p.lib('auth').signInWithApple();
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    assert.deepEqual([p.signedIn(), p.cards().map(c => c.id)], [true, ['mine']], `ended after step ${n}, then u2`);
+  }
+  assert.ok(n > 15, `only ${n} steps`);
+});
+
+for (const signIn of ['signInWithApple', 'signInWithLinkedIn']) {
+  for (const [mark, stuck] of [['1', false], ['gone u1', false], ['gone u1', true]]) {
+    test(`the mark "${mark}" of an earlier deletion stayed behind${stuck ? ' and iOS does not remove it' : ''}, then ${signIn}: the cards stay, also when that session is refused`, async () => {
+      let refuses = false;
+      const s = nextPerson(() => {});
+      const p = await phone({ cards: [MINE], server: c => (refuses && c.headers.Authorization ? { status: 401 } : s(c)) });
+      env.keychain.set(MARK, mark);
+      if (stuck) env.stuck = MARK;
+      await p.lib('auth')[signIn]();
+      assert.equal(env.keychain.has(MARK), stuck);
+      refuses = true;
+      restart();
+      await p.lib('auth').bootAuth();
+      await openTab('index');
+      assert.deepEqual([p.signedIn(), p.cards().map(c => c.id), env.alerts], [false, ['mine'], []]);
+    });
+  }
+}
+
+test('signing out after a restart with an open deletion, and only then iOS cannot read the cards: still signed in', async () => {
+  const after = { offline: true };
+  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => ({}), after) });
+  env.keychain.set(MARK, '1');
+  restart();
+  await p.lib('auth').bootAuth();
+  env.unreadable = [CARDS];
+  await (await accountTab()).signOut();
+  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+});
+
+for (const [when, list, status] of [['before', CARDS], ['before', SCANS], ['before', 'device.id'], ['when the session is refused', SCANS, 401]]) {
+  test(`"Delete account", and iOS cannot read ${list} ${when}: not deleted, and the next start does not take it for deleted`, async () => {
+    const after = {};
+    const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [list]; return { status }; }, after) });
+    if (!status) env.unreadable = [list];
+    await (await accountTab()).remove();
+    assert.deepEqual([env.alerts.slice(-2).map(a => a.title), p.calls('DELETE').length], [[RESTART, 'Account not deleted'], status ? 1 : 0]);
+    assert.match(env.alerts.at(-1).text, /open it again.*try again/);
+    assert.equal(env.keychain.has(MARK), false);
+    env.unreadable = undefined;
+    after.refuses = true; // as after a change of the server's key: the account is still there
+    restart();
+    await p.lib('auth').bootAuth();
+    await openTab('index');
+    await openTab('scanned');
+    assert.deepEqual([p.signedIn(), p.cards().length, (await p.lib('scans').listScans()).length], [false, 3, 2]);
+    assert.ok(!env.alerts.some(a => a.title === 'Account deleted'));
+  });
+}
+
+test('sign-out after a deletion without an answer, and iOS cannot read the cards: told, still signed in, the unsent card is not sent later', async () => {
+  const after = {};
+  const p = await phone({ ...STORED, signedIn: true, server: deletionServer(() => { env.unreadable = [CARDS]; unreachable(); }, after) });
+  const tab = await accountTab();
+  await tab.remove();
+  assert.equal(env.alerts.at(-1).title, 'Deletion not confirmed');
+  await tab.signOut();
+  assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+  env.unreadable = undefined;
+  after.offline = true;
+  restart();
+  await p.lib('auth').bootAuth();
+  await p.lib('auth').signOut();
+  after.offline = false;
+  await openTab('index');
+  nothingSent(p);
+});
+
+test('sign-out when iOS cannot read the scans: told, and still signed in, or the next account would send them', async () => {
+  const { p, was } = await reader(SCANS);
+  await (await accountTab()).signOut();
+  assert.deepEqual([env.alerts.map(a => a.title), p.signedIn()], [[RESTART, 'Sign out failed'], true]);
+  assert.deepEqual(env.storage, was);
+});
+
+test('a card is deleted when iOS cannot read the cards: the server hears nothing, and the user is told', async () => {
+  const p = await phone({ cards: [CARD], server: refuses(204) });
+  await p.lib('device').getDeviceId(); // else nothing can be sent anyway
+  const form = await edit('c1');
+  env.unreadable = [CARDS];
+  button(form(), 'Delete card').onPress();
+  await answer('Delete');
+  assert.deepEqual([p.calls('DELETE'), env.alerts.slice(-2).map(a => a.title), env.left], [[], [RESTART, 'Could not delete card'], false]);
+});
+
+test('what iOS could not read is reported, with the reason it gave', async () => {
+  const { p } = await reader(CARDS);
+  await p.lib('storage').listCards();
+  await quiet();
+  assert.match(env.logged, /storage-read.*unreadable/);
+});
+
+test('iOS cannot read one key: nothing is read, stored or removed any more, until the app is started again', async () => {
+  const { p, was } = await reader(CARDS);
+  const { disk } = p.lib('disk');
+  for (const run of [() => disk.getItem(CARDS), () => disk.getItem(SCANS), () => disk.setItem('x', '1'), () => disk.removeItem(LEFT)]) await assert.rejects(run(), /open it again/);
+  assert.deepEqual(env.storage, was);
+  env.unreadable = undefined;
+  restart();
+  assert.equal(await p.lib('disk').disk.getItem(CARDS), was.get(CARDS));
+});
+
+test('the phone is full: that card is not saved, and once there is space again the next one is', async () => {
+  const p = await phone({ cards: [CARD] });
+  env.full = true;
+  await assert.rejects(p.lib('storage').saveCard({ ...CARD, id: 'c2' }), /no space left/);
+  env.full = false;
+  await p.lib('storage').saveCard({ ...CARD, id: 'c3' });
+  assert.deepEqual([p.cards().map(c => c.id), env.alerts], [['c1', 'c3'], []]);
+});
+
+test('only lib/disk.ts talks to the storage of the phone', () => {
+  const files = ['lib', 'app', 'components'].flatMap(d => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map(f => path.join(d, f)));
+  const users = files.filter(f => /\.tsx?$/.test(f) && fs.readFileSync(path.join(ROOT, f), 'utf8').includes("from '@react-native-async-storage/"));
+  assert.deepEqual(users, [path.join('lib', 'disk.ts')]);
+});
 
 test('the banner for the iPhone contacts does not wait for the names', async () => {
   const w = cardServer();

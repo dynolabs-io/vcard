@@ -14,11 +14,12 @@ import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
-  deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
-  signOut, subscribe, type AuthState,
+  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
+  sayNotCleared, signOut, subscribe, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
+import { UnreadableError } from '@/lib/disk';
 
 const openPage = (url: string) =>
   Linking.openURL(url).catch(() => Alert.alert('Could not open the page', url));
@@ -81,6 +82,10 @@ export default function AccountScreen() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         Alert.alert('You have been signed out', 'This session is no longer valid. If the account still exists, sign in again to delete it.');
+      } else if (accountDeleted(getAuthSnapshot().token)) {
+        sayNotCleared();
+      } else if (e instanceof UnreadableError) {
+        Alert.alert('Account not deleted', `${e.message} Then try again.`);
       } else {
         // It may have worked: then the app hears so later, and says "Account deleted".
         Alert.alert('Deletion not confirmed', 'The server did not say whether your account is deleted. Check your connection and try again.');
@@ -89,6 +94,8 @@ export default function AccountScreen() {
       setBusy(false);
     }
   };
+
+  const onSignOut = () => signOut().catch(e => Alert.alert('Sign out failed', String(e)));
 
   const onDeleteAccount = () =>
     Alert.alert(
@@ -189,7 +196,7 @@ export default function AccountScreen() {
 
         {state.signedIn && (
           <View>
-            <Pressable onPress={signOut} disabled={busy} style={[styles.signOut, busy && styles.btnDisabled]}>
+            <Pressable onPress={onSignOut} disabled={busy} style={[styles.signOut, busy && styles.btnDisabled]}>
               <Text style={styles.signOutText}>Sign out</Text>
             </Pressable>
             <Pressable
