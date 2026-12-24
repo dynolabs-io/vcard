@@ -22,6 +22,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Our server knows the request, and what it is about is not there any more. An older server
+ *  that does not know the request answers 404 too, but without a word of ours. */
+export const isGone = (e: unknown): boolean =>
+  e instanceof ApiError && e.status === 404 && !!(e.body as { error?: string } | null)?.error;
+
 export class TimeoutError extends Error {
   constructor() { super('request timed out'); }
 }
@@ -159,6 +164,8 @@ export type Lead = {
 };
 
 export type RevealedScanner = {
+  /** The scan. Not from a server that does not take reports yet. */
+  id?: string;
   userId: string;
   name?: string;
   email?: string;
@@ -167,6 +174,9 @@ export type RevealedScanner = {
   eventName?: string;
   scannedAt: string;
 };
+
+/** An older server tells the ids only. */
+export type BlockedPerson = { userId: string; name?: string; blockedAt?: string };
 
 export const api = {
   healthz: () => request<{ status: string; service: string; version: string; time: string }>('/healthz'),
@@ -255,12 +265,19 @@ export const api = {
   // Leads — visitors who used the "request callback" form on a card
   // owner's public web profile (dynolabs.io/c/<slug>).
   leadsList: () => request<Lead[]>('/v1/leads'),
+  leadsDelete: (id: string) =>
+    request<null>(`/v1/leads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  /** Tells the operator about a lead or a connection (the id of the scan). The server keeps
+   *  a copy, and takes the lead out of the Inbox. */
+  report: (kind: 'lead' | 'connection', id?: string) =>
+    request<null>('/v1/reports', { method: 'POST', body: JSON.stringify({ kind, id }) }),
 
   // Connections — scanners who scanned my cards AND opted in to reveal.
   connectionsList: () => request<RevealedScanner[]>('/v1/scans/connections'),
 
   // Block list — owner-side privacy control.
-  blocksList: () => request<{ blocked: string[] }>('/v1/blocks'),
+  blocksList: () => request<{ blocked: string[]; people?: BlockedPerson[] }>('/v1/blocks'),
   blockUser: (userId: string) =>
     request<null>('/v1/blocks', { method: 'POST', body: JSON.stringify({ userId }) }),
   unblockUser: (userId: string) =>

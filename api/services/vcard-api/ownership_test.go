@@ -17,6 +17,7 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/enrich"
 	"github.com/dynolabs-io/api/services/vcard-api/leads"
+	"github.com/dynolabs-io/api/services/vcard-api/reports"
 	"github.com/dynolabs-io/api/services/vcard-api/scans"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
 	"github.com/dynolabs-io/api/services/vcard-api/wallet"
@@ -130,6 +131,7 @@ func setup(t *testing.T) *env {
 	(&auth.Handlers{V: e.v, Users: accounts, Cards: repo, LinkedInKey: assertion.DeriveKey(testSecret)}).Mount(mux)
 	(&leads.Handlers{Repo: leads.NewRepo(db), AuthVerify: auth.UserID}).Mount(mux)
 	(&scans.Handlers{Repo: scans.NewRepo(db), AuthVerify: auth.UserID}).Mount(mux)
+	(&reports.Handlers{Repo: reports.NewRepo(db), AuthVerify: auth.UserID}).Mount(mux)
 	(&enrich.Handlers{LinkedIn: enrich.NewLinkedInClient("", "", ""), AuthVerify: auth.UserID}).Mount(mux)
 	(&wallet.Handlers{Repo: wallet.NewRepo(db), AuthToken: "wallet-token"}).Mount(mux)
 	return e

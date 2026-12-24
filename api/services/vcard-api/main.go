@@ -17,6 +17,7 @@ import (
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
 	"github.com/dynolabs-io/api/services/vcard-api/enrich"
 	"github.com/dynolabs-io/api/services/vcard-api/leads"
+	"github.com/dynolabs-io/api/services/vcard-api/reports"
 	"github.com/dynolabs-io/api/services/vcard-api/scans"
 	"github.com/dynolabs-io/api/services/vcard-api/selftest"
 	"github.com/dynolabs-io/api/services/vcard-api/users"
@@ -58,6 +59,7 @@ func main() {
 	door.open.Store(address == "")
 	var handler http.Handler = mux
 	var photos *cards.PhotoCleaner
+	var reportsRepo *reports.Repo
 	if address != "" {
 		db, err := openDB(address)
 		if err != nil {
@@ -99,6 +101,8 @@ func main() {
 		(&scans.Handlers{Repo: scansRepo, AuthVerify: auth.UserID}).Mount(mux)
 		leadsRepo := leads.NewRepo(db)
 		(&leads.Handlers{Repo: leadsRepo, AuthVerify: auth.UserID}).Mount(mux)
+		reportsRepo = reports.NewRepo(db)
+		(&reports.Handlers{Repo: reportsRepo, AuthVerify: auth.UserID}).Mount(mux)
 		// Apple Wallet web-service. PassBuilder is a passthrough to
 		// pass-signer's /pass/apple endpoint — when iOS Wallet asks for
 		// a refreshed pass we proxy the call.
@@ -124,7 +128,7 @@ func main() {
 			LinkedIn:   enrich.LinkedInFromEnv(),
 			AuthVerify: auth.UserID,
 		}).Mount(mux)
-		slog.Info("postgres + cards + auth + scans + leads + wallet + enrich mounted", "bundle", bundleID)
+		slog.Info("postgres + cards + auth + scans + leads + reports + wallet + enrich mounted", "bundle", bundleID)
 	} else {
 		slog.Warn("DATABASE_URL not set — running without persistence")
 	}
@@ -142,6 +146,7 @@ func main() {
 	go func() {
 		defer close(photosDone)
 		if photos != nil && door.await(ctx) {
+			go reportsRepo.Run(ctx)
 			photos.Run(ctx)
 		}
 	}()

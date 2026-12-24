@@ -2833,6 +2833,189 @@ for (const [what, opened, seen] of [
   test(`Inbox: ${what}`, async () => { assert.deepEqual(await inbox(opened), seen); });
 }
 
+const OLDER = { status: 404, body: '404 page not found' }; // a server that does not know the request
+const saysNo = [['the server fails', refuses(500)], ['no connection', unreachable], ['an older server', () => OLDER]];
+
+/** An Inbox with one person who was met twice, and three callback requests. `change` answers what is
+ *  not a GET, and may take something out of `has`, what the server has. */
+const fullInbox = async (change = () => ({ status: 204 })) => {
+  const has = {
+    leads: ['Eve', 'Mia', 'Zoe'].map(n => ({ id: `lead-${n}`, fromName: n, fromEmail: `${n}@web.example`, message: 'Hi', createdAt: '2026-12-24T10:00:00Z' })),
+    connections: ['s1', 's2'].map((id, i) => ({ id, userId: 'u2', name: 'Bob', email: 'bob@web.example', scannedAt: `2026-12-2${i}T10:00:00Z` })),
+  };
+  const p = await phone({ signedIn: true, server: c => {
+    if (c.method !== 'GET') return change(c, has);
+    if (c.url.endsWith('/v1/leads')) return has.slow?.() ?? { body: [...has.leads] };
+    if (c.url.endsWith('/v1/scans/connections')) return { body: [...has.connections] };
+    return { body: { totalScans: 2, last7Days: 2, last30Days: 2, uniqueUsers: 1 } };
+  } });
+  const screen = await openTab('inbox');
+  const list = () => nodes(screen()).find(n => n.type === 'FlatList').props;
+  const rows = () => [list().ListHeaderComponent, ...list().data.map(item => list().renderItem({ item }))];
+  return {
+    ...p, screen, rows, has,
+    /** Whose rows can be seen. */
+    names: () => rows().flatMap(nodes).flatMap(n => n.props.of ?? []).join(' '),
+    /** Taps "..." of a row, and then these buttons, one in each question. */
+    choose: async (of, ...labels) => {
+      rows().flatMap(nodes).find(n => n.props.of === of).props.onPress();
+      for (const label of labels) await answer(label);
+    },
+    said: () => env.alerts.at(-1).title,
+    changes: () => env.calls.filter(c => c.method !== 'GET').map(c => [c.method, c.url.replace(API, ''), c.body]),
+  };
+};
+
+for (const [what, who, taps, request, left, said] of [
+  ['a person is blocked', 'Bob', ['Block', 'Block'], ['POST', '/v1/blocks', { userId: 'u2' }], 'Eve Mia Zoe', 'Block Bob?'],
+  ['a request is deleted', 'Mia', ['Delete', 'Delete'], ['DELETE', '/v1/leads/lead-Mia', undefined], 'Bob Bob Eve Zoe', 'Delete this request?'],
+  ['a request is reported', 'Mia', ['Report', 'Report'], ['POST', '/v1/reports', { kind: 'lead', id: 'lead-Mia' }], 'Bob Bob Eve Zoe', 'Reported'],
+]) {
+  test(`Inbox: ${what}: asked first, gone at once and for good`, async () => {
+    let done;
+    const i = await fullInbox((c, has) => new Promise(r => { done = () => {
+      has.leads = has.leads.filter(l => left.includes(l.fromName));
+      has.connections = has.connections.filter(() => left.includes('Bob'));
+      r({ status: 204 });
+    }; }));
+    assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+    await i.choose(who, taps[0]);
+    assert.deepEqual(i.changes(), []);
+    assert.equal(env.alerts.at(-1).buttons[0].text, 'Cancel');
+    const over = answer(taps[1]);
+    await quiet();
+    assert.equal(i.names(), left); // before the server has answered
+    done();
+    await over;
+    await quiet();
+    assert.equal(i.names(), left);
+    assert.deepEqual(i.changes(), [request]);
+    assert.equal(i.said(), said);
+  });
+
+  for (const [why, server] of saysNo) {
+    test(`Inbox: ${what}, ${why}: the row is back at its place and the user is told`, async () => {
+      const i = await fullInbox(server);
+      await i.choose(who, ...taps);
+      await quiet();
+      assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+      assert.match(i.said(), /^Could not (block|delete|report)$/);
+    });
+  }
+
+  test(`Inbox: ${what} that is not there any more: gone, no message`, async () => {
+    const i = await fullInbox(refuses(404));
+    i.has.leads = i.has.connections = [];
+    await i.choose(who, ...taps);
+    await quiet();
+    assert.equal(i.names(), '');
+    assert.doesNotMatch(i.said(), /Could not|Reported/);
+  });
+}
+
+test('Inbox: a person is reported: the server gets the scan, the person stays, the user is thanked', async () => {
+  const i = await fullInbox();
+  await i.choose('Bob', 'Report', 'Report');
+  await quiet();
+  assert.deepEqual(i.changes(), [['POST', '/v1/reports', { kind: 'connection', id: 's1' }]]);
+  assert.equal(i.said(), 'Reported');
+  assert.equal(i.names(), 'Bob Bob Eve Mia Zoe');
+});
+
+for (const [why, server] of [...saysNo, ['taken back meanwhile', refuses(404)]]) {
+  test(`Inbox: a person is reported, ${why}: the user is told`, async () => {
+    const i = await fullInbox(server);
+    await i.choose('Bob', 'Report', 'Report');
+    await quiet();
+    assert.equal(i.said(), 'Could not report');
+  });
+}
+
+test('Inbox: an older list that arrives late does not bring a deleted request back', async () => {
+  let late;
+  const i = await fullInbox((c, has) => {
+    has.leads = has.leads.filter(l => !c.url.endsWith(l.id));
+    return { status: 204 };
+  });
+  i.has.slow = () => { const body = [...i.has.leads]; i.has.slow = undefined; return new Promise(r => { late = () => r({ body }); }); };
+  const first = i.choose('Eve', 'Delete', 'Delete');
+  await comes('the list after the first deletion', () => late);
+  await i.choose('Mia', 'Delete', 'Delete');
+  await quiet();
+  late();
+  await first;
+  await quiet();
+  assert.equal(i.names(), 'Bob Bob Zoe');
+});
+
+test('Inbox: what was deleted and blocked stays away, also when the list does not load afterwards', async () => {
+  const i = await fullInbox((c, has) => { has.slow = () => ({ status: 500 }); return { status: 204 }; });
+  await i.choose('Eve', 'Delete', 'Delete');
+  await i.choose('Bob', 'Block', 'Block');
+  assert.equal(i.names(), 'Mia Zoe');
+});
+
+test('Inbox: the session is over when something is deleted: the sign-in page', async () => {
+  const i = await fullInbox(refuses(401));
+  await i.choose('Eve', 'Delete', 'Delete');
+  await quiet();
+  assert.match(text(i.screen()), /Sign in to see your inbox/);
+});
+
+test('Inbox: VoiceOver finds "..." of every row, with the name, outside of what else can be tapped', async () => {
+  const i = await fullInbox();
+  for (const row of i.rows()) {
+    for (const n of nodes(row).filter(n => n.type === 'Pressable')) assert.ok(!nodes(n.props.children).some(k => k.props.of));
+  }
+  const more = i.rows().flatMap(nodes).find(n => n.props.of === 'Mia');
+  const { accessibilityLabel, accessibilityRole } = more.type(more.props).props;
+  assert.deepEqual([accessibilityLabel, accessibilityRole], ['Options for Mia', 'button']);
+});
+
+/** The page of blocked people, reached from the Inbox. */
+const blockedPage = async (blocks, change = () => ({ status: 204 })) => {
+  const server = c => (c.method === 'GET' ? blocks : change(c));
+  await phone({ signedIn: true, server: c => (c.url.endsWith('/v1/blocks') || c.method !== 'GET' ? server(c) : { body: [] }) });
+  nodes((await openTab('inbox'))()).find(n => n.props.accessibilityLabel === 'Blocked people').props.onPress();
+  const screen = mount(require(path.join(ROOT, `app${env.pushed}.tsx`)).default);
+  screen();
+  await quiet();
+  const list = () => nodes(screen()).find(n => n.type === 'FlatList')?.props;
+  return {
+    screen, row: i => text(list().renderItem({ item: list().data[i] })), count: () => list().data.length, list,
+    unblock: async i => { await button(list().renderItem({ item: list().data[i] }), 'Unblock').onPress(); await quiet(); },
+  };
+};
+const BLOCKS = { body: { blocked: ['u2', 'u3'], people: [{ userId: 'u2', name: 'Bob', blockedAt: '2026-12-24T10:00:00Z' }, { userId: 'u3', blockedAt: '2026-12-23T10:00:00Z' }] } };
+
+test('blocked people: names, and Unblock takes one off the list', async () => {
+  const page = await blockedPage(BLOCKS);
+  assert.match(page.row(0), /^BobBlocked on .*2026/);
+  assert.match(page.row(1), /^\(unknown\)Blocked on/);
+  await page.unblock(0);
+  assert.deepEqual(env.calls.filter(c => c.method === 'DELETE').map(c => c.url), [`${API}/v1/blocks/u2`]);
+  assert.equal(page.count(), 1);
+  assert.deepEqual(env.alerts, []);
+});
+
+for (const [why, server] of saysNo) {
+  test(`blocked people: Unblock, ${why}: still on the list, and the user is told`, async () => {
+    const page = await blockedPage(BLOCKS, server);
+    await page.unblock(0);
+    assert.match(page.row(0), /^Bob/);
+    assert.equal(env.alerts.at(-1).title, 'Could not unblock');
+  });
+}
+
+test('blocked people: an older server sends no names, nobody is blocked, the list does not load', async () => {
+  let page = await blockedPage({ body: { blocked: ['u2'] } });
+  assert.equal(page.row(0), '(unknown)Unblock');
+  page = await blockedPage({ body: { blocked: [], people: [] } });
+  assert.match(text(page.list().ListEmptyComponent), /not blocked anybody/);
+  page = await blockedPage({ status: 500 });
+  assert.match(text(page.screen()), /Could not load the list/);
+});
+
 test('error screen: the name in the address of a shared file stays out of the report', async () => {
   await phone();
   const { ErrorBoundary } = require(path.join(ROOT, 'components/ErrorBoundary.tsx'));

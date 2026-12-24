@@ -53,6 +53,7 @@ type Scan struct {
 // RevealedScanner — someone who scanned ONE of the user's cards and
 // opted to reveal their identity. Shown in Inbox > Connections.
 type RevealedScanner struct {
+	ID         string    `json:"id"` // of the scan
 	UserID     string    `json:"userId"`
 	Name       string    `json:"name,omitempty"`
 	Email      string    `json:"email,omitempty"`
@@ -60,6 +61,14 @@ type RevealedScanner struct {
 	PlaceName  string    `json:"placeName,omitempty"`
 	EventName  string    `json:"eventName,omitempty"`
 	ScannedAt  time.Time `json:"scannedAt"`
+}
+
+// Blocked is somebody whom a card owner no longer sees in the Inbox. Name is ""
+// unless they reveal themselves to this owner: the owner may block any id.
+type Blocked struct {
+	UserID    string    `json:"userId"`
+	Name      string    `json:"name,omitempty"`
+	BlockedAt time.Time `json:"blockedAt"`
 }
 
 type Repo struct{ db *sql.DB }
@@ -98,7 +107,7 @@ func (r *Repo) Create(ctx context.Context, userID string, s *Scan) error {
 // aren't blocked. Sorted by most recent scan.
 func (r *Repo) ConnectionsFor(ctx context.Context, ownerUserID string) ([]RevealedScanner, error) {
 	const q = `
-		SELECT u.id, COALESCE(u.name, ''), COALESCE(u.email, ''),
+		SELECT s.id, u.id, COALESCE(u.name, ''), COALESCE(u.email, ''),
 		       s.target_slug, COALESCE(s.place_name, ''), COALESCE(s.event_name, ''),
 		       s.scanned_at
 		FROM scans s
@@ -120,7 +129,7 @@ func (r *Repo) ConnectionsFor(ctx context.Context, ownerUserID string) ([]Reveal
 	var out []RevealedScanner
 	for rows.Next() {
 		var c RevealedScanner
-		if err := rows.Scan(&c.UserID, &c.Name, &c.Email, &c.TargetSlug, &c.PlaceName, &c.EventName, &c.ScannedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Email, &c.TargetSlug, &c.PlaceName, &c.EventName, &c.ScannedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -156,22 +165,27 @@ func (r *Repo) Unblock(ctx context.Context, ownerUserID, blockedUserID string) e
 	return nil
 }
 
-func (r *Repo) ListBlocks(ctx context.Context, ownerUserID string) ([]string, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT blocked_user_id::text FROM blocks WHERE owner_user_id = $1 ORDER BY created_at DESC`,
-		ownerUserID,
-	)
+// ListBlocks returns whom the owner has blocked, the last one first.
+func (r *Repo) ListBlocks(ctx context.Context, ownerUserID string) ([]Blocked, error) {
+	const q = `
+		SELECT b.blocked_user_id, b.created_at, COALESCE((
+			SELECT COALESCE(u.name, u.email) FROM users u
+			WHERE u.id = b.blocked_user_id AND EXISTS (
+				SELECT 1 FROM scans s JOIN cards c ON c.slug = s.target_slug
+				WHERE s.scanner_user_id = u.id AND s.reveal AND c.user_id = $1)), '')
+		FROM blocks b WHERE b.owner_user_id = $1 ORDER BY b.created_at DESC`
+	rows, err := r.db.QueryContext(ctx, q, ownerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("list blocks: %w", err)
 	}
 	defer rows.Close()
-	var out []string
+	out := []Blocked{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var b Blocked
+		if err := rows.Scan(&b.UserID, &b.BlockedAt, &b.Name); err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		out = append(out, b)
 	}
 	return out, rows.Err()
 }
@@ -324,15 +338,16 @@ func (h *Handlers) listBlocks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
-	ids, err := h.Repo.ListBlocks(r.Context(), uid)
+	people, err := h.Repo.ListBlocks(r.Context(), uid)
 	if err != nil {
 		respondErr(w, err)
 		return
 	}
-	if ids == nil {
-		ids = []string{}
+	ids := make([]string, len(people))
+	for i, b := range people {
+		ids[i] = b.UserID
 	}
-	writeJSON(w, http.StatusOK, map[string][]string{"blocked": ids})
+	writeJSON(w, http.StatusOK, map[string]any{"blocked": ids, "people": people})
 }
 
 func (h *Handlers) block(w http.ResponseWriter, r *http.Request) {

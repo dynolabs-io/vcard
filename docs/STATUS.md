@@ -14,7 +14,7 @@
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
 | Photo CDN | `photo-cdn` over the SeaweedFS bucket `vcard-photos` | Running again since 2026-12-24. It was down since 2026-10-22, because the image of the old store (MinIO) was withdrawn. All 14 photos of the old store were copied and compared |
 | Public web profile | `web-profile` (SSR) at `dynolabs.io/c/<slug>` | Shipped |
-| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped |
+| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped. Block, Delete and Report in the app, with `/v1/reports`: in the code since 2026-12-24, not yet rolled out |
 | Wallet web-service for push-updates | `vcard-api /v1/wallet/*` | Shipped (relies on pass-signer .p12) |
 | iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | `simulator` ran green on `9c18209` (2026-12-24), `release` has not run since the split. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |

@@ -2,24 +2,36 @@
 //
 // Three sections:
 //   • Reach       — totalScans, last7Days, last30Days, uniqueUsers
-//   • Connections — coming in a follow-up (mutual reveal flow)
+//   • Connections — people who scanned a card and chose "Reveal me"
 //   • Leads       — people who used the "request callback" form on
 //                   your public web profile dynolabs.io/c/<slug>
+//
+// Every connection and lead has a "..." button: block, delete, report.
 //
 // All require sign-in (the server can only attribute reach/leads to
 // a user via their card's user_id). Anonymous users see a sign-in CTA.
 
 import * as Linking from 'expo-linking';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
-  FlatList, Pressable, StyleSheet, Text, View,
+  Alert, FlatList, Pressable, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
-import { api, type InboxSummary, type Lead, type ReachStats, type RevealedScanner } from '@/lib/api';
+import { useTakeOut } from '@/hooks/use-take-out';
+import { api, isGone, type InboxSummary, type Lead, type ReachStats, type RevealedScanner } from '@/lib/api';
 import { getAuthSnapshot } from '@/lib/auth';
 import { listCards } from '@/lib/storage';
+
+const nameOf = (c: RevealedScanner) => c.name || c.email || '(unknown)';
+const senderOf = (l: Lead) => l.fromName || l.fromEmail || l.fromPhone || '(anonymous)';
+
+const CANCEL = { text: 'Cancel', style: 'cancel' } as const;
+/** Asks first, then does it. */
+const ask = (title: string, text: string, button: string, onPress: () => void) =>
+  Alert.alert(title, text, [CANCEL, { text: button, style: 'destructive', onPress }]);
+const sayReported = () => Alert.alert('Reported', 'Thank you. We look into every report.');
 
 export default function InboxScreen() {
   const router = useRouter();
@@ -28,34 +40,72 @@ export default function InboxScreen() {
   const [connections, setConnections] = useState<RevealedScanner[]>([]);
   const [reach, setReach] = useState<ReachStats['totals'] | null>(null);
   const [signedIn, setSignedIn] = useState(getAuthSnapshot().signedIn);
+  const { isIn, takeOut } = useTakeOut();
 
-  useFocusEffect(useCallback(() => {
-    let cancelled = false;
+  const latest = useRef(0);
+  const load = useCallback(async () => {
+    const mine = ++latest.current;
     setSignedIn(getAuthSnapshot().signedIn);
     if (!getAuthSnapshot().signedIn) {
       setSummary(null);
       setLeads([]);
       setConnections([]);
       setReach(null);
-      return () => {};
+      return;
     }
-    (async () => {
-      try {
-        const [s, l, c, r] = await Promise.all([
-          api.scansInbox(),
-          api.leadsList(),
-          api.connectionsList(),
-          reachOfAllCards(),
-        ]);
-        if (cancelled) return;
-        setSummary(s);
-        setLeads(l);
-        setConnections(c);
-        setReach(r);
-      } catch { /* offline ok */ }
-    })();
-    return () => { cancelled = true; };
-  }, []));
+    try {
+      const [s, l, c, r] = await Promise.all([
+        api.scansInbox(),
+        api.leadsList(),
+        api.connectionsList(),
+        reachOfAllCards(),
+      ]);
+      if (mine !== latest.current) return;
+      setSummary(s);
+      setLeads(l);
+      setConnections(c);
+      setReach(r);
+    } catch { /* offline ok */ }
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    load();
+    return () => { latest.current++; };
+  }, [load]));
+
+  // After each of these the Inbox is loaded again: an answer that was on its way may
+  // still have the row, and the session may be over.
+  const block = (c: RevealedScanner) => takeOut(c.userId, () => api.blockUser(c.userId),
+    () => setConnections(all => all.filter(x => x.userId !== c.userId)), 'Could not block').then(load);
+
+  const dropLead = (l: Lead, how: () => Promise<unknown>, failed: string) => takeOut(l.id, how,
+    () => setLeads(all => all.filter(x => x.id !== l.id)), failed).then(load);
+
+  const reportConnection = (c: RevealedScanner) => api.report('connection', c.id).then(sayReported,
+    e => Alert.alert('Could not report', isGone(e) ? 'This entry is not there any more.' : 'Please try again later.')).then(load);
+
+  const connectionOptions = (c: RevealedScanner) => Alert.alert(nameOf(c), undefined, [
+    { text: 'Block', style: 'destructive', onPress: () => ask(
+      `Block ${nameOf(c)}?`,
+      'You no longer see them under Connections, also if they scan a card of yours again. They are not told. You can unblock them at the top of the Inbox. The callback form on your public profile stays open to everybody.',
+      'Block', () => block(c)) },
+    { text: 'Report', style: 'destructive', onPress: () => ask(
+      `Report ${nameOf(c)}?`,
+      'We get a copy of their name and email, and of the place, event and time you see here. They are not told. To no longer see them, block them.',
+      'Report', () => reportConnection(c)) },
+    CANCEL,
+  ]);
+
+  const leadOptions = (l: Lead) => Alert.alert(senderOf(l), undefined, [
+    { text: 'Delete', style: 'destructive', onPress: () => ask(
+      'Delete this request?', 'This cannot be undone.',
+      'Delete', () => dropLead(l, () => api.leadsDelete(l.id), 'Could not delete')) },
+    { text: 'Report', style: 'destructive', onPress: () => ask(
+      'Report this request?',
+      'We get a copy of it: name, email, phone, message and time. The sender is not told. The request is deleted from your Inbox. This cannot be undone.',
+      'Report', () => dropLead(l, () => api.report('lead', l.id).then(sayReported), 'Could not report')) },
+    CANCEL,
+  ]);
 
   if (!signedIn) {
     return (
@@ -83,11 +133,25 @@ export default function InboxScreen() {
 
   // Somebody who opens the card with the phone camera is in `reach` only.
   const opened = reach ? reach.profile + reach.vcf + reach.pkpass : 0;
-  const empty = !summary || (summary.totalScans === 0 && opened === 0 && leads.length === 0 && connections.length === 0);
+  const shownLeads = leads.filter(l => isIn(l.id));
+  const shownConnections = connections.filter(c => isIn(c.userId));
+  const empty = !summary || (summary.totalScans === 0 && opened === 0 && shownLeads.length === 0 && shownConnections.length === 0);
 
   return (
     <SafeAreaView style={styles.root}>
-      <View style={styles.header}><Text style={styles.title}>Inbox</Text></View>
+      <View style={styles.header}>
+        <Text style={styles.title}>Inbox</Text>
+        <Pressable
+          style={styles.blockedBtn}
+          onPress={() => router.push('/blocked')}
+          accessibilityLabel="Blocked people"
+          accessibilityRole="button"
+          testID="inbox-blocked"
+        >
+          <SymbolView name="person.crop.circle.badge.xmark" tintColor="#0A66C2"
+            resizeMode="scaleAspectFit" style={{ width: 22, height: 22 }} weight="semibold" />
+        </Pressable>
+      </View>
       {empty ? (
         <View style={styles.empty}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
@@ -99,7 +163,7 @@ export default function InboxScreen() {
         </View>
       ) : (
         <FlatList
-          data={leads}
+          data={shownLeads}
           keyExtractor={l => l.id}
           contentContainerStyle={{ paddingBottom: 24 }}
           ListHeaderComponent={
@@ -122,23 +186,26 @@ export default function InboxScreen() {
                     </View>
                   </>
                 )}
-                {connections.length > 0 && (
+                {shownConnections.length > 0 && (
                   <>
                     <Text style={[styles.sectionTitle, { marginTop: 16 }]}>CONNECTIONS</Text>
-                    {connections.map(c => (
+                    {shownConnections.map(c => (
                       <View key={c.userId + c.scannedAt} style={styles.connectionRow}>
-                        <Text style={styles.connName}>{c.name || c.email || '(unknown)'}</Text>
-                        <Text style={styles.connMeta}>
-                          {c.placeName ? `📍 ${c.placeName} · ` : ''}
-                          {c.eventName ? `📅 ${c.eventName} · ` : ''}
-                          {new Date(c.scannedAt).toLocaleString()}
-                        </Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.connName}>{nameOf(c)}</Text>
+                          <Text style={styles.connMeta}>
+                            {c.placeName ? `📍 ${c.placeName} · ` : ''}
+                            {c.eventName ? `📅 ${c.eventName} · ` : ''}
+                            {new Date(c.scannedAt).toLocaleString()}
+                          </Text>
+                        </View>
+                        <OptionsButton of={nameOf(c)} onPress={() => connectionOptions(c)} />
                       </View>
                     ))}
                   </>
                 )}
                 <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LEADS</Text>
-                {leads.length === 0 && (
+                {shownLeads.length === 0 && (
                   <Text style={styles.smallHint}>
                     No callback requests yet. Share your dynolabs.io/c/{'<slug>'}
                     link — visitors can use the {'"request callback"'} form there.
@@ -148,30 +215,31 @@ export default function InboxScreen() {
             ) : null
           }
           renderItem={({ item }) => (
-            <Pressable
-              style={styles.leadRow}
-              onPress={() => {
-                if (item.fromEmail) {
-                  Linking.openURL(`mailto:${item.fromEmail}`).catch(() => {});
-                } else if (item.fromPhone) {
-                  Linking.openURL(`tel:${item.fromPhone}`).catch(() => {});
-                }
-              }}
-            >
-              <Text style={styles.leadName}>
-                {item.fromName || item.fromEmail || item.fromPhone || '(anonymous)'}
-              </Text>
-              {item.message ? (
-                <Text style={styles.leadMessage} numberOfLines={3}>{item.message}</Text>
-              ) : null}
-              <View style={styles.leadMeta}>
-                {item.fromEmail ? <Text style={styles.leadMetaText}>✉️ {item.fromEmail}</Text> : null}
-                {item.fromPhone ? <Text style={styles.leadMetaText}>📞 {item.fromPhone}</Text> : null}
-                <Text style={styles.leadMetaText}>
-                  {new Date(item.createdAt).toLocaleString()}
-                </Text>
-              </View>
-            </Pressable>
+            <View style={styles.leadRow}>
+              <Pressable
+                style={{ flex: 1 }}
+                onPress={() => {
+                  if (item.fromEmail) {
+                    Linking.openURL(`mailto:${item.fromEmail}`).catch(() => {});
+                  } else if (item.fromPhone) {
+                    Linking.openURL(`tel:${item.fromPhone}`).catch(() => {});
+                  }
+                }}
+              >
+                <Text style={styles.leadName}>{senderOf(item)}</Text>
+                {item.message ? (
+                  <Text style={styles.leadMessage} numberOfLines={3}>{item.message}</Text>
+                ) : null}
+                <View style={styles.leadMeta}>
+                  {item.fromEmail ? <Text style={styles.leadMetaText}>✉️ {item.fromEmail}</Text> : null}
+                  {item.fromPhone ? <Text style={styles.leadMetaText}>📞 {item.fromPhone}</Text> : null}
+                  <Text style={styles.leadMetaText}>
+                    {new Date(item.createdAt).toLocaleString()}
+                  </Text>
+                </View>
+              </Pressable>
+              <OptionsButton of={senderOf(item)} onPress={() => leadOptions(item)} />
+            </View>
           )}
         />
       )}
@@ -188,6 +256,16 @@ async function reachOfAllCards(): Promise<ReachStats['totals']> {
   return { profile: sum('profile'), vcf: sum('vcf'), pkpass: sum('pkpass') };
 }
 
+/** The "..." of a row. It stands beside what can be tapped and never inside: VoiceOver would not find it there. */
+function OptionsButton({ of, onPress }: { of: string; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} style={styles.options} accessibilityLabel={`Options for ${of}`} accessibilityRole="button">
+      <SymbolView name="ellipsis" tintColor="rgba(60,60,67,0.6)"
+        resizeMode="scaleAspectFit" style={{ width: 20, height: 20 }} />
+    </Pressable>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: number }) {
   return (
     <View style={styles.stat}>
@@ -199,8 +277,9 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  header: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
+  blockedBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
   emptyTitle: { fontSize: 22, fontWeight: '600' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
@@ -213,12 +292,13 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 28, fontWeight: '700', color: '#0A66C2' },
   statLabel: { fontSize: 12, opacity: 0.7, marginTop: 4 },
   smallHint: { fontSize: 13, opacity: 0.6, lineHeight: 19, marginBottom: 12 },
-  leadRow: { marginHorizontal: 20, marginBottom: 10, padding: 14, borderRadius: 14, backgroundColor: 'rgba(127,127,127,0.08)' },
+  options: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  leadRow: { flexDirection: 'row', marginHorizontal: 20, marginBottom: 10, padding: 14, paddingRight: 4, borderRadius: 14, backgroundColor: 'rgba(127,127,127,0.08)' },
   leadName: { fontSize: 16, fontWeight: '600' },
   leadMessage: { fontSize: 13, opacity: 0.8, marginTop: 4, lineHeight: 18 },
   leadMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   leadMetaText: { fontSize: 11, color: 'rgba(60,60,67,0.55)' },
-  connectionRow: { paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(127,127,127,0.2)' },
+  connectionRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(127,127,127,0.2)' },
   connName: { fontSize: 14, fontWeight: '500' },
   connMeta: { fontSize: 11, color: 'rgba(60,60,67,0.55)', marginTop: 2 },
 });

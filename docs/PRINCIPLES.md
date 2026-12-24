@@ -7,7 +7,7 @@
 UI must read like Apple Contacts:
 
 - **Icons**: `SymbolView` from `expo-symbols` only. No emoji icons in chrome.
-- **Destructive actions**: only inside Edit forms — never on list rows.
+- **Destructive actions**: only inside Edit forms — never on list rows. The Inbox has no edit form: there they are behind the "..." button of a row, with a question first.
 - **Color**: surface neutrals; the only brand color is in the wallet strip + accent dots.
 - **Layout**: spacious, single-column lists, large tap targets.
 
