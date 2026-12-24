@@ -3658,19 +3658,13 @@ test('an existing device id stays, and travels in the header only', async () => 
   assert.equal(env.calls[0].url, `${API}/v1/cards`);
 });
 
-// ── What a prebuild writes for iOS ───────────────────────────────────
+// ── What iOS shows when the app asks ─────────────────────────────────
 
 /** Info.plist as a prebuild writes it, with what the packages add. */
 const infoPlist = way => JSON.parse(execFileSync(
   process.execPath, [path.join(ROOT, 'node_modules/expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
   { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way }, encoding: 'utf8' },
 )).ios.infoPlist;
-
-// Most texts have no colour of their own, and React Native writes those in black. In dark mode the pages
-// behind them are nearly black. A `dark` block of expo-splash-screen would set this back to Automatic.
-test('the app is light, also on an iPhone in dark mode', () => {
-  assert.equal(infoPlist('team').UIUserInterfaceStyle, 'Light');
-});
 
 const ASKED = [
   'NSCalendarsFullAccessUsageDescription', 'NSCalendarsUsageDescription', 'NSCameraUsageDescription',
@@ -3691,3 +3685,11 @@ for (const way of ['team', 'own-account']) {
     for (const [key, text] of texts) assert.doesNotMatch(text, /^Allow |PRODUCT_NAME/, key);
   });
 }
+
+// ── Dark mode ────────────────────────────────────────────────────────
+
+// Most texts have no colour of their own, and React Native writes those in black. In dark mode the pages
+// behind them are nearly black. A `dark` block of expo-splash-screen would set this back to Automatic.
+test('the app is light, also on an iPhone in dark mode', () => {
+  assert.equal(infoPlist('team').UIUserInterfaceStyle, 'Light');
+});
