@@ -14,6 +14,14 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/ios-archive.yml'
+  # The counterpart of an archive of ios-archive-iogrid.yml: the same commit and install-way.
+  workflow_dispatch:
+    inputs:
+      install-way:
+        description: Who signs it, see docs/RUNBOOKS.md
+        type: choice
+        options: [team, own-account]
+        default: team
 
 permissions:
   contents: read
@@ -33,6 +41,8 @@ jobs:
           # The one of ios-archive-iogrid.yml: with the same tools two archives can be compared.
           xcode-version: '26.5'
       - run: ./scripts/ios-build.sh
+        env:
+          INSTALL_WAY: ${{ inputs.install-way || 'team' }}
       - name: Show what is in it
         run: |
           plutil -p build/App.entitlements
@@ -41,7 +51,7 @@ jobs:
       # To compare one from a Mac of ioGrid with: docs/RUNBOOKS.md, "Mobile build / release".
       - uses: actions/upload-artifact@v6
         with:
-          name: unsigned-archive-github
+          name: unsigned-archive-github-${{ inputs.install-way || 'team' }}
           path: |
             build/App.xcarchive.zip
             build/App.entitlements
