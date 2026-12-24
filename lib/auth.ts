@@ -8,6 +8,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Alert } from 'react-native';
 import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
+import { mustBeReadable } from './disk';
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
@@ -180,6 +181,8 @@ export async function signInWithApple(): Promise<SignInResult | null> {
     : undefined;
   const auth = await api.appleSignIn(idToken, name, credential.email || undefined);
 
+  const local = await listLocal();
+  mustBeReadable(); // or nobody would hear that a card differs from the one on the server
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -187,7 +190,6 @@ export async function signInWithApple(): Promise<SignInResult | null> {
   notify();
 
   // Run claim + merge.
-  const local = await listLocal();
   const did = await getDeviceId();
   const r = await api.claim(did, []);
   const userCards = r.userCards || [];
@@ -255,6 +257,8 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   if (!li.profile.assertion) throw new Error('LinkedIn sign in is unavailable right now');
   const auth = await api.linkedInSignIn(li.profile.assertion);
 
+  const local = await listLocal();
+  mustBeReadable(); // or nobody would hear that a card differs from the one on the server
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
   await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
   cachedToken = auth.token;
@@ -264,7 +268,6 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   // Claim + merge — same flow as Apple. Note: server may return nil
   // slices as JSON null when claimed/resolved/userCards are empty —
   // coalesce defensively or `.length` blows up.
-  const local = await listLocal();
   const did = await getDeviceId();
   const r = await api.claim(did, []);
   const userCards = r.userCards || [];
@@ -297,6 +300,7 @@ async function holdBack(): Promise<void> {
   for (const { id } of await listLocal()) {
     await changeCard(id, c => (c.slug || c.refused ? undefined : { ...c, refused: 'You asked us to delete the account it was made in.' }));
   }
+  mustBeReadable(); // or there are cards that it did not see
 }
 
 export async function signOut(): Promise<void> {
@@ -351,12 +355,18 @@ async function askForDeletion(): Promise<void> {
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
-  for (const c of await inTurn(listLocal)) { // with the card that is being stored
-    // No slug: made in this account but never sent. Kept, it would be sent later.
-    if (c.userId || !c.slug) await deleteLocal(c.id);
+  try {
+    for (const c of await inTurn(listLocal)) { // with the card that is being stored
+      // No slug: made in this account but never sent. Kept, it would be sent later.
+      if (c.userId || !c.slug) await deleteLocal(c.id);
+    }
+    await clearScans();
+    await signOut();
+  } catch (e) {
+    // Something is still here. The next start hears from the server that the account is gone, and ends up here again.
+    await setDeletionOpen(true).catch(() => {});
+    throw e;
   }
-  await clearScans();
-  await signOut();
 }
 
 /** Take the server's card, but not over an edit of the same card that the server has not

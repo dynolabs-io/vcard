@@ -5,6 +5,7 @@
 import { api, ApiError, boot } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
+import { mustBeReadable } from './disk';
 import { uploadPhoto } from './photo';
 import { changeCard, getCard, listCards as listLocal, saveCard as saveLocal, deleteCard as deleteLocal } from './storage';
 import { postCrash } from './telemetry';
@@ -182,6 +183,7 @@ export async function updateCardSynced(edited: Card, opened: Card): Promise<stri
   }
 
   const stored = await getCard(next.id);
+  mustBeReadable(); // it says what else has to go along
   const changed: typeof PICTURES[number][0][] = [];
   const files: Partial<Card> = {}; // pictures to upload once the edit is saved
   for (const [field] of PICTURES) {

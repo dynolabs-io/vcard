@@ -39,7 +39,7 @@ export default function ScannedScreen() {
         // Check iOS Contacts for Dynolabs cards that need updating.
         checkContactsBanner(),
       ]);
-    })();
+    })().catch(() => {}); // if the phone cannot read its storage, lib/disk.ts has said so
     return () => { cancelled = true; };
   }, []));
 
