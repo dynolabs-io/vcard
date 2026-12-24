@@ -1,12 +1,12 @@
 # Status
 
-> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-12-24**.
+> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-12-25**.
 
 ## Built and running
 
 | Surface | Where it runs | State |
 |---|---|---|
-| Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build of 2026-05-23 | Shipped. The changes of 2026-12-23 are in the code, not yet in a build |
+| Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build of 2026-05-23 | Shipped. Everything since 2026-12-23 is in the code and not yet in a build: among it the app's own icon and start picture, always light, true permission texts, the page that joins the cards of two phones |
 | Apple Sign-In | `vcard-api /v1/auth/apple` | **Never worked before the change of 2026-12-23**: the server accepted only ES256, Apple signs with RS256. The repaired server runs since 2026-12-24, not yet walked on a device |
 | LinkedIn OAuth sign-in | `linkedin-oauth` + `vcard-api /v1/auth/linkedin` | Server-side code exchange; `vcard-api` accepts only an assertion signed by `linkedin-oauth`, never a `sub` from the app. Not yet walked since the change of 2026-12-23 |
 | LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Shipped at `9eaf9a2`; worked end-to-end on 2026-05-24. It depends on a live iogrid provider |
@@ -14,21 +14,21 @@
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
 | Photo CDN | `photo-cdn` over the SeaweedFS bucket `vcard-photos` | Running again since 2026-12-24. It was down since 2026-10-22, because the image of the old store (MinIO) was withdrawn. All 14 photos of the old store were copied and compared |
 | Public web profile | `web-profile` (SSR) at `dynolabs.io/c/<slug>` | Shipped |
-| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped. Block, Delete and Report in the app, with `/v1/reports`: in the code since 2026-12-24, not yet rolled out. Offensive entries are covered until "Show": in the code since 2026-12-25, not yet rolled out |
+| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped. `/v1/reports` and deleting a call-back request run on the server since 2026-12-25; Block, Delete and Report in the app are in the code, not yet in a build. The mark for offensive entries, which the app covers until "Show", is in the code since 2026-12-25 |
 | Wallet web-service for push-updates | `vcard-api /v1/wallet/*` | Shipped (relies on pass-signer .p12) |
-| iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | `simulator` ran green on `9c18209` (2026-12-24), `release` has not run since the split. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
+| iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | The same walk also runs on a Mac of ioGrid (`ios-simulator-iogrid.yml`, by hand), green on `0e8b545` (2026-12-24). `release` has not run since the split. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |
 | iogrid Secret skeleton (shape contract, empty values) | `api/deploy/iogrid-proxy-creds.example.yaml` | Shipped at `a38edd6` (PR #3) |
 
 ## Open blockers — before a public launch
 
-As of 2026-12-24. Closed on that day: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, and the services run `672fa7c` (`vcard-api`) and `a5bcc37`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
+As of 2026-12-25. Closed the day before: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, Since 2026-12-25 `vcard-api` and `pass-signer` run `236fca3`, the other three `a5bcc37`, which is the same code for them. `scripts/live_checks.py` passed all 31 checks from outside after that rollout.
 
 | # | What | Who |
 |---|---|---|
 | 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's live one there, with its private key: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". No app of the team can be released before. | Whoever holds its private key |
 | 4 | Start the iOS release by hand, after row 3. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
-| 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
+| 5 | The privacy policy and the support page are written (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for the mail address people can write to. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Platform (mailbox) |
 | 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
 | 7 | The nightly dumps lie on the same machine as the database, and the photos have no copy. A place outside that machine is not decided yet. | Platform |
 
