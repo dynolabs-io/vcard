@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
+import { getAuthSnapshot } from '@/lib/auth';
 import { createScan, OFFLINE_NAME, knownTags } from '@/lib/scans';
 import { createContactFromCard } from '@/lib/iosContacts';
 
@@ -41,6 +42,7 @@ export default function ScanSaveScreen() {
   }>();
 
   const offline = params.name === OFFLINE_NAME;
+  const { signedIn } = getAuthSnapshot();
   const [notes, setNotes] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
@@ -190,7 +192,7 @@ export default function ScanSaveScreen() {
             <TextInput
               value={notes}
               onChangeText={setNotes}
-              placeholder="Met at the OpenAI booth, follow up about Series A"
+              placeholder="Met at the trade fair, send the price list next week"
               multiline
               style={styles.notesInput}
               placeholderTextColor="rgba(60,60,67,0.4)"
@@ -261,15 +263,24 @@ export default function ScanSaveScreen() {
               </View>
               <Switch value={saveToContacts} onValueChange={setSaveToContacts} disabled={offline} />
             </View>
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowLabel}>Reveal me to {(!offline && params.name) || 'this contact'}</Text>
-                <Text style={styles.rowHint}>
-                  Default: anonymous. Turn on so they see you in their Inbox.
-                </Text>
+            {/* A code without the link of a card has no owner who could be told. What the owner gets: ConnectionsFor in vcard-api. */}
+            {params.slug ? (
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowLabel}>Reveal me to {(!offline && params.name) || 'this contact'}</Text>
+                  <Text style={styles.rowHint}>
+                    On: the owner of this card sees in their Inbox your name and e-mail address, when you scanned the
+                    card, and the place and the event shown above.{signedIn ? '' : ' You are not signed in, so they see it once you sign in.'}
+                  </Text>
+                  <Text style={styles.rowHint}>Off: they see only that somebody scanned it.</Text>
+                  <Text style={styles.rowHint}>
+                    This is for this scan only. Earlier scans stay as you saved them. To take it back, delete this
+                    contact{signedIn ? ' while you are online and signed in' : ''}.
+                  </Text>
+                </View>
+                <Switch value={reveal} onValueChange={setReveal} />
               </View>
-              <Switch value={reveal} onValueChange={setReveal} />
-            </View>
+            ) : null}
           </View>
 
           <Pressable onPress={onSave} disabled={saving} style={[styles.saveBtn, saving && styles.saveBtnDisabled]}>

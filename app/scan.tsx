@@ -9,9 +9,10 @@
 
 import { Stack, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import { api, slugIn } from '@/lib/api';
 import { OFFLINE_NAME } from '@/lib/scans';
@@ -45,7 +46,7 @@ function parseVCard(text: string): Partial<Card> {
 
 export default function ScanScreen() {
   const router = useRouter();
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const lastData = useRef<string>('');
 
@@ -54,6 +55,12 @@ export default function ScanScreen() {
       requestPermission();
     }
   }, [permission, requestPermission]);
+
+  // Back from the Settings, where the camera may have been switched on.
+  useEffect(() => {
+    const app = AppState.addEventListener('change', state => { if (state === 'active') getPermission().catch(() => {}); });
+    return () => app.remove();
+  }, [getPermission]);
 
   const onBarcode = async (r: BarcodeScanningResult) => {
     if (scanned) return;
@@ -104,18 +111,24 @@ export default function ScanScreen() {
     return <SafeAreaView style={styles.root} />;
   }
   if (!permission.granted) {
+    // iOS asks once. After a "no" only the Settings can change it.
+    const refused = !permission.canAskAgain;
+    const openSettings = () => Linking.openSettings()
+      .catch(() => Alert.alert('Could not open Settings', 'Open the Settings app, find Dynolabs vCard there and turn on Camera.'));
     return (
       <SafeAreaView style={styles.root}>
         <Stack.Screen options={{ title: 'Scan card' }} />
         <View style={styles.permPrompt}>
           <SymbolView name="qrcode.viewfinder" tintColor="#0A66C2"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.permTitle}>Camera access required</Text>
+          <Text style={styles.permTitle}>{refused ? 'The camera is off' : 'Scan a card'}</Text>
           <Text style={styles.permBody}>
-            Allow camera to scan Dynolabs cards into your rolodex.
+            {refused
+              ? 'To scan the QR code of a card, turn on Camera for this app in Settings.'
+              : 'The app reads the QR code of a Dynolabs card with the camera.'}
           </Text>
-          <Pressable onPress={requestPermission} style={styles.cta}>
-            <Text style={styles.ctaText}>Allow camera</Text>
+          <Pressable onPress={refused ? openSettings : requestPermission} accessibilityRole="button" style={styles.cta}>
+            <Text style={styles.ctaText}>{refused ? 'Open Settings' : 'Continue'}</Text>
           </Pressable>
         </View>
       </SafeAreaView>

@@ -7,15 +7,17 @@
 import * as SecureStore from 'expo-secure-store';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Alert } from 'react-native';
-import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User } from './api';
+import { api, ApiError, setAuthTokenProvider, type AuthResponse, type ConflictResolution, type User } from './api';
 import { config } from './config';
 import { getDeviceId } from './device';
-import { mustBeReadable } from './disk';
+import { mustBeReadable, UnreadableError } from './disk';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, listScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
 import { changeCard, deleteCard as deleteLocal, inTurn, listCards as listLocal, saveCard as saveLocal } from './storage';
+import { refusal, sameDetails } from './sync';
 import type { Card } from './types';
 
+const PICTURES = ['photoUrl', 'brandLogoUrl'] as const;
 const TOKEN_KEY = 'dynolabs.session.token';
 const USER_KEY  = 'dynolabs.session.user';
 const DELETION_KEY = 'dynolabs.session.deletion';
@@ -143,30 +145,18 @@ export async function isAppleSignInAvailable(): Promise<boolean> {
   catch { return false; }
 }
 
-/** Conflict pair surfaced to the user for resolution. The merge sheet
- *  iterates over these and emits a ConflictResolution per row. */
+/** A card of this phone and one of the account that have the same link and are not the same card: the phone's
+ *  is not on the server. `local` is the phone's version as it would become the account's: a picture that is
+ *  missing here, and that nobody removed here, is the account's. */
 export type MergeConflict = {
   slug: string;
   local: Card;
   remote: Card;
 };
 
-/** Result of signInWithApple — caller routes the user to the merge
- *  sheet if conflicts.length > 0, otherwise just shows a brief toast. */
-export type SignInResult = {
-  user: User;
-  /** Local cards that got attached to the user without conflict. */
-  attachedCount: number;
-  /** Server cards downloaded into local storage (different ids than
-   *  any local card we had). */
-  downloadedCount: number;
-  /** Slug collisions where local and remote diverge — user must pick. */
-  conflicts: MergeConflict[];
-};
-
-/** Drive the full SIWA → claim → sync flow. Returns the merge work the
- *  caller still has to do (conflicts), or null if the user cancelled. */
-export async function signInWithApple(): Promise<SignInResult | null> {
+/** Drive the full SIWA → claim → sync flow. Returns what the user still has to
+ *  choose: the caller leads to app/merge.tsx. Nothing if the user cancelled. */
+export async function signInWithApple(): Promise<MergeConflict[]> {
   let credential;
   try {
     credential = await AppleAuthentication.signInAsync({
@@ -179,7 +169,7 @@ export async function signInWithApple(): Promise<SignInResult | null> {
     // User cancel or system rejection — silently bail.
     const msg = (e as { message?: string })?.message || '';
     if ((e as { code?: string })?.code === 'ERR_REQUEST_CANCELED' || msg.includes('canceled')) {
-      return null;
+      return [];
     }
     throw e;
   }
@@ -192,86 +182,24 @@ export async function signInWithApple(): Promise<SignInResult | null> {
   const name = credential.fullName
     ? [credential.fullName.givenName, credential.fullName.familyName].filter(Boolean).join(' ')
     : undefined;
-  const auth = await api.appleSignIn(idToken, name, credential.email || undefined);
-
-  const local = await listLocal();
-  mustBeReadable(); // or nobody would hear that a card differs from the one on the server
-  await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
-  await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
-  await SecureStore.setItemAsync(USER_KEY, JSON.stringify(auth.user));
-  cachedToken = auth.token;
-  cachedUser = auth.user;
-  notify();
-
-  // Run claim + merge.
-  const did = await getDeviceId();
-  const r = await api.claim(did, []);
-  const userCards = r.userCards || [];
-  const claimed = r.claimed || [];
-
-  const conflicts: MergeConflict[] = [];
-  const downloads: Card[] = [];
-
-  for (const remote of userCards) {
-    if (!remote.slug) continue;
-    const matchingLocal = local.find(l => l.slug === remote.slug);
-    if (!matchingLocal) {
-      downloads.push(remote);
-      continue;
-    }
-    if (matchingLocal.id === remote.id) {
-      await saveRemote(remote);
-      continue;
-    }
-    if (cardsEqual(matchingLocal, remote)) {
-      await saveRemote(remote);
-      continue;
-    }
-    conflicts.push({ slug: remote.slug, local: matchingLocal, remote });
-  }
-
-  for (const d of downloads) await saveRemote(d);
-
-  try { await pushLocalScans(); } catch {}
-  try { await pullServerScans(); } catch {}
-
-  return {
-    user: auth.user,
-    attachedCount: claimed.length,
-    downloadedCount: downloads.length,
-    conflicts,
-  };
+  return enter(await api.appleSignIn(idToken, name, credential.email || undefined));
 }
 
-/** Apply user's per-conflict choices: ship to server, persist locally. */
-export async function applyMergeResolutions(resolutions: ConflictResolution[]): Promise<void> {
-  const did = await getDeviceId();
-  const r = await api.claim(did, resolutions);
-  // Where this phone's version was chosen, that is now the card.
-  const mine = new Set(resolutions.filter(x => x.winner === 'local').map(x => x.slug));
-  for (const c of (r.userCards || [])) {
-    if (!cachedToken || accountDeleted(cachedToken)) break; // the account may be gone since the server was asked
-    await (mine.has(c.slug ?? '') ? saveLocal(c) : saveRemote(c));
-  }
-  // For "both" winners the server has a NEW slug; the old local card
-  // (still in storage) is left alone — it stays as an anonymous backup.
-  // The new slugged card from r.resolved is already in r.userCards.
-  notify();
-}
-
-/** Sign in via LinkedIn — mirrors signInWithApple. Runs the OAuth flow,
- *  posts the profile to /v1/auth/linkedin to obtain a session token,
- *  persists token + user, runs claim/merge like Apple flow. */
-export async function signInWithLinkedIn(): Promise<SignInResult | null> {
+/** Sign in via LinkedIn, the same way: runs the OAuth flow and posts the
+ *  profile to /v1/auth/linkedin to obtain a session token. */
+export async function signInWithLinkedIn(): Promise<MergeConflict[]> {
   const li = await connectLinkedIn();
   if (!li.ok) {
-    if (li.reason === 'cancel') return null;
+    if (li.reason === 'cancel') return [];
     throw new Error(li.message || 'LinkedIn sign in failed');
   }
   if (!li.profile.assertion) throw new Error('LinkedIn sign in is unavailable right now');
-  const auth = await api.linkedInSignIn(li.profile.assertion);
+  return enter(await api.linkedInSignIn(li.profile.assertion));
+}
 
-  const local = await listLocal();
+/** Keep the session, attach the cards of this phone to the account and bring the account's here. */
+async function enter(auth: AuthResponse): Promise<MergeConflict[]> {
+  await listLocal();
   mustBeReadable(); // or nobody would hear that a card differs from the one on the server
   await setDeletionOpen(false).catch(() => {}); // a mark that stayed behind would be this session's
   await SecureStore.setItemAsync(TOKEN_KEY, auth.token);
@@ -280,33 +208,79 @@ export async function signInWithLinkedIn(): Promise<SignInResult | null> {
   cachedUser = auth.user;
   notify();
 
-  // Claim + merge — same flow as Apple. Note: server may return nil
-  // slices as JSON null when claimed/resolved/userCards are empty —
-  // coalesce defensively or `.length` blows up.
-  const did = await getDeviceId();
-  const r = await api.claim(did, []);
-  const userCards = r.userCards || [];
-  const claimed = r.claimed || [];
-  const conflicts: MergeConflict[] = [];
-  const downloads: Card[] = [];
-  for (const remote of userCards) {
-    if (!remote.slug) continue;
-    const matchingLocal = local.find(l => l.slug === remote.slug);
-    if (!matchingLocal) { downloads.push(remote); continue; }
-    if (matchingLocal.id === remote.id) { await saveRemote(remote); continue; }
-    if (cardsEqual(matchingLocal, remote)) { await saveRemote(remote); continue; }
-    conflicts.push({ slug: remote.slug, local: matchingLocal, remote });
-  }
-  for (const d of downloads) await saveRemote(d);
+  const { userCards } = await api.claim(await getDeviceId(), []);
+  const conflicts = await takeCards(userCards || []);
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
+  return conflicts;
+}
 
-  return {
-    user: auth.user,
-    attachedCount: claimed.length,
-    downloadedCount: downloads.length,
-    conflicts,
-  };
+/** Bring the cards of the account here. Until the user has chosen, both versions of a conflict are on this phone. */
+async function takeCards(userCards: Card[]): Promise<MergeConflict[]> {
+  const cards = await listLocal();
+  const conflicts: MergeConflict[] = [];
+  for (const remote of userCards) {
+    if (!remote.slug) continue;
+    if (!await saveRemote(remote)) break;
+    for (const here of cards) {
+      if (here.slug !== remote.slug || here.id === remote.id) continue;
+      const local = { ...here };
+      for (const field of PICTURES) {
+        if (!here[field] && !here.unsent?.includes(field)) local[field] = remote[field];
+      }
+      if (cardsEqual(local, remote)) await deleteLocal(here.id); // nothing to choose
+      else conflicts.push({ slug: remote.slug, local, remote });
+    }
+  }
+  return conflicts;
+}
+
+/** What the user has to choose now. Throws, with words for the user, if the server does not say what it has. */
+export async function findConflicts(): Promise<MergeConflict[]> {
+  return takeCards(await inWords(api.listCards()));
+}
+
+/** How many choices are open, as far as this phone knows. */
+export async function openConflicts(): Promise<number> {
+  const cards = await listLocal();
+  const mine = new Set(cards.filter(c => c.slug && c.userId === cachedUser?.id).map(c => c.slug));
+  return cards.filter(c => mine.has(c.slug)).length - mine.size;
+}
+
+/** Do what the user has chosen, on the server first. Throws, with words for the user, if the server has not
+ *  done it: then both versions are still on this phone. */
+export async function resolveConflict({ slug, local, remote }: MergeConflict, winner: ConflictResolution['winner']): Promise<void> {
+  const did = await getDeviceId();
+  const session = cachedToken;
+  const card = await inWords((async () => {
+    if (winner === 'both') {
+      // The server makes a new card each time it is asked. If only its answer got lost, that card is there.
+      // It has no picture where a new one waits here: a card that has one there is another card.
+      const twin = (await api.listCards()).find(c => c.slug !== slug && sameDetails(c, local)
+        && !PICTURES.some(field => isFile(local[field]) && c[field]));
+      if (twin) return twin;
+    }
+    const sent = { ...local };
+    // A new picture goes up later. Until then the account's card keeps its own, and a second card has none.
+    for (const field of PICTURES) if (isFile(local[field])) sent[field] = winner === 'both' ? undefined : remote[field];
+    const { resolved, userCards } = await api.claim(did, [{ slug, winner, local: sent }]);
+    // The server answers 200 also when it could not do it, and then leaves the card out.
+    const done = userCards?.find(c => c.id === resolved?.[0]?.id);
+    if (!done) throw new ApiError(userCards?.some(c => c.slug === slug) ? 500 : 404, null, `not resolved: ${slug}`);
+    return done;
+  })()).catch(e => { if (!accountDeleted(session)) throw e; });
+  if (!card || accountDeleted(session)) return; // the account is gone since the server was asked
+  const files: Partial<Card> = Object.fromEntries(PICTURES.filter(f => isFile(local[f])).map(f => [f, local[f]]));
+  if (winner === 'local') await saveLocal({ ...card, ...files });
+  else if (!await saveRemote(card)) return;
+  if (winner === 'both') await changeCard(card.id, now => ({ ...now, ...files }));
+  await deleteLocal(local.id);
+}
+
+const isFile = (picture?: string | null) => !!picture?.startsWith('file:');
+
+function inWords<T>(answer: Promise<T>): Promise<T> {
+  return answer.catch(e => { throw e instanceof UnreadableError ? e : new Error(refusal(e)); });
 }
 
 /** The user has asked to delete the account, whatever came of it. What was made in it and never
@@ -382,26 +356,32 @@ async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
   // If something cannot be cleared, the next start goes on here, or signing out.
   await SecureStore.setItemAsync(DELETION_KEY, gone()).catch(() => {});
-  for (const c of await inTurn(listLocal)) { // with the card that is being stored
+  const cards = await inTurn(listLocal); // with the card that is being stored
+  const links = new Set(cards.filter(c => c.userId).map(c => c.slug));
+  for (const c of cards) {
     // No slug: made in this account but never sent. Kept, it would be sent later.
-    if (c.userId || !c.slug) await deleteLocal(c.id);
+    // The link of a card of the account: this phone's version of that card (see MergeConflict).
+    if (c.userId || !c.slug || links.has(c.slug)) await deleteLocal(c.id);
   }
   await clearScans();
   await leave();
 }
 
 /** Take the server's card, but not over an edit of the same card that the server has not
- *  answered (`unsent`), nor over a picture that has not gone up: they go with the next Save. */
-async function saveRemote(remote: Card): Promise<void> {
+ *  answered (`unsent`), nor over a picture that has not gone up: they go with the next Save.
+ *  false: the account may be gone since the server was asked, so the card is not kept. */
+async function saveRemote(remote: Card): Promise<boolean> {
   const here = await changeCard(remote.id, now => {
     const card = now.unsent ? { ...now, userId: remote.userId } : { ...remote };
-    for (const field of ['photoUrl', 'brandLogoUrl'] as const) {
-      card[field] = now[field]?.startsWith('file:') || now.unsent?.includes(field) ? now[field] : remote[field];
+    for (const field of PICTURES) {
+      card[field] = isFile(now[field]) || now.unsent?.includes(field) ? now[field] : remote[field];
     }
     return card;
   });
-  // The account may be gone since the server was asked.
-  if (!here && cachedToken && !accountDeleted(cachedToken)) await saveLocal(remote);
+  if (here) return true;
+  if (!cachedToken || accountDeleted(cachedToken)) return false;
+  await saveLocal(remote);
+  return true;
 }
 
 function cardsEqual(a: Card, b: Card): boolean {
