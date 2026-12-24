@@ -92,6 +92,7 @@ const stubs = {
     getPermissionsAsync: async () => ({ status: 'granted' }),
     getContactsAsync: async () => ({ data: env.contacts }),
     getContactByIdAsync: async id => env.contacts.find(c => c.id === id),
+    addContactAsync: async c => { env.contacts.push({ id: 'new', ...c }); return 'new'; },
     // As iOS: a field that is not named stays, a list is replaced as a whole.
     updateContactAsync: async c => { env.contactWrites.push(c); Object.assign(env.contacts.find(x => x.id === c.id), c); },
   },
@@ -914,53 +915,145 @@ const rows = screen => {
   const { data, renderItem } = nodes(screen()).find(n => n.type === 'FlatList').props;
   return data.map(item => nodes(renderItem({ item })).filter(n => n.type === 'Text').map(text));
 };
-const person = slug => ({ ...CARD, slug, name: `Name of ${slug}`, company: 'Engines', phones: ['1', '2'], email: undefined });
+const names = screen => rows(screen).map(([name]) => name);
+const known = screen => names(screen).filter(n => n.startsWith('Name of')).length;
+const person = slug => ({ name: `Name of ${slug}`, title: 'Engineer', company: 'Engines', phones: ['1', '2'], emails: ['a@b.example'], photoUrl: `${CDN}/p/${slug}` });
+const many = n => Array.from({ length: n }, (_, i) => `n${i}`);
+/** `scanServer` with cards: `card` answers for each code, `asked` are the codes. `far`: scans of the other phone. */
+function cardServer() {
+  const s = scanServer(), at = '2026-02-01T00:00:00Z';
+  const w = { s, asked: [], card: slug => ({ body: { ...person(slug), slug } }) };
+  w.server = c => {
+    const slug = c.url.split('/v1/c/')[1];
+    if (slug === undefined) return s.server(c);
+    w.asked.push(slug);
+    return w.card(slug);
+  };
+  w.far = (...slugs) => slugs.forEach(targetSlug =>
+    s.scans.set(`far-${targetSlug}`, ['u1', { targetSlug, notes: '', tags: [], scannedAt: at, createdAt: at, updatedAt: at }]));
+  return w;
+}
 
-test('scans of the other phone and one made without a connection get their names, once', async () => {
-  const s = scanServer();
-  let up = true, asked = [];
-  const p = await phone({
-    signedIn: true,
-    server: c => {
-      const slug = c.url.split('/v1/c/')[1];
-      if (!slug) return s.server(c);
-      if (!up) unreachable();
-      asked.push(slug);
-      return slug === 'gone' ? { status: 404 } : { body: person(slug) };
-    },
-  });
-  const now = '2026-02-01T00:00:00Z';
-  ['far', 'gone', ...Array.from({ length: 20 }, (_, i) => `n${i}`)].forEach((targetSlug, i) =>
-    s.scans.set(`r9${i}`, ['u1', { targetSlug, notes: '', tags: [], scannedAt: now, createdAt: now, updatedAt: now }]));
-  up = false;
+test('scans of the other phone and one made without a connection get their cards, once', async () => {
+  const w = cardServer(), { card } = w;
+  const p = await phone({ signedIn: true, server: w.server });
+  w.far('gone', ...many(20));
+  w.card = unreachable;
   const offline = (await scanCode('https://web.test/c/near')).name;
-  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: 'near', cardSnapshot: { name: offline }, notes: 'mine' });
-  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: '', cardSnapshot: { name: '' } });
-  await p.lib('scans').createScan(NEW_SCAN);
-  const names = screen => rows(screen).map(([n]) => n).sort();
-  assert.equal(names(await openTab('scanned')).filter(n => n.startsWith('Name of')).length, 0);
-  assert.deepEqual(asked, []);
-  up = true;
-  const got = names(await openTab('scanned'));
-  assert.equal(got.filter(n => n.startsWith('Name of')).length, 22);
-  assert.deepEqual(got.filter(n => !n.startsWith('Name of')), ['(unknown)', '(unknown)', 'Third Party']);
-  assert.equal(new Set(asked).size, 23);
-  asked = [];
-  const again = await openTab('scanned');
-  assert.deepEqual(asked, ['gone']); // the others are kept
-  assert.ok(rows(again).some(row => row.includes('Name of near') && row.includes('Engines')));
-  const near = (await p.lib('scans').listScans()).find(x => x.targetSlug === 'near');
-  assert.deepEqual([near.notes, near.cardSnapshot.phones], ['mine', ['1', '2']]);
+  const made = [['near', offline], ['near', offline], ['near', 'As scanned'], ['blank', ''], ['', '']];
+  for (const [i, [targetSlug, name]] of made.entries()) {
+    await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug, cardSnapshot: { name }, scannedAt: `2026-01-01T00:00:0${i}Z` });
+  }
+  assert.equal(known(await openTab('scanned')), 0);
+  w.asked = [];
+  w.card = slug => (slug === 'gone' ? { status: 404 } : card(slug));
+  const screen = await openTab('scanned');
+  await comes('the names', () => known(screen) === 23);
+  assert.deepEqual(names(screen).filter(n => !n.startsWith('Name of')).sort(), ['(unknown)', '(unknown)', 'As scanned']);
+  assert.deepEqual(w.asked.sort(), ['blank', 'gone', 'near', ...many(20)].sort());
+  const near = (await p.lib('scans').listScans()).filter(s => s.targetSlug === 'near').map(s => s.cardSnapshot);
+  assert.deepEqual(near, [{ name: 'As scanned' }, person('near'), person('near')]);
+  w.asked = [];
+  await openTab('scanned');
+  assert.deepEqual(w.asked, ['gone']); // the others are kept
   assert.deepEqual(p.calls('PATCH'), []); // a name is no edit
-  assert.ok(!p.calls('GET').some(c => c.url.endsWith('/v1/c/'))); // no card of ours: nobody to ask for
 });
 
-test('without a connection the Scanned tab does not try every card', async () => {
-  const scans = Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, targetSlug: `n${i}`, notes: '', tags: [], scannedAt: '2026-01-01T00:00:00Z' }));
-  const p = await phone({ scans, server: unreachable });
-  await openTab('scanned');
-  assert.equal(p.calls('GET').length, 8);
+test('the names of a long list come eight at a time, and the rest is not asked for when the tab is left', async () => {
+  const w = cardServer(), { card } = w, answers = [];
+  const p = await phone({ signedIn: true, server: w.server });
+  w.far(...many(30));
+  w.card = slug => new Promise(r => { answers.push(() => r(card(slug))); });
+  const answer = () => answers.splice(0).forEach(a => a());
+  const kept = async () => (await p.lib('scans').listScans()).filter(s => s.cardSnapshot).length;
+  const screen = await openTab('scanned');
+  assert.deepEqual([names(screen).length, known(screen), answers.length], [30, 0, 8]);
+  answer();
+  await comes('the second round', () => answers.length === 8);
+  assert.deepEqual([known(screen), await kept()], [8, 8]);
+  env.blur();
+  answer();
+  await quiet();
+  assert.deepEqual([known(screen), await kept(), w.asked.length], [8, 16, 16]);
 });
+
+for (const status of [undefined, 429, 500, 503]) {
+  test(`cards answered with ${status ?? 'nothing'}: the Scanned tab does not try them all`, async () => {
+    const w = cardServer();
+    await phone({ signedIn: true, server: w.server });
+    w.far(...many(30));
+    w.card = status ? () => ({ status }) : unreachable;
+    await openTab('scanned');
+    assert.equal(w.asked.length, 8);
+  });
+}
+
+for (const slow of [0, 5]) {
+  test(`notes written and a scan deleted ${slow ? 'when the cards come' : 'while the cards are on their way'}: both stand`, async () => {
+    const w = cardServer(), { card } = w;
+    const p = await phone({ signedIn: true, server: w.server });
+    w.far('a', 'b', 'c');
+    let go;
+    const wait = new Promise(r => { go = r; });
+    w.card = slug => wait.then(() => card(slug));
+    const screen = await openTab('scanned');
+    const { listScans, updateScan, deleteScan } = p.lib('scans');
+    const [a, b] = await Promise.all(['a', 'b'].map(async slug => (await listScans()).find(s => s.targetSlug === slug)));
+    env.slow = slow;
+    if (slow) go();
+    await Promise.all([updateScan(a.id, { notes: 'mine', tags: ['t'] }, a), deleteScan(b.id)]);
+    go();
+    await comes('the names', () => known(screen) === 2);
+    env.slow = 0;
+    const now = await listScans();
+    assert.deepEqual(now.map(s => [s.targetSlug, s.notes, s.cardSnapshot.name]).sort(), [['a', 'mine', 'Name of a'], ['c', '', 'Name of c']]);
+    assert.deepEqual([...w.s.scans.keys()], ['far-a', 'far-c']);
+    assert.equal(p.calls('PATCH').length, 1);
+  });
+}
+
+test('names stored by the visit before are shown, also if the connection has gone', async () => {
+  const w = cardServer(), { card } = w;
+  await phone({ signedIn: true, server: w.server });
+  w.far('a');
+  let go;
+  w.card = slug => new Promise(r => { go = () => r(card(slug)); });
+  await openTab('scanned');
+  env.blur();
+  let fail;
+  w.card = () => new Promise((_, no) => { fail = () => no(new TypeError('Network request failed')); });
+  const screen = await openTab('scanned');
+  go();
+  await quiet();
+  fail();
+  await quiet();
+  assert.equal(known(screen), 1);
+});
+
+for (const online of [true, false]) {
+  test(`a scan ${online ? 'with' : 'without'} a connection: ${online ? 'may' : 'may not'} go to the iPhone contacts, the page asks by name`, async () => {
+    const w = cardServer(), { card } = w;
+    const p = await phone({ signedIn: true, server: w.server });
+    if (!online) w.card = unreachable;
+    env.params = await scanCode('https://web.test/c/near');
+    const save = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    save();
+    await quiet();
+    const toggle = nodes(save()).filter(n => n.type === 'Switch')[0].props;
+    assert.equal(!!toggle.disabled, !online);
+    assert.ok(nodes(save()).some(n => n.type === 'Text' && text(n) === `Reveal me to ${online ? 'Name of near' : 'this contact'}`));
+    if (online) toggle.onValueChange(true);
+    await button(save(), 'Save').onPress();
+    assert.deepEqual(env.contacts.map(c => c.name), online ? ['Name of near'] : []);
+    w.card = card;
+    env.params = { id: (await p.lib('scans').listScans())[0].id };
+    const page = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    page();
+    await quiet();
+    button(page(), 'Delete contact').onPress();
+    assert.match(env.alerts.at(-1).text, /^Remove Name of near from/);
+  });
+}
 
 test('a contact that is no card of ours is never sent', async () => {
   const p = await phone({ signedIn: true, server: scanServer().server });

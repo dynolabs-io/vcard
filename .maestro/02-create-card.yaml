@@ -10,7 +10,10 @@ appId: io.dynolabs.vcard
     stopApp: false
 - assertVisible: "Your cards"
 - tapOn: "Create card"
-- assertVisible: "New Card"
+# A busy simulator delivers the first tap up to half a minute late.
+- extendedWaitUntil:
+    visible: "New Card"
+    timeout: 60000
 - waitForAnimationToEnd:
     timeout: 5000
 - assertVisible: "Label"

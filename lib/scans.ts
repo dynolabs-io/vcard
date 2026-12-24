@@ -129,25 +129,24 @@ export const OFFLINE_NAME = '(offline scan)';
 const nameless = (s: ScanRecord) => !!s.targetSlug && [undefined, '', OFFLINE_NAME].includes(s.cardSnapshot?.name);
 
 /** A scan that came from the server says only whose card it is, and one made without a connection
- *  not much more. Gets those cards, or the list has no names. True if there was one. */
-export async function fetchMissingCards(): Promise<boolean> {
+ *  not much more. Gets those cards and keeps them, or the list has no names. `show` is called at the
+ *  start and after every round, and says whether to go on. */
+export async function fetchMissingCards(show: () => Promise<boolean>): Promise<void> {
   const slugs = [...new Set((await readAll()).filter(nameless).map(s => s.targetSlug))];
-  const cards = new Map<string, Card>();
-  let online = true;
-  while (online && slugs.length) {
+  let answered = true;
+  while (await show() && answered && slugs.length) {
+    const cards = new Map<string, Card>();
     await Promise.all(slugs.splice(0, 8).map(slug => api.publicCard(slug).then(
       card => { cards.set(slug, card); },
-      e => { online &&= e instanceof ApiError; }, // an answer: only this card is gone
+      e => { answered &&= e instanceof ApiError && e.status === 404; }, // 404: only this card is gone
     )));
+    await inTurn(async () => writeAll((await readAll()).map(s => {
+      const card = nameless(s) && cards.get(s.targetSlug);
+      if (!card) return s;
+      const { name, title, company, phones, emails, photoUrl } = card;
+      return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
+    })));
   }
-  if (!cards.size) return false;
-  await inTurn(async () => writeAll((await readAll()).map(s => {
-    const card = nameless(s) && cards.get(s.targetSlug);
-    if (!card) return s;
-    const { name, title, company, phones, emails, photoUrl } = card;
-    return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
-  })));
-  return true;
 }
 
 /** The server leaves out what is empty. */

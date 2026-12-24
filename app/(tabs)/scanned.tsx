@@ -30,12 +30,11 @@ export default function ScannedScreen() {
         await pullServerScans();
         await pushLocalScans();
       }
-      const list = await listScans();
-      if (!cancelled) setScans(list);
-      if (await fetchMissingCards()) {
-        const named = await listScans();
-        if (!cancelled) setScans(named);
-      }
+      await fetchMissingCards(async () => {
+        const list = await listScans();
+        if (!cancelled) setScans(list);
+        return !cancelled;
+      });
       // Check iOS Contacts for Dynolabs cards that need updating.
       await checkContactsBanner();
     })();
