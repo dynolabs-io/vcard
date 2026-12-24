@@ -43,6 +43,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 |---|---|
 | `.github/workflows/ios.yml`, job `simulator` | On push to `main` when the app, its assets, `package*.json`, `.maestro/**` or the workflow change. macOS runner → `npx expo prebuild` → CocoaPods → build for the simulator → Maestro flows. Needs no Apple secret, and talks to a closed local port instead of the live API |
 | `.github/workflows/ios.yml`, job `release` | Only by hand, after `simulator` passed. Checks the signing certificate → renews the profile `Dynolabs vCard App Store` → archive → TestFlight upload → `Founders` group |
+| `.github/workflows/ios-archive.yml` | In a pull request that changes the native project. Runs `scripts/ios-build.sh`: a clean checkout becomes the unsigned `build/App.xcarchive`, without any secret |
 | `.github/workflows/asc-assign-build.yml` | `workflow_dispatch` only — re-assigns a specific build to `Founders` if the post-upload assign step failed |
 
 ### Release order

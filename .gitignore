@@ -41,6 +41,7 @@ app-example
 # generated native folders
 /ios
 /android
+/build
 
 # Stray Go build binaries inside service dirs (CI builds inside Docker;
 # local `go build` from a service dir leaves a binary named after the
