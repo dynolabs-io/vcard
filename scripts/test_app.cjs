@@ -1687,6 +1687,19 @@ for (const [days, over] of [[-40, true], [0.5, true], [40, false]]) { // half a 
   });
 }
 
+test('signed out while "Delete account?" is on the screen, then a tap on "Delete account": nothing is sent, no mark stays, the user is told', async () => {
+  const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: refuses(401) });
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await settle();
+  button(screen(), 'Delete account').onPress();
+  await p.lib('api').api.scansInbox().catch(() => {});
+  await answer('Delete account');
+  assert.deepEqual(p.calls('DELETE'), []);
+  await kept(p, ['Ada']);
+  assert.equal(env.alerts.at(-1).title, 'You have been signed out');
+});
+
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });
   await end();
