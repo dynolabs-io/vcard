@@ -1,35 +1,34 @@
 # Status
 
-> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-12-23**.
+> 📐 PERMANENT-refreshable. Snapshot of what's built today vs design. Update on every CODE-COMPLETE PR. Last refresh: **2026-12-24**.
 
 ## Built and running
 
 | Surface | Where it runs | State |
 |---|---|---|
 | Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build of 2026-05-23 | Shipped. The changes of 2026-12-23 are in the code, not yet in a build |
-| Apple Sign-In | `vcard-api /v1/auth/apple` | **Never worked before the change of 2026-12-23**: the server accepted only ES256, Apple signs with RS256. Fixed in the code, not yet walked on a device |
+| Apple Sign-In | `vcard-api /v1/auth/apple` | **Never worked before the change of 2026-12-23**: the server accepted only ES256, Apple signs with RS256. The repaired server runs since 2026-12-24, not yet walked on a device |
 | LinkedIn OAuth sign-in | `linkedin-oauth` + `vcard-api /v1/auth/linkedin` | Server-side code exchange; `vcard-api` accepts only an assertion signed by `linkedin-oauth`, never a `sub` from the app. Not yet walked since the change of 2026-12-23 |
 | LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Shipped at `9eaf9a2`; worked end-to-end on 2026-05-24. It depends on a live iogrid provider |
 | Apple `.pkpass` signing | `pass-signer /pass/apple` | Shipped, certificate provisioned (see operator actions) |
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
-| Photo CDN | `photo-cdn` over MinIO bucket `vcard-photos` | **Down**: see the first row of the next table |
+| Photo CDN | `photo-cdn` over the SeaweedFS bucket `vcard-photos` | Running again since 2026-12-24. It was down since 2026-10-22, because the image of the old store (MinIO) was withdrawn. All 14 photos of the old store were copied and compared |
 | Public web profile | `web-profile` (SSR) at `dynolabs.io/c/<slug>` | Shipped |
 | Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped |
 | Wallet web-service for push-updates | `vcard-api /v1/wallet/*` | Shipped (relies on pass-signer .p12) |
-| iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | The split of 2026-12-23 has not run yet. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
+| iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | `simulator` ran green on `9c18209` (2026-12-24), `release` has not run since the split. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |
 | iogrid Secret skeleton (shape contract, empty values) | `api/deploy/iogrid-proxy-creds.example.yaml` | Shipped at `a38edd6` (PR #3) |
 
 ## Open blockers — before a public launch
 
-As of 2026-12-23:
+As of 2026-12-24. Closed on that day: the photo store is replaced, and the five services run `9c18209`. `scripts/live_checks.py` passed 31 of 31 checks from outside.
 
 | # | What | Who |
 |---|---|---|
-| 1 | Card photos are down: the image of the photo store (MinIO) was withdrawn from the public registries. A replacement is in work. | Platform |
 | 2 | Apple refuses the team's API calls until an agreement is accepted, at developer.apple.com/account or in App Store Connect under Business. Until then no app of the team can be released. | Apple Account Holder |
 | 3 | The secrets `IOS_DIST_CERT_P12` and `IOS_DIST_P12_PASSWORD` of this repository hold an old, revoked certificate. Put the team's shared certificate there: [`RUNBOOKS.md`](RUNBOOKS.md) "The signing certificate". | Whoever holds its private key |
-| 4 | Roll the five services to the new SHA, then start the iOS release by hand, in this order. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
+| 4 | Start the iOS release by hand, after rows 2 and 3. No TestFlight build since 2026-05-23. | Release: [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | 5 | The privacy policy and the support page are drafted (`dynolabs.io/vcard/privacy/`, `/vcard/support/`) and wait for approval of the text. The links on the Account tab open these two addresses since 2026-12-23, in the code and not yet in a build. Publish both pages before the app release: until then the links lead to a missing page, and App Store review needs both. | Founder (text) |
 | 6 | Revoking the Sign in with Apple token at account deletion needs a Sign in with Apple key. | Founder (Apple portal) |
 
