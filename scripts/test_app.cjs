@@ -9,6 +9,7 @@
 /* global __dirname, __filename */
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
@@ -3349,3 +3350,28 @@ test('an existing device id stays, and travels in the header only', async () => 
   assert.equal(env.calls[0].headers['X-Device-Id'], 'dev-1');
   assert.equal(env.calls[0].url, `${API}/v1/cards`);
 });
+
+// ── What iOS shows when the app asks ─────────────────────────────────
+
+/** Info.plist as a prebuild writes it, with what the packages add. */
+const infoPlist = way => JSON.parse(execFileSync(
+  process.execPath, [path.join(ROOT, 'node_modules/expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
+  { cwd: ROOT, env: { ...process.env, INSTALL_WAY: way }, encoding: 'utf8' },
+)).ios.infoPlist;
+
+const ASKED = [
+  'NSCalendarsFullAccessUsageDescription', 'NSCalendarsUsageDescription', 'NSCameraUsageDescription',
+  'NSContactsUsageDescription', 'NSLocationWhenInUseUsageDescription',
+  'NSPhotoLibraryAddUsageDescription', 'NSPhotoLibraryUsageDescription',
+  // Never asked. But expo-calendar looks at this permission when the app starts, and without the texts
+  // that ends a release build.
+  'NSRemindersFullAccessUsageDescription', 'NSRemindersUsageDescription',
+];
+
+for (const way of ['team', 'own-account']) {
+  test(`permission texts, ${way}: one for all that the app asks for, nothing else, none in the words of Expo`, () => {
+    const texts = Object.entries(infoPlist(way)).filter(([key]) => key.endsWith('UsageDescription'));
+    assert.deepEqual(texts.map(([key]) => key).sort(), ASKED);
+    for (const [key, text] of texts) assert.doesNotMatch(text, /^Allow |PRODUCT_NAME/, key);
+  });
+}

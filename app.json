@@ -13,13 +13,27 @@
       "bundleIdentifier": "io.dynolabs.vcard",
       "usesAppleSignIn": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "Take a profile photo for your card. Also used to scan others' QR cards into your rolodex.",
-        "NSPhotoLibraryUsageDescription": "Pick a profile photo for your card from your library.",
-        "NSContactsUsageDescription": "Read your contacts to find Dynolabs cards you saved before installing this app, and keep them current as those people update their info.",
-        "NSContactsWriteUsageDescription": "Save scanned cards to your iPhone Contacts and update them when those people change their info.",
-        "NSLocationWhenInUseUsageDescription": "Remember where you scanned a card so you can find it later (e.g. \"the people I met at TechCrunch\").",
-        "NSCalendarsUsageDescription": "Match a scanned card to the calendar event you were at when you scanned (e.g. auto-tag with the conference name).",
+        "NSPhotoLibraryAddUsageDescription": "The app saves the QR code of your card as a picture when you share it and tap Save Image.",
         "ITSAppUsesNonExemptEncryption": false
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyCollectedDataTypes": [
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeName", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeEmailAddress", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePhoneNumber", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherUserContactInfo", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePreciseLocation", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeContacts", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePhotosorVideos", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherUserContent", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeUserID", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeDeviceID", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeCrashData", "NSPrivacyCollectedDataTypeLinked": false, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherDiagnosticData", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] },
+          { "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherDataTypes", "NSPrivacyCollectedDataTypeLinked": true, "NSPrivacyCollectedDataTypeTracking": false, "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] }
+        ]
       }
     },
     "android": {
@@ -41,12 +55,18 @@
     },
     "plugins": [
       "expo-router",
-      "expo-camera",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "The app scans the QR code on another person's card, for example at a conference, and takes the photo for your own card. Scanning does not store a picture.",
+          "microphonePermission": false
+        }
+      ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Pick a profile photo for your card from your library.",
-          "cameraPermission": "Take a profile photo for your card."
+          "photosPermission": "The app puts the photo and the company logo that you choose on your card. It sends only the picture you choose to our server, when you save the card.",
+          "microphonePermission": false
         }
       ],
       [
@@ -62,24 +82,32 @@
         }
       ],
       "expo-localization",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       "expo-apple-authentication",
       [
         "expo-contacts",
         {
-          "contactsPermission": "Read your contacts to find Dynolabs cards you saved before installing this app, and keep them current."
+          "contactsPermission": "The app saves a scanned card as a contact if you switch that on. It also finds contacts that have a link to a Dynolabs card and, when you tap Sync, adds new details from the card, for example a phone number. Names and numbers from your contacts stay on your iPhone."
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Remember where you scanned a card so you can find it later."
+          "locationWhenInUsePermission": "The app adds the place to a card you scan, for example a conference hall, so that you can search for the person by it later. With an account, our server stores it. The owner of the card sees it only if you turn on Reveal me.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false
         }
       ],
       [
         "expo-calendar",
         {
-          "calendarPermission": "Match a scanned card to the calendar event you were at when you scanned."
+          "calendarPermission": "The app adds the title of the event you are at to a card you scan, for example a conference, so that you can search for the person by it later. With an account, our server stores it. The owner of the card sees it only if you turn on Reveal me.",
+          "remindersPermission": "The app does not use your reminders and never asks for access to them."
         }
       ]
     ],
