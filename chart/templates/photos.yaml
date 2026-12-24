@@ -1,0 +1,18 @@
+{{- /*
+photo-cdn: takes and serves the photos and logos of the cards. The only service
+that sees the object store. It asks vcard-api who may change a photo.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{ include "vcard.workload" (dict
+  "root" .
+  "component" "photos"
+  "program" "photo-cdn"
+  "serviceAccount" (printf "%s-photos" .Release.Name)
+  "binding" "photos"
+  "bindingVariable" "STORE_BINDING_DIR"
+  "env" (dict
+    "ANON_WRITES_PER_MINUTE" (include "vcard.anonymousWrites" .)
+    "PUBLIC_BASE_URL" (printf "https://%s" (include "vcard.host" (dict "root" . "endpoint" "photos")))
+    "VCARD_API_URL" (include "vcard.url" (dict "root" . "component" "api"))
+  )) }}
+{{- end }}

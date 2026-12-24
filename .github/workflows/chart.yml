@@ -1,0 +1,37 @@
+# Never merged: the chart's home is the platform's repository. This branch publishes test versions of it as
+# ghcr.io/dynolabs-io/charts/bp-vcard. chart-version names the version; none is pushed twice.
+name: chart
+on:
+  push:
+    branches: [ops/chart]
+permissions:
+  contents: read
+  packages: write
+defaults:
+  run:
+    shell: bash
+jobs:
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      REPO: oci://ghcr.io/dynolabs-io/charts
+      TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          V=$(cat chart-version); helm version --short
+          helm lint chart -f chart/ci/render-values.yaml
+          helm package chart --version "$V"
+          echo "$TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'helm registry logout ghcr.io' EXIT
+          if helm show chart "$REPO/bp-vcard" --version "$V" > /dev/null 2> there; then echo "version $V is there already"; exit 1; fi
+          cat there
+          helm push "bp-vcard-$V.tgz" "$REPO" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir back && helm pull "$REPO/bp-vcard" --version "$V" -d back
+          cmp "bp-vcard-$V.tgz" "back/bp-vcard-$V.tgz" && echo "pulled back: the same file"
+          helm template vcard "back/bp-vcard-$V.tgz" -f chart/ci/render-values.yaml --set secrets.generate=true --api-versions cilium.io/v2 > out
+          grep "^kind" out | sort | uniq -c
+          grep " image:" out | sort -u

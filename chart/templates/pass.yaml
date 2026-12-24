@@ -1,0 +1,29 @@
+{{- /*
+pass-signer: the contact file with its photo (/v/<slug>, always on) and the
+Apple Wallet pass (/pass/apple, with wallet.enabled). It fetches the pictures of
+this Application from photo-cdn inside the namespace, others from the internet.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{- $api := include "vcard.host" (dict "root" . "endpoint" "api") }}
+{{- $env := dict
+  "GOMEMLIMIT" .Values.services.pass.goMemoryTarget
+  "PHOTO_CDN_HOST" (include "vcard.host" (dict "root" . "endpoint" "photos"))
+  "PHOTO_CDN_URL" (include "vcard.url" (dict "root" . "component" "photos"))
+  "VCARD_API_URL" (include "vcard.url" (dict "root" . "component" "api"))
+  "VCARD_URL_BASE" (printf "https://%s" $api)
+  "WALLET_ENABLED" .Values.wallet.enabled
+  "WALLET_WEBSERVICE_URL" (printf "https://%s" $api)
+  "WEB_BASE" (printf "https://%s" (include "vcard.host" (dict "root" . "endpoint" "page")))
+}}
+{{- if .Values.wallet.enabled }}
+{{- $_ := set $env "APPLE_PASS_TYPE_ID" (required "wallet.enabled is true and wallet.passTypeId is empty: give the pass type identifier of your certificate" .Values.wallet.passTypeId) }}
+{{- $_ = set $env "APPLE_TEAM_ID" (required "wallet.enabled is true and wallet.teamId is empty: give the team identifier of your certificate" .Values.wallet.teamId) }}
+{{- end }}
+{{ include "vcard.workload" (dict
+  "root" .
+  "component" "pass"
+  "program" "pass-signer"
+  "serviceAccount" .Release.Name
+  "env" $env
+  ) }}
+{{- end }}

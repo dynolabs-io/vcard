@@ -1,0 +1,22 @@
+{{- /*
+vcard-api: cards, contacts, sessions, and the update service of the wallet
+passes. The only service that sees the database. It signs the sessions with
+signing-value and takes picture and pass requests of its own Pods inside the
+namespace.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{ include "vcard.workload" (dict
+  "root" .
+  "component" "api"
+  "program" "vcard-api"
+  "serviceAccount" .Release.Name
+  "binding" "db"
+  "bindingVariable" "DB_BINDING_DIR"
+  "env" (dict
+    "ANON_WRITES_PER_MINUTE" (include "vcard.anonymousWrites" .)
+    "APPLE_BUNDLE_ID" .Values.appleBundleId
+    "PASS_SIGNER_URL" (include "vcard.url" (dict "root" . "component" "pass"))
+    "PHOTO_CDN_URL" (include "vcard.url" (dict "root" . "component" "photos"))
+    "WALLET_ENABLED" .Values.wallet.enabled
+  )) }}
+{{- end }}

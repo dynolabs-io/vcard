@@ -1,0 +1,54 @@
+{{- /*
+What is public, by host. README.md says why for each path. The API host names
+its prefixes one by one: vcard-api also answers /v1/internal/, which counts the
+visits of a card and is called by the other services only. A prefix matches
+whole path elements, so /v1/c is not /v1/cards, and /v is not /v1. The page host
+adds its start page and its icons, each path exactly.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{- $api := list
+  "/v1/auth" "/v1/users/me" "/v1/cards" "/v1/c"
+  "/v1/scans" "/v1/leads" "/v1/inbox" "/v1/blocks"
+  "/v1/enrich/linkedin" "/v1/crash" }}
+{{- /* What an iPhone calls to register a pass, to refresh it and to complain. */}}
+{{- if .Values.wallet.enabled }}{{ $api = concat $api (list "/v1/devices" "/v1/passes" "/v1/log") }}{{ end }}
+{{- $rules := list }}
+{{- /* Older gateway APIs admit eight matches in one rule. */}}
+{{- range chunk 8 $api }}{{ $rules = append $rules (dict "to" "api" "paths" .) }}{{ end }}
+{{- $rules = append $rules (dict "to" "pass" "paths" (list "/pass" "/v")) }}
+{{- $rules = append $rules (dict "to" "linkedin" "paths" (list "/oauth")) }}
+{{- $routes := dict
+  "page" (list (dict "to" "web" "paths" (list "/c")
+    "exact" (list "/" "/favicon.svg" "/favicon.ico" "/apple-touch-icon.png" "/logo.png")))
+  "photos" (list (dict "to" "photos" "paths" (list "/p")))
+  "api" $rules }}
+{{- range $endpoint, $rules := $routes }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $.Release.Name }}-{{ $endpoint }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" $) | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $.Values.route.parentRef.name | quote }}
+      namespace: {{ $.Values.route.parentRef.namespace | quote }}
+      {{- with $.Values.route.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
+  hostnames: [{{ include "vcard.host" (dict "root" $ "endpoint" $endpoint) | quote }}]
+  rules:
+    {{- range $rules }}
+    - matches:
+        {{- range .paths }}
+        - path: {type: PathPrefix, value: {{ . }}}
+        {{- end }}
+        {{- range .exact }}
+        - path: {type: Exact, value: {{ . }}}
+        {{- end }}
+      backendRefs:
+        - {name: {{ $.Release.Name }}-{{ .to }}, port: 8080}
+    {{- end }}
+{{- end }}
+{{- end }}

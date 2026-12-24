@@ -1,0 +1,160 @@
+# ── The order form (configSchema of ../blueprint.yaml), every default again ──
+# The form fills its defaults in, an install through the API does not.
+
+wallet:
+  # Apple Wallet passes. Store Apple's three files first, see README.md.
+  enabled: false
+  # Both stand in the certificate Apple issued: UID and OU of its subject.
+  passTypeId: ""
+  teamId: ""
+
+linkedin:
+  # Sign-in with LinkedIn. Store the two LinkedIn values first, see README.md.
+  enabled: false
+
+# Written by the application controller: one entry per alias of spec.requires.
+# Empty means "nothing bound yet", and then no workload is rendered.
+bindings: {}
+
+# ── Everything below is not on the form ──────────────────────────────────────
+
+global:
+  # The registry host of the Sovereign, without a path. It takes the place of
+  # ghcr.io for images under ghcr.io/openova-io/, and of docker.io (there with
+  # proxy-dockerhub in front of the path). Images of any other place stay as
+  # they are given below.
+  imageRegistry: ""
+
+# NOT BUILT YET. The names of the five vcard-* images are stand-ins, all of
+# them here and in the annotation artifacthub.io/images of Chart.yaml: no build
+# publishes them today. Until one does, the card is unlisted and carries the
+# annotation catalyst.openova.io/image-state: not-built, which leaves the
+# Blueprint out of a release. Without it the release build of the whole
+# platform stops, because it turns every image into a digest and finds none.
+#
+# An empty tag is appVersion of Chart.yaml. A digest, sha256:<64 hex digits>,
+# decides alone; the tag beside it is for the reader and may stay empty. Put a
+# tag in quotes: one of digits only is a number without them, and the render stops.
+images:
+  pullPolicy: IfNotPresent
+  api:
+    repository: ghcr.io/openova-io/openova/vcard-api
+    tag: ""
+    digest: ""
+  photos:
+    repository: ghcr.io/openova-io/openova/vcard-photo-cdn
+    tag: ""
+    digest: ""
+  pass:
+    repository: ghcr.io/openova-io/openova/vcard-pass-signer
+    tag: ""
+    digest: ""
+  linkedin:
+    repository: ghcr.io/openova-io/openova/vcard-linkedin-oauth
+    tag: ""
+    digest: ""
+  web:
+    repository: ghcr.io/openova-io/openova/vcard-web-profile
+    tag: ""
+    digest: ""
+  # The Job that makes the random values. Counts with global.imageRegistry only.
+  birth:
+    repository: docker.io/curlimages/curl
+    tag: "8.10.1"
+    digest: ""
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# One replica each at first. linkedin-oauth has no count: it holds a sign-in
+# that is under way in its memory, so a second Pod would not know it.
+#
+# The smallest plan of an Organization that holds them is L. Its quota adds up
+# the requests of all Pods as well as their limits. CPU, request/limit: the
+# database 500m/500m, the five 100m/300m, and beside them the Job that makes the
+# random values 10m/200m (fixed by its library; the services wait for it), later
+# the function test 10m/50m. Together 610m/1000m. L guarantees 667m and sells
+# 4000m; M guarantees 334m only. A container without a limit would be booked with
+# an eighth of the plan.
+services:
+  api:
+    replicas: 1
+    resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 50m, memory: 128Mi}}
+  photos:
+    replicas: 1
+    resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 40m, memory: 128Mi}}
+  pass:
+    replicas: 1
+    # Draws pictures into a pass: 0.04 to 0.06 s of CPU each, which takes 0.2 to
+    # 0.4 s with this limit. The memory target of the Go runtime (GOMEMLIMIT)
+    # leaves room below the limit of the container: raise both.
+    goMemoryTarget: 200MiB
+    resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 150m, memory: 256Mi}}
+  linkedin:
+    resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 30m, memory: 128Mi}}
+  web:
+    replicas: 1
+    resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 30m, memory: 128Mi}}
+
+# Writes without a session (new card, lead, scan event, photo): the total per
+# route, Pod and minute. Above it the answer is 429. 0 switches the limit off.
+# Anything but a whole number of 0 or more stops the render.
+anonymousWritesPerMinute: 120
+
+# The iPhone app whose Apple sign-in tokens are accepted.
+appleBundleId: io.dynolabs.vcard
+
+# The Job that makes the two random values below. Off by default: it is the only
+# Pod whose image does not come from our own packages. It comes through
+# global.imageRegistry, and without one from where platform/secrets-lib takes it.
+# Whoever installs the chart switches it on; until then vcard-api and
+# linkedin-oauth wait for their file and the install does not get ready.
+secrets:
+  generate: false
+
+# Two random values, made once on the Sovereign and never in the chart. The
+# chart sets their service account from the release name. Raise `epoch` for a
+# new value: a new signing-value ends every session, a new wallet-updates value
+# stops the updates of every pass that is already on a phone.
+generatedSecrets:
+  signing-value:
+    delivery: mounted
+    epoch: 1
+    # Letters and digits: 43 of them hold 256 bits.
+    length: 43
+    scope: sa
+  wallet-updates:
+    delivery: mounted
+    epoch: 1
+    length: 43
+    scope: sa
+
+# The values of the vendors, stored by a sovereign-admin through the
+# credentials route: file name in the Pod -> name of the credential.
+vendorFiles:
+  wallet:
+    passcert.pem: vcard-passcert
+    passkey.pem: vcard-passkey
+    wwdr.pem: vcard-wwdr
+  linkedin:
+    linkedin-id: vcard-linkedin-id
+    linkedin-value: vcard-linkedin-value
+
+# Where the mounted files come from and the Job writes. Empty: the listener of
+# the stage the platform sets (global.openbaoListenerStage, platform/secrets-lib).
+openbao:
+  addr: ""
+  role: workload
+
+route:
+  # Empty means the host name the platform wrote for that endpoint of the card.
+  hosts: {page: "", api: "", photos: ""}
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+networkPolicy:
+  enabled: true
+  database: {port: 5432}
+  objectStorage: {namespace: seaweedfs, port: 8333}

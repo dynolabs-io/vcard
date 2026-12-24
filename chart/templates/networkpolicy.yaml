@@ -1,0 +1,125 @@
+{{- /*
+Who may call out. The Organization is closed by default; its baseline opens the
+own namespace, DNS and OpenBao. These rules name every call of the five services
+and of the function test, so those Pods also work without that baseline. The Job
+that makes the random values does not: no policy here selects it, and it reaches
+DNS and OpenBao through the baseline alone. The mounted files need no rule: a
+program on the node fetches them, not the Pod. Policies add up: what a Pod may do
+is the sum of the policies that select it.
+
+  <release>-inside    every Pod: names, and the other Pods of the release
+  <release>-database  vcard-api: the database, in the same namespace
+  <release>-store     photo-cdn: the object store
+  <release>-outside   HTTPS on the internet and no private address, for the Pods
+                      that need it:
+                        vcard-api       the public keys of Apple's sign-in
+                        pass-signer     pictures that lie elsewhere
+                        linkedin-oauth  LinkedIn, only with linkedin.enabled
+                      photo-cdn and web-profile never call out.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $release := dict "app.kubernetes.io/name" "bp-vcard" "app.kubernetes.io/instance" .Release.Name }}
+{{- $outside := list "api" "pass" }}
+{{- if .Values.linkedin.enabled }}{{ $outside = append $outside "linkedin" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-inside
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $release | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels: {{- toYaml $release | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-database
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "vcard.selector" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {}
+      ports:
+        - {protocol: TCP, port: {{ int .Values.networkPolicy.database.port }}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-store
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" . "component" "photos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "vcard.selector" (dict "root" . "component" "photos") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.objectStorage.namespace }}}
+      ports:
+        - {protocol: TCP, port: {{ int .Values.networkPolicy.objectStorage.port }}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-outside
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml $release | nindent 6 }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: {{ toJson $outside }}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+      ports:
+        - {protocol: TCP, port: 443}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
+---
+{{- /*
+/v1/internal/ of vcard-api takes a count from anyone who reaches it. No route
+leads there, and this rule keeps the other Pods of the Organization away, which
+the baseline lets in. A deny is the only thing that narrows a baseline, and only
+Cilium's own kind has one. It takes away and allows nothing (enableDefaultDeny
+false): the gateway and the health checks come in as before.
+*/}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api-own-pods
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "vcard.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {{- include "vcard.selector" (dict "root" . "component" "api") | nindent 6 }}
+  enableDefaultDeny: {ingress: false, egress: false}
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - {key: app.kubernetes.io/instance, operator: NotIn, values: [{{ .Release.Name | quote }}]}
+{{- end }}
+{{- end }}

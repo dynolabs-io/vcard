@@ -1,0 +1,14 @@
+{{- /*
+web-profile: the public page of a card. It holds no secret and reads the card
+from vcard-api inside the namespace.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{ include "vcard.workload" (dict
+  "root" .
+  "component" "web"
+  "program" "web-profile"
+  "serviceAccount" (printf "%s-web" .Release.Name)
+  "env" (dict
+    "VCARD_API_URL" (include "vcard.url" (dict "root" . "component" "api"))
+  )) }}
+{{- end }}

@@ -1,0 +1,12 @@
+# Read by chart/tests/*.sh only: what the application controller writes for one
+# Application of bp-vcard named "cards" in an Organization's namespace.
+bindings:
+  db: {capability: postgres, contract: v1, path: mounted/data/default/shared/binding-db/e1, mountPath: /bindings/db}
+  photos: {capability: object-storage, contract: v1, path: mounted/data/default/shared/binding-photos/e1, mountPath: /bindings/photos}
+openova:
+  application: {name: cards, namespace: default}
+  identity: {realm: acme, issuerURL: https://auth.example.org/realms/acme}
+  endpoints:
+    - {name: page, hostname: cards.acme.example.org, port: 443, tls: true, launchDefault: true}
+    - {name: api, hostname: api-cards.acme.example.org, port: 443, tls: true, launchDefault: false}
+    - {name: photos, hostname: cdn-cards.acme.example.org, port: 443, tls: true, launchDefault: false}

@@ -1,0 +1,17 @@
+{{- /*
+linkedin-oauth: sign-in with LinkedIn. While linkedin.enabled is false it runs
+and answers that the sign-in is off. It keeps a sign-in that is under way in its
+memory for ten minutes, so there is one Pod and never two at once.
+*/ -}}
+{{- if include "vcard.bound" . }}
+{{ include "vcard.workload" (dict
+  "root" .
+  "component" "linkedin"
+  "program" "linkedin-oauth"
+  "serviceAccount" .Release.Name
+  "single" true
+  "env" (dict
+    "LINKEDIN_CALLBACK_URL" (printf "https://%s/oauth/linkedin/callback" (include "vcard.host" (dict "root" . "endpoint" "api")))
+    "LINKEDIN_ENABLED" .Values.linkedin.enabled
+  )) }}
+{{- end }}

@@ -1,0 +1,41 @@
+{{- if include "vcard.bound" . }}
+# Runs after an install or an upgrade, through the Services inside the cluster:
+# makes a card, stores a photo and reads it back byte for byte, finds the name on
+# the public page, deletes the card and sees that it is gone. It uses the public
+# surface alone and holds no secret; the program is the self-test of vcard-api.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    {{- include "vcard.labels" (dict "root" . "component" "function-test") | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  serviceAccountName: {{ .Release.Name }}-function-test
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext: {{- include "vcard.podSecurity" . | nindent 4 }}
+  containers:
+    - name: function-test
+      image: {{ include "vcard.image" (dict "root" . "name" "api") | quote }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      args:
+        - self-test
+        - --api={{ include "vcard.url" (dict "root" . "component" "api") }}
+        - --photos={{ include "vcard.url" (dict "root" . "component" "photos") }}
+        - --web={{ include "vcard.url" (dict "root" . "component" "web") }}
+        - "--pass-line=FUNCTION-TEST pass {{ .Chart.Name }} "
+        - "--fail-line=FUNCTION-TEST fail {{ .Chart.Name }} "
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 50m, memory: 128Mi}
+      securityContext: {{- include "vcard.containerSecurity" . | nindent 8 }}
+{{- end }}

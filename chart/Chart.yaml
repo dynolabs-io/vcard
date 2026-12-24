@@ -1,0 +1,35 @@
+apiVersion: v2
+name: bp-vcard
+version: 0.1.0
+# The version of the five programs. It is the tag of their images, see `images`
+# in values.yaml.
+appVersion: "0.1.0"
+description: vCard, contact cards with a public page, a photo, a QR code and a wallet pass, for one Organization.
+type: application
+keywords: [vcard, contacts, wallet, qr-code]
+home: https://github.com/dynolabs-io/vcard
+sources:
+  - https://github.com/dynolabs-io/vcard
+dependencies:
+  # The birth of the two random values (templates/generated-secrets.yaml).
+  - name: secrets-lib
+    version: 0.1.0
+    repository: file://../../../platform/secrets-lib/chart
+annotations:
+  # At the default values nothing is bound, so nearly nothing is rendered.
+  catalyst.openova.io/smoke-render-mode: default-off
+  # Every image of the chart: the default render shows none of them. The five
+  # vcard-* images are NOT BUILT YET (see `images` in values.yaml).
+  artifacthub.io/images: |
+    - name: vcard-api
+      image: ghcr.io/openova-io/openova/vcard-api:0.1.0
+    - name: vcard-photo-cdn
+      image: ghcr.io/openova-io/openova/vcard-photo-cdn:0.1.0
+    - name: vcard-pass-signer
+      image: ghcr.io/openova-io/openova/vcard-pass-signer:0.1.0
+    - name: vcard-linkedin-oauth
+      image: ghcr.io/openova-io/openova/vcard-linkedin-oauth:0.1.0
+    - name: vcard-web-profile
+      image: ghcr.io/openova-io/openova/vcard-web-profile:0.1.0
+    - name: secrets-birth
+      image: docker.io/curlimages/curl:8.10.1
