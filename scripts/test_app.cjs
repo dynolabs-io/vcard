@@ -891,9 +891,10 @@ function scanServer() {
     const id = c.url.split('/v1/scans/')[1];
     await s.way?.(c);
     if (c.method === 'DELETE' && s.refuse) return { status: s.refuse };
-    if (c.method === 'POST') s.scans.set(`r${++last}`, [account, c.body]);
+    const now = new Date().toISOString();
+    if (c.method === 'POST') s.scans.set(`r${++last}`, [account, { ...c.body, createdAt: now, updatedAt: now }]);
     const mine = s.scans.get(id)?.[0] === account;
-    if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], c.body);
+    if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], { placeName: undefined, eventName: undefined, updatedAt: now }, c.body);
     const answer = c.method === 'POST' ? { status: 201, body: { id: `r${last}` } }
       : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b, scannedAt: asGo(b.scannedAt) })) }
         : c.method === 'PATCH' ? { status: mine ? 200 : 404, body: { id } }
@@ -1248,6 +1249,132 @@ test('two screens send the same scan at the same time: it is there once, also wh
   await Promise.all(pushes);
   assert.equal(s.scans.size, 1);
   assert.equal((await p.lib('scans').listScans()).length, 1);
+});
+
+/** A scan that this phone has sent. `note` changes its notes here, `there` is the server's copy, `r1`. */
+async function sentScan() {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: c => (s.gone ? { status: 401 } : s.server(c)) });
+  const scans = () => p.lib('scans'); // after a restart it is another one
+  const { id } = await scans().createScan({ ...NEW_SCAN, reveal: true });
+  env.calls = [];
+  return {
+    s, p, id, scans,
+    note: notes => scans().updateScan(id, { notes }),
+    here: async () => (await scans().getScan(id)).notes,
+    there: () => s.scans.get('r1')[1],
+    /** The session is refused. */
+    refuse: async () => { s.gone = true; await p.lib('api').api.scansInbox().catch(() => {}); s.gone = false; },
+    /** What went to the server: the notes, and the session. */
+    patches: () => p.calls('PATCH').map(c => `${c.body.notes} ${c.headers.Authorization.slice(7)}`),
+  };
+}
+
+for (const tab of ['index', 'scanned']) {
+  test(`notes changed without a connection: on the server when the tab "${tab}" opens after a restart, once`, async () => {
+    const { s, p, id, scans, there } = await sentScan();
+    s.online = false;
+    await scans().updateScan(id, { notes: 'Met at the fair', tags: ['fair'] });
+    restart();
+    s.online = true;
+    env.calls = [];
+    await p.lib('auth').bootAuth();
+    await openTab(tab);
+    await openTab(tab);
+    assert.deepEqual([there().notes, there().tags, there().reveal], ['Met at the fair', ['fair'], true]);
+    assert.equal(p.calls('PATCH').length, 1);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`notes changed again while the first change is on its way${lost ? ', then the connection is gone' : ''}: one after the other, the last ones stay`, async () => {
+    const { s, note, here, there, patches } = await sentScan();
+    let go;
+    s.way = c => (c.method === 'PATCH' ? new Promise(r => { go = r; }) : undefined);
+    const saved = [note('One')];
+    await quiet();
+    saved.push(note('Two'));
+    await quiet();
+    assert.deepEqual(patches(), ['One tok']);
+    s.way = lost ? unreachable : undefined;
+    go();
+    await Promise.all(saved);
+    s.way = undefined;
+    await openTab('index');
+    assert.deepEqual([await here(), there().notes], ['Two', 'Two']);
+    assert.deepEqual(patches(), lost ? ['One tok', 'Two tok', 'Two tok'] : ['One tok', 'Two tok']);
+  });
+}
+
+test('notes changed while the scan itself is on its way: they follow it', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  let go;
+  s.way = c => c.method === 'POST' && new Promise(r => { go = r; });
+  const saved = p.lib('scans').createScan(NEW_SCAN);
+  await quiet();
+  const [{ id }] = await p.lib('scans').listScans();
+  await p.lib('scans').updateScan(id, { notes: 'Met at the fair' });
+  go();
+  await saved;
+  assert.deepEqual([...s.scans.values()].map(([, b]) => b.notes), ['Met at the fair']);
+});
+
+test('notes changed on a scan that was deleted on another phone: asked once, the text stays here, the scan does not come back there', async () => {
+  const { s, p, note, here, patches } = await sentScan();
+  s.scans.clear();
+  await note('Mine');
+  for (const tab of ['index', 'scanned', 'index']) await openTab(tab);
+  assert.deepEqual([patches(), p.calls('POST'), s.scans.size, await here()], [['Mine tok'], [], 0, 'Mine']);
+  await note('Mine again');
+  assert.deepEqual([patches().length, await here()], [2, 'Mine again']);
+});
+
+test('notes changed after signing out: they wait for the account that has the scan', async () => {
+  const { s, p, note, there, patches } = await sentScan();
+  await p.lib('auth').signOut();
+  await note('Mine');
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  await note('Mine too');
+  await openTab('index');
+  assert.deepEqual([patches(), there().notes], [[], '']);
+  await p.lib('auth').signOut();
+  s.account = 'u1';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([patches(), there().notes], [['Mine too u1'], 'Mine too']);
+});
+
+for (const when of ['before', 'while']) {
+  test(`the session is refused, another account signs in, notes changed without a connection ${when} it was there: both accounts get them`, async () => {
+    const { s, p, note, here, there, refuse } = await sentScan();
+    await pause(2); // nobody edits within a millisecond
+    if (when === 'before') { s.online = false; await note('Mine'); s.online = true; }
+    await refuse();
+    s.account = 'u2';
+    await p.lib('auth').signInWithApple();
+    if (when === 'while') await note('Mine');
+    await visit(p, s, 'u2');
+    s.account = 'u1';
+    await p.lib('auth').signInWithApple();
+    assert.deepEqual([await here(), there().notes, s.scans.get('r2')], ['Mine', 'Mine', ['u2', { ...s.scans.get('r2')[1], notes: 'Mine', reveal: false }]]);
+    assert.equal(s.scans.size, 2);
+  });
+}
+
+test('notes that never went out, another account in between that cannot send them either: they still go to the first one', async () => {
+  const { s, p, note, here, there, refuse } = await sentScan();
+  s.online = false;
+  await note('Mine');
+  s.online = true;
+  Object.assign(there(), { notes: 'Theirs', updatedAt: '2099-01-01T00:00:00Z' });
+  await refuse();
+  s.way = c => { if (c.method === 'POST') unreachable(); };
+  await visit(p, s, 'u2');
+  s.way = undefined;
+  s.account = 'u1';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([await here(), there().notes, s.scans.size], ['Mine', 'Mine', 1]);
 });
 
 // ── iPhone Contacts ──────────────────────────────────────────────────
