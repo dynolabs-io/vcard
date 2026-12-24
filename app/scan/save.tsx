@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
+import { Covered } from '@/components/Covered';
 import { getAuthSnapshot } from '@/lib/auth';
 import { createScan, OFFLINE_NAME, knownTags } from '@/lib/scans';
 import { createContactFromCard } from '@/lib/iosContacts';
@@ -39,6 +40,7 @@ export default function ScanSaveScreen() {
     phone?: string;
     email?: string;
     photoUrl?: string;
+    offensive?: string;
   }>();
 
   const offline = params.name === OFFLINE_NAME;
@@ -54,6 +56,7 @@ export default function ScanSaveScreen() {
   const [saveToContacts, setSaveToContacts] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [covered, setCovered] = useState(!!params.offensive);
 
   useEffect(() => {
     knownTags().then(setSuggested).catch(() => {});
@@ -128,6 +131,7 @@ export default function ScanSaveScreen() {
           phones: params.phone ? [params.phone] : [],
           emails: params.email ? [params.email] : [],
           photoUrl: params.photoUrl || undefined,
+          offensive: !!params.offensive || undefined,
         },
         notes,
         tags,
@@ -166,26 +170,28 @@ export default function ScanSaveScreen() {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
       >
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <View style={styles.preview}>
-            {params.photoUrl ? (
-              <Image source={{ uri: params.photoUrl }} style={styles.photo} />
-            ) : (
-              <View style={[styles.photo, styles.photoFallback]}>
-                <Text style={styles.initial}>{(params.name || '?').slice(0, 1).toUpperCase()}</Text>
-              </View>
-            )}
-            <Text style={styles.name}>{params.name || '(no name)'}</Text>
-            {(params.title || params.company) ? (
-              <Text style={styles.sub}>
-                {[params.title, params.company].filter(Boolean).join(' · ')}
-              </Text>
-            ) : null}
-            {(params.phone || params.email) ? (
-              <Text style={styles.sub}>
-                {[params.phone, params.email].filter(Boolean).join(' · ')}
-              </Text>
-            ) : null}
-          </View>
+          {covered ? <Covered what="card" onShow={() => setCovered(false)} /> : (
+            <View style={styles.preview}>
+              {params.photoUrl ? (
+                <Image source={{ uri: params.photoUrl }} style={styles.photo} />
+              ) : (
+                <View style={[styles.photo, styles.photoFallback]}>
+                  <Text style={styles.initial}>{(params.name || '?').slice(0, 1).toUpperCase()}</Text>
+                </View>
+              )}
+              <Text style={styles.name}>{params.name || '(no name)'}</Text>
+              {(params.title || params.company) ? (
+                <Text style={styles.sub}>
+                  {[params.title, params.company].filter(Boolean).join(' · ')}
+                </Text>
+              ) : null}
+              {(params.phone || params.email) ? (
+                <Text style={styles.sub}>
+                  {[params.phone, params.email].filter(Boolean).join(' · ')}
+                </Text>
+              ) : null}
+            </View>
+          )}
 
           <View style={styles.section}>
             <Text style={styles.label}>NOTES (private)</Text>
@@ -260,6 +266,7 @@ export default function ScanSaveScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>Save to iPhone Contacts</Text>
                 {offline && <Text style={styles.rowHint}>The name is not known yet. Scan the code again when you are online.</Text>}
+                {covered && <Text style={styles.rowHint}>This also writes what is hidden above into your contacts.</Text>}
               </View>
               <Switch value={saveToContacts} onValueChange={setSaveToContacts} disabled={offline} />
             </View>
@@ -267,10 +274,10 @@ export default function ScanSaveScreen() {
             {params.slug ? (
               <View style={styles.row}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.rowLabel}>Reveal me to {(!offline && params.name) || 'this contact'}</Text>
+                  <Text style={styles.rowLabel}>Reveal me to {(!offline && !covered && params.name) || 'this contact'}</Text>
                   <Text style={styles.rowHint}>
                     On: the owner of this card sees in their Inbox your name and e-mail address, when you scanned the
-                    card, and the place and the event shown above.{signedIn ? '' : ' You are not signed in, so they see it once you sign in.'}
+                    card, and the place and the event if they are shown above.{signedIn ? '' : ' You are not signed in, so they see it once you sign in.'}
                   </Text>
                   <Text style={styles.rowHint}>Off: they see only that somebody scanned it.</Text>
                   <Text style={styles.rowHint}>

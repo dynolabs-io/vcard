@@ -33,6 +33,8 @@ export type Card = {
   /** Only on a card with an edit the server did not answer: the pictures changed in it,
    *  or none. It all goes with the next edit. */
   unsent?: ('photoUrl' | 'brandLogoUrl')[];
+  /** Only from `publicCard`: its texts may be offensive. */
+  offensive?: boolean;
   refused?: string;      // why the server did not take this new card; it is sent again after an edit
   createdAt: string | number;  // server returns ISO string; local stores epoch ms
   updatedAt: string | number;

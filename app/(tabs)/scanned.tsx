@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
+import { hidden } from '@/components/Covered';
 import { fetchMissingCards, listScans, pullServerScans, pushLocalScans, type ScanRecord } from '@/lib/scans';
 import {
   findDynolabsContacts, getContactsPermissionStatus, needsUpdate, requestContactsPermission,
@@ -157,8 +158,11 @@ export default function ScannedScreen() {
               style={styles.row}
               onPress={() => router.push({ pathname: '/scan/[id]', params: { id: item.id } } as never)}
             >
-              <Text style={styles.rowName} numberOfLines={1}>{item.cardSnapshot?.name || '(unknown)'}</Text>
-              {(item.cardSnapshot?.title || item.cardSnapshot?.company) && (
+              {/* "Show" is on the page of the card. */}
+              {item.cardSnapshot?.offensive
+                ? <Text style={styles.rowSub}>{hidden('card')}</Text>
+                : <Text style={styles.rowName} numberOfLines={1}>{item.cardSnapshot?.name || '(unknown)'}</Text>}
+              {!item.cardSnapshot?.offensive && (item.cardSnapshot?.title || item.cardSnapshot?.company) && (
                 <Text style={styles.rowSub} numberOfLines={1}>
                   {[item.cardSnapshot?.title, item.cardSnapshot?.company].filter(Boolean).join(' · ')}
                 </Text>

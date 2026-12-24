@@ -11,8 +11,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import * as Linking from 'expo-linking';
+import { Covered } from '@/components/Covered';
 import { api } from '@/lib/api';
-import { deleteScan, getScan, knownTags, updateScan, type ScanRecord } from '@/lib/scans';
+import { deleteScan, getScan, keepCard, knownTags, updateScan, type ScanRecord } from '@/lib/scans';
 import type { Card } from '@/lib/types';
 
 export default function ScanDetailScreen() {
@@ -25,6 +26,8 @@ export default function ScanDetailScreen() {
   const [tagInput, setTagInput] = useState('');
   const [knownT, setKnownT] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [shown, setShown] = useState(false);
+  const covered = !!(live ?? scan?.cardSnapshot)?.offensive && !shown;
 
   useFocusEffect(useCallback(() => {
     let cancelled = false;
@@ -40,9 +43,12 @@ export default function ScanDetailScreen() {
       // sees the latest info every time they open this rolodex entry.
       try {
         const fresh = await api.publicCard(s.targetSlug);
+        // Not a card, for example the page of a hotel's network: it must not empty the contact.
+        if (!fresh?.name) return;
         if (!cancelled) setLive(fresh);
+        await keepCard(id, fresh);
       } catch {
-        // Offline — fall back to the snapshot stored at scan time.
+        // Offline — fall back to the stored snapshot.
       }
     })();
     return () => { cancelled = true; };
@@ -73,7 +79,7 @@ export default function ScanDetailScreen() {
   const onDelete = () => {
     Alert.alert(
       'Delete contact',
-      `Remove ${live?.name || scan?.cardSnapshot?.name || 'this contact'} from your rolodex?`,
+      `Remove ${(!covered && (live?.name || scan?.cardSnapshot?.name)) || 'this contact'} from your rolodex?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -113,29 +119,31 @@ export default function ScanDetailScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
-      <Stack.Screen options={{ title: view.name || 'Contact' }} />
+      <Stack.Screen options={{ title: (!covered && view.name) || 'Contact' }} />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
       >
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <View style={styles.hero}>
-            {view.photoUrl ? (
-              <Image source={{ uri: view.photoUrl }} style={styles.photo} />
-            ) : (
-              <View style={[styles.photo, styles.photoFallback]}>
-                <Text style={styles.initial}>{(view.name || '?').slice(0, 1).toUpperCase()}</Text>
-              </View>
-            )}
-            <Text style={styles.name}>{view.name}</Text>
-            {(view.title || view.company) ? (
-              <Text style={styles.sub}>{[view.title, view.company].filter(Boolean).join(' · ')}</Text>
-            ) : null}
-            {live && (
-              <Text style={styles.liveBadge}>● Live · refreshes when they update</Text>
-            )}
-          </View>
+          {covered ? <Covered what="card" onShow={() => setShown(true)} /> : (
+            <View style={styles.hero}>
+              {view.photoUrl ? (
+                <Image source={{ uri: view.photoUrl }} style={styles.photo} />
+              ) : (
+                <View style={[styles.photo, styles.photoFallback]}>
+                  <Text style={styles.initial}>{(view.name || '?').slice(0, 1).toUpperCase()}</Text>
+                </View>
+              )}
+              <Text style={styles.name}>{view.name}</Text>
+              {(view.title || view.company) ? (
+                <Text style={styles.sub}>{[view.title, view.company].filter(Boolean).join(' · ')}</Text>
+              ) : null}
+              {live && (
+                <Text style={styles.liveBadge}>● Live · refreshes when they update</Text>
+              )}
+            </View>
+          )}
 
           {(view.phones?.length || view.emails?.length) ? (
             <View style={styles.quickRow}>

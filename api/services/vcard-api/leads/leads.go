@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
+	"github.com/dynolabs-io/api/services/vcard-api/offensive"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
@@ -40,6 +41,7 @@ type Lead struct {
 	FromPhone  string    `json:"fromPhone,omitempty"`
 	Message    string    `json:"message,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
+	Offensive  bool      `json:"offensive,omitempty"` // only in the owner's list; the app then covers the lead
 }
 
 type Repo struct{ db *sql.DB }
@@ -90,6 +92,7 @@ func (r *Repo) ListForUser(ctx context.Context, userID string) ([]Lead, error) {
 		if err := rows.Scan(&l.ID, &l.TargetSlug, &l.FromName, &l.FromEmail, &l.FromPhone, &l.Message, &l.CreatedAt); err != nil {
 			return nil, err
 		}
+		l.Offensive = offensive.In(l.FromName, l.FromEmail, l.FromPhone, l.Message)
 		out = append(out, l)
 	}
 	return out, rows.Err()
@@ -148,6 +151,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "message too long")
 		return
 	}
+	l.Offensive = false // the sender does not decide it, and does not hear of it
 	if err := h.Repo.Create(r.Context(), &l); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err.Error())

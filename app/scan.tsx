@@ -99,6 +99,7 @@ export default function ScanScreen() {
           phone: card.phones?.[0] || '',
           email: card.emails?.[0] || '',
           photoUrl: card.photoUrl || '',
+          offensive: card.offensive ? 'yes' : '',
         },
       });
     } catch (e) {

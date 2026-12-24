@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dynolabs-io/api/services/vcard-api/cards"
+	"github.com/dynolabs-io/api/services/vcard-api/offensive"
 	"github.com/dynolabs-io/api/services/vcard-api/pgerr"
 )
 
@@ -61,6 +62,7 @@ type RevealedScanner struct {
 	PlaceName  string    `json:"placeName,omitempty"`
 	EventName  string    `json:"eventName,omitempty"`
 	ScannedAt  time.Time `json:"scannedAt"`
+	Offensive  bool      `json:"offensive,omitempty"` // the app then covers the entry
 }
 
 // Blocked is somebody whom a card owner no longer sees in the Inbox. Name is ""
@@ -69,6 +71,7 @@ type Blocked struct {
 	UserID    string    `json:"userId"`
 	Name      string    `json:"name,omitempty"`
 	BlockedAt time.Time `json:"blockedAt"`
+	Offensive bool      `json:"offensive,omitempty"` // the name; the app then covers it
 }
 
 type Repo struct{ db *sql.DB }
@@ -132,6 +135,7 @@ func (r *Repo) ConnectionsFor(ctx context.Context, ownerUserID string) ([]Reveal
 		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Email, &c.TargetSlug, &c.PlaceName, &c.EventName, &c.ScannedAt); err != nil {
 			return nil, err
 		}
+		c.Offensive = offensive.In(c.Name, c.Email, c.PlaceName, c.EventName)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -185,6 +189,7 @@ func (r *Repo) ListBlocks(ctx context.Context, ownerUserID string) ([]Blocked, e
 		if err := rows.Scan(&b.UserID, &b.BlockedAt, &b.Name); err != nil {
 			return nil, err
 		}
+		b.Offensive = offensive.In(b.Name)
 		out = append(out, b)
 	}
 	return out, rows.Err()
