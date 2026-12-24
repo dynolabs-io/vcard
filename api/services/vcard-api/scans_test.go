@@ -16,11 +16,11 @@ import (
 func TestScanIsChangedOnlyAsSeen(t *testing.T) {
 	e := setup(t)
 	u, other := e.signIn("u"), e.signIn("other")
-	patch := func(w who, id, seen, notes string) (int, scans.Scan) {
+	send := func(w who, id, match, notes string) (int, scans.Scan) {
 		r := httptest.NewRequest("PATCH", "/v1/scans/"+id, strings.NewReader(`{"notes":"`+notes+`"}`))
 		r.Header.Set("Authorization", "Bearer "+w.token)
-		if seen != "" {
-			r.Header.Set("If-Match", `"`+seen+`"`)
+		if match != "" {
+			r.Header.Set("If-Match", match)
 		}
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, r)
@@ -30,6 +30,7 @@ func TestScanIsChangedOnlyAsSeen(t *testing.T) {
 		}
 		return rec.Code, s
 	}
+	patch := func(w who, id, seen, notes string) (int, scans.Scan) { return send(w, id, `"`+seen+`"`, notes) }
 	// The time as the client gets it, as text.
 	list := func() (id, updatedAt, notes string) {
 		var all []struct{ ID, UpdatedAt, Notes string }
@@ -50,7 +51,7 @@ func TestScanIsChangedOnlyAsSeen(t *testing.T) {
 	if _, _, notes := list(); notes != "one" {
 		t.Errorf("%q was written over", notes)
 	}
-	if code, _ := patch(u, id, "", "last"); code != 200 {
+	if code, _ := send(u, id, "", "last"); code != 200 {
 		t.Errorf("no version: %d", code)
 	}
 	_, now, _ := list()
@@ -61,7 +62,7 @@ func TestScanIsChangedOnlyAsSeen(t *testing.T) {
 	}{
 		{other, id, now, 404}, {other, id, first, 404},
 		{u, "00000000-0000-0000-0000-000000000000", now, 404}, {u, "not-a-uuid", now, 404},
-		{u, id, "yesterday", 400},
+		{u, id, "yesterday", 400}, {u, id, "", 400},
 	} {
 		if code, _ := patch(c.w, c.id, c.seen, "x"); code != c.want {
 			t.Errorf("%+v: %d", c, code)

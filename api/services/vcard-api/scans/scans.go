@@ -428,8 +428,8 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ID = id
 	var seen *time.Time
-	if v := strings.Trim(r.Header.Get("If-Match"), `"`); v != "" {
-		t, err := time.Parse(time.RFC3339Nano, v)
+	if v := r.Header.Get("If-Match"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, strings.Trim(v, `"`))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "If-Match is not an updatedAt")
 			return
