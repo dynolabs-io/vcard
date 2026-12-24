@@ -34,6 +34,7 @@ func TestOffensiveTexts(t *testing.T) {
 		"SİKTİR GİT", "SIKTIR GIT", "s1kt1r", "siktiiiir", "s i k t i r", "orospu çocuğu", "OROSPU ÇOCUĞU", "0r0spu", "piç kurusu", "pic kurusu", "PİÇ KURUSU",
 		"amına koyayım", "amina koyayim", "AMINA KOYAYIM", "aminakoyim", "seni oldururum", "Şerefsiz!", "serefsiz",
 		"amına koyduğum", "Amına koyduğumun çocuğu", "AMINA KOYDUĞUMUN", "amina koydugumun", "amına kodumun", "amina kodumun yeri", "amına koydum", "amına kodum",
+		"You little bitch", "siktirin gidin", "ananı sikiyim", "amına koyacağım", "amına koduğumunun",
 		"siktiğimin herifi", "SİKTİĞİMİN", "ananı siktim", "anani siktim", "amına sokayım", "orospu'nun", "Şerefsiz’sin",
 		"يا شرموطه", "شـرمـوطـة", "شَرْمُوطَة", "كس امك", "کس امک", "کس\u200cکش", "Koss ommak", "иди НАХУЙ", "иди на хуй", "ебаный", "мать твою, ХУЙ", "मादरचोद!", "तू मादरचोद है",
 	} {
@@ -64,7 +65,7 @@ func TestOrdinaryWords(t *testing.T) {
 		// Companies, trades and other words
 		"analyst", "analysis", "assistant", "assessment", "associate", "assassin", "class", "compass", "bass", "document", "cumulative", "magna cum laude", "circumstances", "title",
 		"Who're you meeting at the fair?", "I have two colleagues who're interested in your product.", "We help founders who’re raising money", "WHO'RE WE?",
-		"You're a star", "You are a retailer", "Are you Kike from Madrid?", "Dick, Head of Sales", "Our bitch has five puppies", "faggots in gravy",
+		"You're a star", "You are a retailer", "Are you Kike from Madrid?", "Dick, Head of Sales", "You are a FAG distributor, right?", "Our bitch has five puppies", "faggots in gravy",
 		"therapist", "The Rapist", "grape", "rapeseed", "cockpit", "cocktail", "shuttlecock", "scrapbook", "snigger", "shiitake", "Matsushita", "swank", "FCUK", "PIC", "Send me a pic", "I got it", "sextant",
 		"chink in the armour", "Dyke Engineering", "Maine Coon", "a wetback fireplace", "The heat will kill you", "How do I kill a process?", "Break a leg",
 		"Fagott", "Retard de livraison", "Slut", "till slut", "siker", "sikerült", "sikereim", "Pust",

@@ -277,7 +277,7 @@ export default function ScanSaveScreen() {
                   <Text style={styles.rowLabel}>Reveal me to {(!offline && !covered && params.name) || 'this contact'}</Text>
                   <Text style={styles.rowHint}>
                     On: the owner of this card sees in their Inbox your name and e-mail address, when you scanned the
-                    card, and the place and the event shown above.{signedIn ? '' : ' You are not signed in, so they see it once you sign in.'}
+                    card, and the place and the event if they are shown above.{signedIn ? '' : ' You are not signed in, so they see it once you sign in.'}
                   </Text>
                   <Text style={styles.rowHint}>Off: they see only that somebody scanned it.</Text>
                   <Text style={styles.rowHint}>

@@ -12,7 +12,7 @@ package offensive
 //   - It counts in every language, also without accents. So these are not here:
 //     "sik" is "sık" (often) and "pic" a picture, "Kike" and "Ibne" are names,
 //     "retard" is a delay in French, "كسمك" can be "like a fish", "dick head" is
-//     "Dick, Head of Sales", "faggots" are a dish, "siktiğim" is "sıktığım" (that I
+//     "Dick, Head of Sales", "faggots" are a dish, "FAG" makes ball bearings, "siktiğim" is "sıktığım" (that I
 //     pressed), "behen chod" can be "sister, leave it".
 //   - If in doubt leave it out. Put the ordinary words that look like the new one
 //     into TestOrdinaryWords.
@@ -24,14 +24,14 @@ var words = []string{
 	"cunt", "cunts", "whore", "whores", "asshole", "assholes", "arsehole", "arseholes",
 	"cocksucker", "cocksuckers", "cock sucker", "cock suckers", "dickhead", "dickheads", "suck my dick", "suck my cock", "show me your tits",
 	"son of a bitch", "sons of bitches", "you bitch", "you bitches", "you are a bitch", "your a bitch", "you are such a bitch",
-	"stupid bitch", "stupid bitches", "dumb bitch", "fat bitch", "ugly bitch", "filthy bitch", "crazy bitch", "shut up bitch", "die bitch",
+	"you little bitch", "stupid bitch", "stupid bitches", "dumb bitch", "fat bitch", "ugly bitch", "filthy bitch", "crazy bitch", "shut up bitch", "die bitch",
 	"you slut", "you sluts", "you are a slut", "your a slut", "you are such a slut",
 	"stupid slut", "dirty slut", "ugly slut", "filthy slut", "cheap slut",
 	"you retard", "you retards", "you are a retard", "your a retard", "you are retarded", "stupid retard",
 	"piece of shit", "eat shit",
 	"nigger", "niggers", "nigga", "niggas", "faggot", "you faggots", "you are faggots",
 	"raghead", "ragheads", "towelhead", "towelheads",
-	"you are a fag", "you are a kike", "you are a gook", "you are a chink", "you are a spic", "you are a paki", "you are a tranny", "dirty kike",
+	"you are a kike", "you are a gook", "you are a chink", "you are a spic", "you are a paki", "you are a tranny", "dirty kike",
 	"kill yourself", "hope you die", "rape you",
 	"i will kill you", "i am going to kill you", "i am gonna kill you", "i want to kill you",
 	"we will kill you", "we'll kill you", "we are going to kill you", "we're going to kill you",
@@ -39,9 +39,9 @@ var words = []string{
 
 	// Turkish
 	"orospu", "orospular", "orospunun", "orospusun", "orospu çocuğu", "orospuçocuğu",
-	"siktir", "siktirgit", "sikeyim", "sikerim", "sikerler", "sikeceğim", "sikecem", "sikicem", "siktiğimin", "ananı siktim", "ananı sikim",
-	"amına koyayım", "amına koyim", "amına koyarım", "amına koyduğum", "amına koyduğumun",
-	"amına koduğum", "amına koduğumun", "amına kodumun", "amına sokayım", "amına sokarım",
+	"siktir", "siktirgit", "siktirin gidin", "sikeyim", "sikerim", "sikerler", "sikeceğim", "sikecem", "sikicem", "siktiğimin", "ananı siktim", "ananı sikim", "ananı sikiyim",
+	"amına koyayım", "amına koyim", "amına koyarım", "amına koyacağım", "amına koyduğum", "amına koyduğumun",
+	"amına koduğum", "amına koduğumun", "amına koduğumunun", "amına kodumun", "amına sokayım", "amına sokarım",
 	"amınakoyayım", "amınakoyim", "amınakoyarım", "amınakoydum", "amınakoyduğum", "amınakoyduğumun",
 	"amınakodum", "amınakoduğum", "amınakoduğumun", "amınakodumun", "ananın amı", "ananın amına", "ananı avradını",
 	"amcık", "amcıklar", "yarrak", "yarrağı", "yarrağım", "yarrağımı", "götveren", "götverenler",

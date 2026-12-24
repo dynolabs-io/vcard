@@ -43,6 +43,8 @@ export default function ScanDetailScreen() {
       // sees the latest info every time they open this rolodex entry.
       try {
         const fresh = await api.publicCard(s.targetSlug);
+        // Not a card, for example the page of a hotel's network: it must not empty the contact.
+        if (!fresh?.name) return;
         if (!cancelled) setLive(fresh);
         await keepCard(id, fresh);
       } catch {

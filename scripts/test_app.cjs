@@ -1181,7 +1181,7 @@ for (const signedIn of [true, false]) {
     env.params = { slug: 'abc', name: 'Ada' };
     const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
     const row = nodes(screen()).filter(n => n.type === 'View' && nodes(n).some(k => k.type === 'Switch') && /Reveal me/.test(text(n))).pop();
-    for (const what of [/your name and e-mail address/, /when you scanned/, /the place and the event/, /this scan only/, /Earlier scans stay/]) assert.match(text(row), what);
+    for (const what of [/your name and e-mail address/, /when you scanned/, /the place and the event if they are shown above/, /this scan only/, /Earlier scans stay/]) assert.match(text(row), what);
     assert.equal(/once you sign in/.test(text(row)), !signedIn);
     // Not sent yet: then to delete it is enough, also without a connection.
     assert.match(text(row), signedIn ? /delete this contact while you are online and signed in\./ : /delete this contact\./);
@@ -3170,6 +3170,15 @@ test('the Scanned list shows a card as the page of the contact has last got it: 
   assert.deepEqual(await open(unreachable), ['Hidden: this card may be offensive.']);
   assert.deepEqual(await open(refuses(404)), ['Hidden: this card may be offensive.']);
   assert.deepEqual(await open(card({ name: 'Ada', photoUrl: null })), ['Ada']);
+  // Answered, but not with a card: the contact stays as it is, on its page too.
+  for (const body of ['<html>Welcome to our network</html>', {}, [], null]) {
+    assert.deepEqual(await open(() => ({ body })), ['Ada'], JSON.stringify(body));
+    const page = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    env.params = { id: 'x' };
+    page();
+    await quiet();
+    assert.match(words(page()), /Ada/);
+  }
   const [{ cardSnapshot, ...rest }] = await p.lib('scans').listScans();
   assert.deepEqual([cardSnapshot.phones, cardSnapshot.photoUrl], [['1', '2'], undefined]);
   delete old.cardSnapshot;
