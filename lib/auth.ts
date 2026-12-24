@@ -11,7 +11,7 @@ import { api, ApiError, setAuthTokenProvider, type ConflictResolution, type User
 import { getDeviceId } from './device';
 import { connectLinkedIn } from './linkedin';
 import { clearScans, pullServerScans, pushLocalScans, scansBelongTo, scansLeftBy } from './scans';
-import { changeCard, deleteCard as deleteLocal, listCards as listLocal, saveCard as saveLocal } from './storage';
+import { changeCard, deleteCard as deleteLocal, inTurn, listCards as listLocal, saveCard as saveLocal } from './storage';
 import type { Card } from './types';
 
 const TOKEN_KEY = 'dynolabs.session.token';
@@ -348,7 +348,7 @@ async function askForDeletion(): Promise<void> {
 /** The account is gone: so are its session, its cards and all scans on this phone. */
 async function forgetAccount(): Promise<void> {
   forgotten = cachedToken;
-  for (const c of await listLocal()) {
+  for (const c of await inTurn(listLocal)) { // with the card that is being stored
     // No slug: made in this account but never sent. Kept, it would be sent later.
     if (c.userId || !c.slug) await deleteLocal(c.id);
   }

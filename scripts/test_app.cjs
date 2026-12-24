@@ -1766,6 +1766,29 @@ test('a card is made while the deletion is on its way, and both are answered wit
   assert.deepEqual([s.published, p.cards().length], [[], 1]);
 });
 
+test('a card reaches the server just before the deletion, and its answer comes about when the phone is cleaned up: it does not come back', async () => {
+  for (let at = -40; at <= 60; at += 4) { // below 0 the card is answered first
+    const go = {};
+    const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: async c => {
+      if (c.method === 'GET') return { body: [CARD] };
+      await new Promise(r => { go[c.method] = r; });
+      return c.method === 'DELETE' ? { status: 204 } : { status: 201, body: { ...c.body, id: 'c9', slug: 'pub', userId: 'u1' } };
+    } });
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await comes('the card on the server', () => go.POST);
+    const gone = p.lib('auth').deleteAccount();
+    await comes('the deletion on the server', () => go.DELETE);
+    env.slow = 6;
+    const [first, second] = at < 0 ? ['POST', 'DELETE'] : ['DELETE', 'POST'];
+    go[first]();
+    await pause(Math.abs(at));
+    go[second]();
+    await gone;
+    const { notice } = await list;
+    assert.deepEqual([p.cards(), notice], [[], undefined], `answered after ${at} ms`);
+  }
+});
+
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });
   await end();

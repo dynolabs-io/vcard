@@ -83,7 +83,7 @@ const sent = new Map<string, Promise<Card>>();
 function send(card: Card, madeIn: string | null, twin?: Card): Promise<Card> {
   let answer = sent.get(card.id);
   if (!answer) {
-    answer = (twin ? replaceLocal(card, twin) : create(card, madeIn)).catch(e => {
+    answer = (twin ? replaceLocal(card, twin, madeIn) : create(card, madeIn)).catch(e => {
       sent.delete(card.id);
       const never = e instanceof ApiError && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status);
       return never ? { ...card, refused: e.status === 401 ? refusal(e) : NOT_ACCEPTED } : card;
@@ -91,6 +91,11 @@ function send(card: Card, madeIn: string | null, twin?: Card): Promise<Card> {
     sent.set(card.id, answer);
   }
   return answer;
+}
+
+/** Nothing of a deleted account goes to the server any more, or back to this phone. */
+function stopIfDeleted(madeIn: string | null): void {
+  if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
 }
 
 async function create(card: Card, madeIn: string | null): Promise<Card> {
@@ -105,7 +110,7 @@ async function create(card: Card, madeIn: string | null): Promise<Card> {
   // user has asked to delete that account: then the card has left the phone with
   // it, or it waits there until it is saved again (see holdBack).
   const post = async () => {
-    if (accountDeleted(madeIn)) throw new ApiError(401, null, 'the account was deleted');
+    stopIfDeleted(madeIn);
     return api.createCard(body);
   };
   const saved = await post().catch(async e => {
@@ -113,17 +118,18 @@ async function create(card: Card, madeIn: string | null): Promise<Card> {
     if (here && !here.refused) return post();
     throw e;
   });
-  return replaceLocal(card, saved);
+  return replaceLocal(card, saved, madeIn);
 }
 
 /** The server's card takes the place of the one that was made here. Pictures
  *  that are still files stay on it until sendPictures has brought them up. */
-async function replaceLocal(made: Card, saved: Card): Promise<Card> {
+async function replaceLocal(made: Card, saved: Card, madeIn: string | null): Promise<Card> {
   const card = { ...((await getCard(saved.id)) ?? saved) }; // a twin may be on this phone already
   for (const [field] of PICTURES) {
     if (!card[field] && made[field]?.startsWith('file:')) card[field] = made[field];
   }
   await deleteLocal(made.id);
+  stopIfDeleted(madeIn); // the answer may come after the clean-up
   await saveLocal(card);
   return card;
 }
