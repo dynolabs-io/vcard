@@ -2,7 +2,7 @@
 // AsyncStorage so the app works offline; on every successful API call
 // we refresh the local cache.
 
-import { api, ApiError } from './api';
+import { api, ApiError, boot } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
 import { uploadPhoto } from './photo';
@@ -18,8 +18,9 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // ALWAYS start from local cards so an offline-created card (saved when
   // the API was unreachable) doesn't disappear once the API comes back.
   // Then merge any new server cards that we don't already have locally.
-  const { token } = getAuthSnapshot();
   const local = await listLocal();
+  await boot; // the Cards tab is on the screen before the session has been read
+  const { token } = getAuthSnapshot();
   let remote: Card[];
   try {
     remote = await api.listCards();
@@ -49,7 +50,7 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // Nobody waits for pictures, an upload may take a minute. What does not go
   // up now stays a file on the card and is tried again the next time.
   for (const c of cards) void sendPictures(c.id);
-  return { cards, source: 'remote', notice: refused.join('\n\n') || undefined };
+  return { cards, source: 'remote', notice: (!accountDeleted(token) && refused.join('\n\n')) || undefined };
 }
 
 /** The stored card a screen knows by this id. It may have got its server id since. */
@@ -174,7 +175,11 @@ export async function sendPictures(id: string): Promise<string | undefined> {
 export async function updateCardSynced(edited: Card, opened: Card): Promise<string | undefined> {
   const next = { ...(await current(edited)) };
   // Not on the server yet: it goes there when the Cards tab opens.
-  if (!next.slug) { await saveLocal({ ...next, refused: undefined }); return undefined; }
+  if (!next.slug) {
+    const kept = await changeCard(next.id, () => ({ ...next, refused: undefined }));
+    if (!kept) throw new Error(refusal(new ApiError(401, null, 'it has left the phone, with its account')));
+    return undefined;
+  }
 
   const stored = await getCard(next.id);
   const changed: typeof PICTURES[number][0][] = [];

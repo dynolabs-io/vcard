@@ -30,7 +30,7 @@ export class TimeoutError extends Error {
 // read. A request made before that waits: the Cards tab is on the screen first,
 // and without the session the server would show it an anonymous phone's cards.
 let booted!: () => void;
-const boot = new Promise<void>(done => { booted = done; });
+export const boot = new Promise<void>(done => { booted = done; });
 let authTokenProvider: () => Promise<string | null> = () => boot.then(() => authTokenProvider());
 let onTokenRejected: (token: string) => Promise<void> = async () => {};
 /** `rejected` hears about a token the server no longer accepts (401): it has
