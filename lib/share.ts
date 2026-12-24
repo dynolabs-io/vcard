@@ -4,6 +4,7 @@
 // crashes when ANY screen that imports share.ts mounts (incl card detail).
 // v57 regression — back to lazy.
 
+import { keepOut } from './telemetry';
 import type { Card } from './types';
 import { buildVCard } from './vcard';
 
@@ -61,6 +62,7 @@ export async function shareVCard(card: Card, profileUrl?: string): Promise<void>
   }
   const text = buildVCard(card, { profileUrl, photoUrl: card.photoUrl ?? undefined, thumbnailBase64 });
   const fileName = `${safe(card.name || 'vcard')}.vcf`;
+  if (card.name) keepOut(fileName);
   // Counts only: these lines end up in the server log. The file name and its
   // address hold the person's name, so they stay out as well.
   await logStep('share-vcard.4.before-new-file', {
@@ -85,6 +87,7 @@ export async function shareVCard(card: Card, profileUrl?: string): Promise<void>
 export async function sharePNGFromBase64(base64: string, fileName: string, dialogTitle: string): Promise<void> {
   const { File, Paths } = require('expo-file-system');
   const Sharing = require('expo-sharing');
+  keepOut(fileName);
   const file = new File(Paths.cache, fileName);
   if (file.exists) file.delete();
   file.create();

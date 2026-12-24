@@ -157,7 +157,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			GENERATED ALWAYS AS (split_part(serial_number, '-', 1)) STORED`,
 		`CREATE INDEX IF NOT EXISTS wallet_reg_slug_idx ON wallet_registrations(slug)`,
 		belongsToCard("wallet_registrations", "slug"),
-		// Images of deleted cards that storage has not confirmed as gone; see
+		// Images that no card shows and storage has not confirmed as gone; see
 		// PhotoCleaner.
 		`CREATE TABLE IF NOT EXISTS photo_deletions (
 			slug        TEXT PRIMARY KEY,
@@ -166,6 +166,8 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`,
 		`CREATE INDEX IF NOT EXISTS photo_deletions_due_idx ON photo_deletions(next_try_at)`,
+		// The app no longer shows such a logo and leaves it to us to clear it.
+		`UPDATE cards SET brand_logo_url = NULL WHERE brand_logo_url LIKE '` + deadLogos + `%'`,
 	}
 	for _, s := range stmts {
 		if _, err := db.ExecContext(ctx, s); err != nil {

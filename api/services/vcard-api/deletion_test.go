@@ -248,7 +248,7 @@ func TestWalletRegistrationNeedsACard(t *testing.T) {
 // makeDue ends the waiting time of every image deletion that failed.
 func (e *env) makeDue() {
 	e.t.Helper()
-	if _, err := e.db.Exec(`UPDATE photo_deletions SET next_try_at = now()`); err != nil {
+	if _, err := e.db.Exec(`UPDATE photo_deletions SET next_try_at = now() WHERE next_try_at < 'infinity'`); err != nil {
 		e.t.Fatal(err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,11 +169,13 @@ type claimReq struct {
 	// Per-conflict resolution. Only needed when the same slug already
 	// exists on the user's account AND the device has a local copy with
 	// different content. winner ∈ "local" | "remote" | "both".
-	Conflicts []struct {
-		Slug   string     `json:"slug"`
-		Winner string     `json:"winner"`
-		Local  *localCard `json:"local,omitempty"`
-	} `json:"conflicts,omitempty"`
+	Conflicts []conflict `json:"conflicts,omitempty"`
+}
+
+type conflict struct {
+	Slug   string     `json:"slug"`
+	Winner string     `json:"winner"`
+	Local  *localCard `json:"local,omitempty"`
 }
 
 // localCard is the app's own copy of a card. The app keeps timestamps as
@@ -227,6 +230,15 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		claimed = ids
 	}
 
+	// "both" makes a new card every time it is asked. It comes after everything that
+	// may have to be tried again, see ErrBusy below.
+	rank := func(c conflict) int {
+		if c.Winner == "both" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(req.Conflicts, func(a, b conflict) int { return rank(a) - rank(b) })
 	var resolved []*cards.Card
 	for _, c := range req.Conflicts {
 		if c.Slug == "" || c.Winner == "" {
@@ -239,6 +251,10 @@ func (h *Handlers) claim(w http.ResponseWriter, r *http.Request) {
 		out, err := h.Cards.ResolveConflict(r.Context(), uid, c.Slug, c.Winner, local)
 		if errors.Is(err, cards.ErrNoAccount) {
 			writeErr(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		if errors.Is(err, cards.ErrBusy) {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		if err != nil {

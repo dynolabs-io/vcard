@@ -13,18 +13,15 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { SymbolView } from 'expo-symbols';
-import { api, profileUrl } from '@/lib/api';
-import { config } from '@/lib/config';
+import { api, slugIn } from '@/lib/api';
 import type { Card } from '@/lib/types';
 
 // vCard or URL — detect which.
 function parseScanned(data: string): { kind: 'url'; slug: string } | { kind: 'vcard'; text: string } | null {
   const trimmed = data.trim();
   if (trimmed.startsWith('BEGIN:VCARD')) return { kind: 'vcard', text: trimmed };
-  // Match either /v/<slug> (online-mode QR) or /c/<slug> (web profile).
-  const m = trimmed.match(/^https?:\/\/[^/]+\/(?:v|c)\/([a-z2-9-]+)$/i);
-  if (m) return { kind: 'url', slug: m[1] };
-  return null;
+  const slug = /^https?:/i.test(trimmed) && slugIn(trimmed);
+  return slug ? { kind: 'url', slug } : null;
 }
 
 // Parse a vCard 3.0 text into a minimal Card-like shape.
@@ -82,8 +79,7 @@ export default function ScanScreen() {
       } else {
         card = parseVCard(parsed.text);
         // If the vCard had our profile URL, extract slug.
-        const m = parsed.text.match(new RegExp(`/c/([a-z2-9-]+)`));
-        if (m) slug = m[1];
+        slug = slugIn(parsed.text);
       }
       router.replace({
         pathname: '/scan/save',
@@ -94,7 +90,7 @@ export default function ScanScreen() {
           company: card.company || '',
           phone: card.phones?.[0] || '',
           email: card.emails?.[0] || '',
-          photoUrl: card.photoUrl || (slug ? `${config.cdnBase}/p/${slug}` : ''),
+          photoUrl: card.photoUrl || '',
         },
       });
     } catch (e) {

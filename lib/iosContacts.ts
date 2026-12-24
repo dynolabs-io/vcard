@@ -16,16 +16,46 @@ const SLUG_RE = new RegExp(
   `^https?://${config.webBase.replace(/^https?:\/\//, '').replace(/\./g, '\\.')}/c/([a-z2-9-]+)$`,
 );
 
+/** What an iPhone contact has of the fields we compare with a card. */
+type Details = { phones?: string[]; emails?: string[]; title?: string; company?: string };
+
 export type MatchedContact = {
   contactId: string;
   name: string;
   slug: string;
-  /** Snapshot of the iOS Contact's current data so we can compare. */
-  phone?: string;
-  email?: string;
-  title?: string;
-  company?: string;
+} & Details;
+
+type ContactFields = Pick<Contacts.Contact, 'phoneNumbers' | 'emails' | 'jobTitle' | 'company'>;
+const details = (c: ContactFields): Details => ({
+  phones: c.phoneNumbers?.map(p => p.number ?? ''),
+  emails: c.emails?.map(e => e.email ?? ''),
+  title: c.jobTitle,
+  company: c.company,
+});
+
+// The same number may be written in several ways.
+const samePhone = (n: string) => n.replace(/[^\d+]/g, '').replace(/^00/, '+');
+const sameEmail = (e: string) => e.trim().toLowerCase();
+const missing = (card: string[] = [], contact: string[] = [], same: (s: string) => string) => {
+  const known = new Set(contact.map(same));
+  return card.filter(s => same(s) && !known.has(same(s)) && known.add(same(s)));
 };
+
+/** What the card has and the contact has not. The contact may hold what the user
+ *  wrote, so nothing in it is replaced: a title or company only fills a gap. */
+function additions(contact: Details, card: Details) {
+  return {
+    phones: missing(card.phones, contact.phones, samePhone),
+    emails: missing(card.emails, contact.emails, sameEmail),
+    title: contact.title ? undefined : card.title,
+    company: contact.company ? undefined : card.company,
+  };
+}
+
+export function needsUpdate(contact: Details, card: Details): boolean {
+  const add = additions(contact, card);
+  return !!(add.phones.length || add.emails.length || add.title || add.company);
+}
 
 export async function requestContactsPermission(): Promise<boolean> {
   try {
@@ -72,29 +102,16 @@ export async function findDynolabsContacts(): Promise<MatchedContact[]> {
         contactId: c.id || '',
         name: c.name || (c.firstName || '') + ' ' + (c.lastName || ''),
         slug: m[1],
-        phone: c.phoneNumbers?.[0]?.number,
-        email: c.emails?.[0]?.email,
-        title: (c as { jobTitle?: string }).jobTitle,
-        company: (c as { company?: string }).company,
+        ...details(c),
       });
     }
   }
   return out;
 }
 
-/** Apply server-current card fields onto an iOS Contact. Returns true
+/** Add to an iOS Contact what the card has and it has not. Returns true
  *  if a write actually occurred (caller can show a small confirmation). */
-export async function updateContactFromCard(
-  contactId: string,
-  card: {
-    name: string;
-    title?: string;
-    company?: string;
-    phones?: string[];
-    emails?: string[];
-    photoUrl?: string;
-  },
-): Promise<boolean> {
+export async function updateContactFromCard(contactId: string, card: Details): Promise<boolean> {
   try {
     const existing = await Contacts.getContactByIdAsync(contactId, [
       Contacts.Fields.Name,
@@ -103,16 +120,21 @@ export async function updateContactFromCard(
       Contacts.Fields.JobTitle,
       Contacts.Fields.Company,
     ]);
-    if (!existing) return false;
-    const patch = {
-      ...existing,
+    if (!existing || !needsUpdate(details(existing), card)) return false;
+    const add = additions(details(existing), card);
+    // iOS leaves alone what is not named here, except the kind of contact.
+    await Contacts.updateContactAsync({
       id: contactId,
-      phoneNumbers: (card.phones || []).map(n => ({ number: n, label: 'mobile' })),
-      emails: (card.emails || []).map(e => ({ email: e, label: 'work' })),
-      jobTitle: card.title,
-      company: card.company,
-    } as Contacts.Contact & { id: string };
-    await Contacts.updateContactAsync(patch);
+      contactType: existing.contactType,
+      ...(add.phones.length && {
+        phoneNumbers: [...(existing.phoneNumbers ?? []), ...add.phones.map(n => ({ number: n, label: 'mobile' }))],
+      }),
+      ...(add.emails.length && {
+        emails: [...(existing.emails ?? []), ...add.emails.map(e => ({ email: e, label: 'work' }))],
+      }),
+      ...(add.title && { jobTitle: add.title }),
+      ...(add.company && { company: add.company }),
+    });
     return true;
   } catch {
     return false;

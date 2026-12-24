@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,13 +43,18 @@ func (s memStore) Get(_ context.Context, k string) (io.ReadCloser, string, int64
 // fakeAPI answers the access check the way vcard-api does.
 func fakeAPI(t *testing.T) *httptest.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/c/{slug}/access", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/c/{slug}/access", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost { // before an upload, with the name of the image
+			r.SetPathValue("slug", strings.TrimSuffix(r.PathValue("slug"), "-brand"))
+		}
 		switch {
 		case r.PathValue("slug") == "broken22":
 			w.WriteHeader(http.StatusInternalServerError)
+		case r.PathValue("slug") == "busy2345": // the old picture is being removed right now
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case len(r.Header.Get("X-Device-Id")) > 200:
 			w.WriteHeader(http.StatusBadRequest)
-		case r.PathValue("slug") == "gone2345" && r.Header.Get("Authorization") == "Bearer cleanup":
+		case slices.Contains([]string{"gone2345", "abcd2345-photo", "abcd2345-brand"}, r.PathValue("slug")) && r.Header.Get("Authorization") == "Bearer cleanup":
 			w.WriteHeader(http.StatusNoContent) // vcard-api knows its own signature
 		case r.PathValue("slug") != "abcd2345":
 			w.WriteHeader(http.StatusNotFound)
@@ -87,13 +94,15 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 		{"impossible device deletes", "DELETE", "/p/abcd2345", "X-Device-Id", strings.Repeat("a", 201), nil, 400},
 		{"no such card", "POST", "/p/zzzz2345", "X-Device-Id", "mine", png, 404},
 		{"check unavailable", "POST", "/p/broken22", "X-Device-Id", "mine", png, 502},
+		{"try again", "POST", "/p/busy2345", "X-Device-Id", "mine", png, 503},
 		{"owner upload by device", "POST", "/p/abcd2345", "X-Device-Id", "mine", png, 201},
 		{"owner logo by session", "POST", "/p/abcd2345-brand", "Authorization", "Bearer mine", png, 201},
 		{"owner uploads a non-image", "POST", "/p/abcd2345", "X-Device-Id", "mine", []byte("<html>"), 400},
 		{"public read", "GET", "/p/abcd2345", "", "", nil, 200},
 		{"clean-up by a stranger", "DELETE", "/p/gone2345", "X-Device-Id", "mine", nil, 404},
 		{"clean-up by vcard-api", "DELETE", "/p/gone2345", "Authorization", "Bearer cleanup", nil, 204},
-		{"delete names the card", "DELETE", "/p/abcd2345-brand", "X-Device-Id", "mine", nil, 400},
+		{"owner deletes one image", "DELETE", "/p/abcd2345-brand", "X-Device-Id", "mine", nil, 404},
+		{"unknown image", "DELETE", "/p/abcd2345-other", "Authorization", "Bearer cleanup", nil, 400},
 	} {
 		if got := do(c.method, c.path, c.header, c.value, c.body); got != c.want {
 			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
@@ -104,6 +113,40 @@ func TestPhotoWritesNeedTheOwner(t *testing.T) {
 	}
 	if got := do("DELETE", "/p/abcd2345", "X-Device-Id", "mine", nil); got != 204 || len(photos.m) != 0 {
 		t.Fatalf("owner delete: %d, %d objects left", got, len(photos.m))
+	}
+}
+
+// vcard-api removes the photo or the logo alone when the owner took it off.
+func TestOneImageIsRemoved(t *testing.T) {
+	api := fakeAPI(t)
+	for name, left := range map[string]string{"abcd2345-photo": "abcd2345-brand.jpg", "abcd2345-brand": "abcd2345.jpg"} {
+		photos := memStore{m: map[string][]byte{"abcd2345.jpg": png, "abcd2345-brand.jpg": png}}
+		r := httptest.NewRequest("DELETE", "/p/"+name, nil)
+		r.Header.Set("Authorization", "Bearer cleanup")
+		rec := httptest.NewRecorder()
+		newMux(photos, ownerCheck(api.URL), "", nil).ServeHTTP(rec, r)
+		if _, ok := photos.m[left]; rec.Code != 204 || len(photos.m) != 1 || !ok {
+			t.Errorf("%s: %d, %d images left", name, rec.Code, len(photos.m))
+		}
+	}
+}
+
+// vcard-api must hear of an upload before the image is stored, and under its
+// name: a removal it has queued would take the new image.
+func TestUploadIsAnnounced(t *testing.T) {
+	for _, name := range []string{"abcd2345", "abcd2345-brand"} {
+		photos := memStore{m: map[string][]byte{}}
+		var asked []string
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, fmt.Sprintf("%s %s, %d stored", r.Method, r.URL.Path, len(photos.m)))
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer api.Close()
+		rec := httptest.NewRecorder()
+		newMux(photos, ownerCheck(api.URL), "", nil).ServeHTTP(rec, httptest.NewRequest("POST", "/p/"+name, bytes.NewReader(png)))
+		if want := "POST /v1/c/" + name + "/access, 0 stored"; rec.Code != 201 || len(asked) == 0 || asked[0] != want {
+			t.Errorf("%d, asked %q, want %q first", rec.Code, asked, want)
+		}
 	}
 }
 
@@ -135,7 +178,7 @@ func TestUploadOutlivedByTheCard(t *testing.T) {
 		var asked int
 		owner := func(r *http.Request, slug string) (int, bool) {
 			asked++
-			if slug != "abcd2345" || r.Header.Get("X-Device-Id") != "mine" {
+			if slug != "abcd2345-brand" || r.Header.Get("X-Device-Id") != "mine" {
 				t.Errorf("%s: asked for %q", name, slug)
 			}
 			if asked == 1 {

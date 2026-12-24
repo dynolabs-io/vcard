@@ -17,17 +17,16 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
-import { api, type InboxSummary, type Lead, type RevealedScanner, type ReachStats } from '@/lib/api';
+import { api, type InboxSummary, type Lead, type ReachStats, type RevealedScanner } from '@/lib/api';
 import { getAuthSnapshot } from '@/lib/auth';
 import { listCards } from '@/lib/storage';
-import type { Card } from '@/lib/types';
 
 export default function InboxScreen() {
   const router = useRouter();
   const [summary, setSummary] = useState<InboxSummary | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [connections, setConnections] = useState<RevealedScanner[]>([]);
-  const [reach, setReach] = useState<ReachStats | null>(null);
+  const [reach, setReach] = useState<ReachStats['totals'] | null>(null);
   const [signedIn, setSignedIn] = useState(getAuthSnapshot().signedIn);
 
   useFocusEffect(useCallback(() => {
@@ -42,27 +41,17 @@ export default function InboxScreen() {
     }
     (async () => {
       try {
-        const [s, l, c] = await Promise.all([
+        const [s, l, c, r] = await Promise.all([
           api.scansInbox(),
           api.leadsList(),
           api.connectionsList(),
+          reachOfAllCards(),
         ]);
         if (cancelled) return;
         setSummary(s);
         setLeads(l);
         setConnections(c);
-        // TBD-V09: fetch per-card reach for the user's first slugged
-        // card. The new /v1/inbox/reach endpoint (TBD-V08) returns
-        // profile/vcf/pkpass intent-level breakdown that the scansInbox
-        // summary alone can't express.
-        const cards = await listCards();
-        const primary = cards.find((c: Card) => Boolean(c.slug));
-        if (primary?.slug) {
-          try {
-            const r = await api.inboxReach(primary.slug);
-            if (!cancelled) setReach(r);
-          } catch { /* reach is optional — not signed-in / not owner / etc. */ }
-        }
+        setReach(r);
       } catch { /* offline ok */ }
     })();
     return () => { cancelled = true; };
@@ -77,8 +66,9 @@ export default function InboxScreen() {
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
           <Text style={styles.emptyTitle}>Sign in to see your inbox</Text>
           <Text style={styles.emptyBody}>
-            Once signed in you can see who scanned your card, where they
-            were, and any callback requests from your public profile.
+            Once signed in you can see how often your card was opened, who
+            scanned it and shared their name with you, and any callback
+            requests from your public profile.
           </Text>
           <Pressable
             onPress={() => router.push('/(tabs)/account')}
@@ -91,7 +81,9 @@ export default function InboxScreen() {
     );
   }
 
-  const empty = !summary || (summary.totalScans === 0 && leads.length === 0 && connections.length === 0);
+  // Somebody who opens the card with the phone camera is in `reach` only.
+  const opened = reach ? reach.profile + reach.vcf + reach.pkpass : 0;
+  const empty = !summary || (summary.totalScans === 0 && opened === 0 && leads.length === 0 && connections.length === 0);
 
   return (
     <SafeAreaView style={styles.root}>
@@ -124,9 +116,9 @@ export default function InboxScreen() {
                   <>
                     <Text style={[styles.sectionTitle, { marginTop: 16 }]}>BY INTENT (last 30 days)</Text>
                     <View style={styles.reachGrid}>
-                      <Stat label="Profile views" value={reach.totals.profile} />
-                      <Stat label="Contact saves" value={reach.totals.vcf} />
-                      <Stat label="Wallet adopts" value={reach.totals.pkpass} />
+                      <Stat label="Profile views" value={reach.profile} />
+                      <Stat label="Contact saves" value={reach.vcf} />
+                      <Stat label="Wallet adopts" value={reach.pkpass} />
                     </View>
                   </>
                 )}
@@ -185,6 +177,15 @@ export default function InboxScreen() {
       )}
     </SafeAreaView>
   );
+}
+
+/** How often the cards on this phone were opened, saved and added to Wallet. A
+ *  card the server gives no numbers for (another owner, no connection) is left out. */
+async function reachOfAllCards(): Promise<ReachStats['totals']> {
+  const slugs = (await listCards()).flatMap(c => c.slug ?? []);
+  const answers = await Promise.all(slugs.map(slug => api.inboxReach(slug).then(r => r.totals, () => null)));
+  const sum = (kind: keyof ReachStats['totals']) => answers.reduce((n, t) => n + (t?.[kind] ?? 0), 0);
+  return { profile: sum('profile'), vcf: sum('vcf'), pkpass: sum('pkpass') };
 }
 
 function Stat({ label, value }: { label: string; value: number }) {

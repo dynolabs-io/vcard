@@ -68,13 +68,15 @@ func TestAccessTellsWhoIsSignedIn(t *testing.T) {
 		"signed in on the device": {who{device: "device-access", token: user.token}, 204, "valid"},
 		"signed in, not theirs":   {user, 403, ""},
 	} {
-		req := httptest.NewRequest("GET", "/v1/c/"+c.Slug+"/access", nil)
-		req.Header.Set("X-Device-Id", r.w.device)
-		req.Header.Set("Authorization", "Bearer "+r.w.token)
-		rec := httptest.NewRecorder()
-		e.h.ServeHTTP(rec, req)
-		if got := rec.Header().Get("X-Vcard-Session"); rec.Code != r.status || got != r.want {
-			t.Errorf("%s: %d, session %q", name, rec.Code, got)
+		for _, method := range []string{"GET", "POST"} { // POST before an upload
+			req := httptest.NewRequest(method, "/v1/c/"+c.Slug+"/access", nil)
+			req.Header.Set("X-Device-Id", r.w.device)
+			req.Header.Set("Authorization", "Bearer "+r.w.token)
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			if got := rec.Header().Get("X-Vcard-Session"); rec.Code != r.status || got != r.want {
+				t.Errorf("%s, %s: %d, session %q", name, method, rec.Code, got)
+			}
 		}
 	}
 }

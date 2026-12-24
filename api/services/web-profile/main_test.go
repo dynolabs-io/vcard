@@ -63,3 +63,27 @@ func TestAnswersFollowVcardAPI(t *testing.T) {
 		}
 	}
 }
+
+// The page asks strangers for name and address: the notice is linked there, and
+// only where the installation has one.
+func TestPrivacyLink(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"slug":"abcd2345","name":"Ada"}`))
+	}))
+	defer api.Close()
+	for _, url := range []string{"", "https://example.com/privacy/"} {
+		t.Setenv("PRIVACY_URL", url)
+		rec := httptest.NewRecorder()
+		newMux(api.URL).ServeHTTP(rec, httptest.NewRequest("GET", "/c/abcd2345", nil))
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, "<h1>Ada</h1>") {
+			t.Fatalf("PRIVACY_URL %q: %d %s", url, rec.Code, body)
+		}
+		if got := strings.Contains(body, `<a href="https://example.com/privacy/">How these details are used</a>`); got != (url != "") {
+			t.Errorf("PRIVACY_URL %q: link on the page: %v", url, got)
+		}
+		if url == "" && strings.Contains(body, "How these details are used") {
+			t.Error("no PRIVACY_URL, and a link that leads nowhere is on the page")
+		}
+	}
+}

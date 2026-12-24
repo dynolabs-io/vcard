@@ -30,7 +30,7 @@ export default function EditCard() {
   }
 
   const onSubmit = async (next: Card) => {
-    const notice = await updateCardSynced(next); // a refusal is shown by the form
+    const notice = await updateCardSynced(next, initial); // a refusal is shown by the form
     if (notice) Alert.alert('Card saved', notice, [{ text: 'OK', onPress: () => router.back() }]);
     else router.back();
   };

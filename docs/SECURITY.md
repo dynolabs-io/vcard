@@ -11,9 +11,11 @@
 
 After either path succeeds, `vcard-api` issues its own HS256 JWT (type `SessionClaims` in `api/services/vcard-api/auth`) signed with `VCARD_HMAC_SECRET` (32-byte hex secret, K8s secret `vcard-hmac`). All `/v1/*` endpoints that require auth (`/users/me`, `/cards*`, `/scans*`, `/leads*`, `/cards/claim`, `/enrich/linkedin`) use the same `Authorization: Bearer …` header.
 
-A session whose account no longer exists gets 401 on every route that needs a session, and on `POST /v1/cards`. The app then signs itself out, and the cards and scans on the phone stay: an expired session gets the same 401 as a deleted account, so a 401 alone is no order to erase anything. If another account signs in on that phone later, it receives the scans.
+A session whose account no longer exists gets 401 on every route that needs a session, and on `POST /v1/cards`. The app then signs itself out, and the cards and scans on the phone stay: an expired session gets the same 401 as a deleted account, so a 401 alone is no order to erase anything. If another account signs in on that phone later, it receives the scans, without a "Reveal me" that the account before it had switched on. After a plain sign-out it receives only the scans that had not been sent yet, also without.
 
-There is one exception. The app stores that it has sent `DELETE /v1/users/me` before it sends it. If the answer never arrives, also across a restart, the next 401 means that the deletion worked: the app then removes the account's cards and all scans from the phone and tells the user. If the account answers instead, the mark is removed.
+There is one exception. The app stores that it has sent `DELETE /v1/users/me` before it sends it. If the answer never arrives, also across a restart, the next 401 means that the deletion worked: the app then removes the account's cards and all scans from the phone and tells the user. Not if the session itself is over (its `exp` has passed, or passes within a day: the phone's clock may be wrong): then the app only signs out, and nothing is erased. If the account answers instead, the mark is removed, unless the user has asked for the deletion once more since the app put that question.
+
+While that request is on its way, any other request that is refused waits for its answer, up to 20 seconds, before the app decides what the refusal means: a card that was made in the account and never sent must not be published after it, as a card of the phone. For the same reason such a card stays on the phone, and is not sent by itself, if the user signs out by hand after an answer got lost, or if the session is over by then.
 
 **Device identity.** An app that is not signed in proves which cards are its own with its device id, in the header `X-Device-Id` and nowhere else: never in an address, because addresses end up in access logs. The id is a random UUID from the operating system, made at the first start. An id from an older build stays as it is: with a new one its owner would lose the cards. The server never returns it to other callers.
 
@@ -25,7 +27,7 @@ All under ns `dynolabs` on the production cluster. Source-of-truth for refs is e
 
 | Secret | Consumed by | Purpose | Provisioned? |
 |---|---|---|---|
-| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens. Two more keys are derived from it, one per purpose: for the LinkedIn assertion between the two services, and for the request of `vcard-api` to remove the photos of a deleted card | Yes, for both (`linkedin-oauth` since 2026-12-24) |
+| `vcard-hmac` | `vcard-api` and `linkedin-oauth`, env `VCARD_HMAC_SECRET` | HS256 session tokens. Two more keys are derived from it, one per purpose: for the LinkedIn assertion between the two services, and for the request of `vcard-api` to remove pictures that no card shows any more | Yes, for both (`linkedin-oauth` since 2026-12-24) |
 | `vcard-postgres-app` (CNPG-issued) | `vcard-api` env `DATABASE_URL` | PG connection string | Yes (CNPG-managed) |
 | `iogrid-proxy-creds` | `vcard-api` env `IOGRID_API_KEY` / `IOGRID_WORKSPACE` / `IOGRID_PROXY_URL` | iogrid customer auth for LinkedIn-vanity enrichment | Yes (minted 2026-05-21). Canonical empty-shape lives in-tree at `api/deploy/iogrid-proxy-creds.example.yaml` (PR #3, 2026-05-22) — committed with empty values so the shape is discoverable without leaking real keys |
 | `vcard-objectstore` | `photo-cdn` env `S3_*`, and the Deployment `objectstore` | The login of the photo store (SeaweedFS). A NetworkPolicy lets only Pods of the namespace `dynolabs` reach the store | Yes (2026-12-24, sealed in the deployment repository) |
@@ -44,13 +46,15 @@ The iOS release has its own secrets, in this GitHub repository: the App Store Co
 ## Secret operational rules
 
 - **Never commit secret material.** `.gitignore` blocks `*.p12` / `*.p8` / `.env*` (verify before any `git add -A`).
-- **Never log secret values or contact data.** The app's error reports (`/v1/crash`) carry steps, ids and counts, never the content of a card. Logs use redacted forms: `email_domain` (not full email), `redactVanity()` (first-3 + `***`), `hasVanity` (boolean, not the value). The `linkedin-oauth` `rawKeys` log line is the only place that surfaces field-presence — never the field values themselves.
+- **Never log secret values or contact data.** The app's error reports (`/v1/crash`) carry steps, ids and counts, never the content of a card; the name of a file in an error text is replaced, with or without its ending, because a shared card is a file with the name of the person. Logs use redacted forms: `email_domain` (not full email), `redactVanity()` (first-3 + `***`), `hasVanity` (boolean, not the value). The `linkedin-oauth` `rawKeys` log line is the only place that surfaces field-presence — never the field values themselves.
 - **Rotation: iogrid API key**. To rotate, mint a new one and `UPDATE api_key SET revoked_at=now() WHERE id='<old-id>'` in the iogrid `billing` DB. See [`RUNBOOKS.md`](RUNBOOKS.md) "Mint a fresh iogrid API key".
 - **Rotation: session HMAC**. Rotating `VCARD_HMAC_SECRET` invalidates every active session. Coordinate with a release window.
 
 ## Photo CDN — uploads and serving
 
 `photo-cdn` (`api/services/photo-cdn/main.go`) creates the `vcard-photos` bucket at its start if it is missing; with `STORE_BINDING_DIR` the bucket has to exist. Uploads go through the service (`PutObject`); reads stream from the service too (`GetObject`). There's no client-side presigned upload URL today — every byte transits via `photo-cdn`. This is intentional for Phase 0 (one round-trip simpler; bucket is invisible to the public). If/when we expose presigned uploads in the future, file an ADR.
+
+When the owner takes a photo or logo off a card, or points the card at a picture elsewhere, its file goes about a minute after Save. `vcard-api` signs these removals like those for a deleted card, and `photo-cdn` removes a single picture on that signature only. A browser or phone that has loaded the picture may keep it for a day (`max-age=86400`).
 
 ## Threat surface — quick map
 
@@ -75,4 +79,5 @@ The iOS release has its own secrets, in this GitHub repository: the App Store Co
 - `users` table holds `name` + `email` + `linkedin_sub` / `apple_sub` + `linkedin_vanity`. `DELETE /v1/users/me` (Account tab → Delete account) erases the user, their cards, and the leads and reach numbers for those cards in one transaction, and answers as soon as the database has committed. The images are removed afterwards by the server itself, with retries, so a storage outage delays that step and does not cancel it; `DELETE /v1/cards/{id}` works the same way. The app also removes the account's cards and every scanned contact from the phone. What the user saved to iPhone Contacts stays, and a Wallet pass that somebody has already saved keeps the details on it. Not yet done: revoking the Sign in with Apple token at Apple, which needs a Sign in with Apple key.
 - `leads` is the only place we hold a contact form's `from_name` / `from_email` / `from_phone` for someone NOT signed into Dynolabs — visible only to the target card's owner; retention policy not yet codified.
 - The nightly database dumps are kept for 14 days ([`RUNBOOKS.md`](RUNBOOKS.md)): a deleted account stays in them until then.
+- A scan goes to the server only for a signed-in user, and only if it is a Dynolabs card; any other contact stays on the phone. A scan that was deleted on the phone without a connection, or after signing out, is deleted on the server as soon as that account is online there again: until then a name the user had revealed stays with the owner of the card. If the server has a scan whose answer never reached the phone, the app finds it by its card and time in the list of that account.
 - We do NOT log raw OIDC userinfo bodies; only key-presence + raw-key-list (the log line `linkedin userinfo decoded` in `linkedin-oauth/main.go`).
