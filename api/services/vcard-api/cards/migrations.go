@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // migrateLock is the advisory lock that lets one replica migrate at a time.
@@ -179,7 +180,11 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+lockWait+`'`); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), `RESET lock_timeout`)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		conn.ExecContext(ctx, `RESET lock_timeout`)
+	}()
 	for _, s := range stmts {
 		if _, err := conn.ExecContext(ctx, s); err != nil {
 			return fmt.Errorf("migrate: %q: %w", firstLine(s), err)
