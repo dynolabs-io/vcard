@@ -32,12 +32,15 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/dynolabs-io/api/services/pass-signer/pkpass"
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/files"
 	"github.com/dynolabs-io/api/shared/health"
 	qrcode "github.com/skip2/go-qrcode"
 	"golang.org/x/image/font"
@@ -166,7 +169,13 @@ func main() {
 	keyPath := getenv("APPLE_PASS_KEY_PATH", "/etc/dynolabs-apple-pass/passkey.pem")
 	wwdrPath := getenv("APPLE_PASS_WWDR_PATH", "/etc/dynolabs-apple-pass/wwdr.pem")
 
-	if !stub {
+	var err error
+	s.wallet, err = files.NewFeature("Apple Wallet", "WALLET_ENABLED", walletFiles...)
+	if err != nil {
+		slog.Error("pass-signer does not start", "err", err)
+		os.Exit(1)
+	}
+	if s.wallet == nil && !stub {
 		certPEM, err1 := os.ReadFile(certPath)
 		keyPEM, err2 := os.ReadFile(keyPath)
 		wwdrPEM, err3 := os.ReadFile(wwdrPath)
@@ -192,7 +201,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", s.signer == nil, "passTypeID", s.passTypeID)
+		slog.Info("pass-signer listening", "addr", addr, "version", version, "stub", s.stub(), "passTypeID", s.passTypeID)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("listen failed", "err", err)
 			os.Exit(1)
@@ -216,6 +225,10 @@ func limitMemory() {
 
 type server struct {
 	signer *pkpass.Signer // nil in stub mode: no Apple passes
+	// wallet, when set, goes before signer and walletToken: see signing.
+	wallet *files.Feature
+	mu     sync.Mutex // guards signer and loaded once wallet is set
+	loaded []string
 
 	apiBase    string
 	passTypeID string
@@ -233,14 +246,53 @@ type server struct {
 	walletBase, walletToken string
 }
 
+// walletFiles in the order signing expects them.
+var walletFiles = []string{"passcert.pem", "passkey.pem", "wwdr.pem", "wallet-updates"}
+
+// signing returns what signs a pass and the secret behind its web-service
+// token. The signer is nil while there are no Apple passes. A renewed
+// certificate counts from the next pass on; one that cannot be used leaves the
+// signer in place that worked.
+func (s *server) signing() (*pkpass.Signer, string) {
+	if s.wallet == nil {
+		return s.signer, s.walletToken
+	}
+	v := s.wallet.Values()
+	if v == nil {
+		return nil, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(v[:3], s.loaded) {
+		s.loaded = v[:3]
+		signer, err := pkpass.LoadSigner([]byte(v[0]), []byte(v[1]), []byte(v[2]))
+		if err == nil && !signer.PassKey.PublicKey.Equal(signer.PassCert.PublicKey) {
+			err = errors.New("passkey.pem does not belong to passcert.pem")
+		}
+		if err != nil {
+			slog.Error("the files for Apple Wallet cannot be used", "err", err, "olderSigner", s.signer != nil)
+		} else {
+			s.signer = signer
+			slog.Info("pass-signer loaded",
+				"subject", signer.PassCert.Subject.CommonName,
+				"wwdr", signer.WWDR.Subject.CommonName)
+		}
+	}
+	return s.signer, v[3]
+}
+
+func (s *server) stub() bool {
+	signer, _ := s.signing()
+	return signer == nil
+}
+
 func (s *server) mux() *http.ServeMux {
-	stub := s.signer == nil
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.Handler("pass-signer", version))
 	mux.Handle("GET /pass/healthz", health.Handler("pass-signer", version))
 	readyz := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, stub)
+		fmt.Fprintf(w, `{"ready":true,"stub":%t}`, s.stub())
 	}
 	mux.HandleFunc("GET /readyz", readyz)
 	mux.HandleFunc("GET /pass/readyz", readyz)
@@ -249,7 +301,8 @@ func (s *server) mux() *http.ServeMux {
 	// simplest mobile-side path: app calls Linking.openURL with the URL
 	// and iOS handles the rest.
 	applePass := func(w http.ResponseWriter, r *http.Request) {
-		if stub {
+		signer, walletToken := s.signing()
+		if signer == nil {
 			http.Error(w, `{"error":"stub-mode: Apple Pass Type ID cert not yet provisioned"}`, http.StatusServiceUnavailable)
 			return
 		}
@@ -298,12 +351,13 @@ func (s *server) mux() *http.ServeMux {
 			"hasLogo", c.BrandLogoURL != "",
 			"ua", r.UserAgent())
 
-		out, err := answer(r.Context(), c, mode, func(turn string) ([]byte, bool, error) {
+		signs := slices.Concat(signer.PassCert.Raw, signer.WWDR.Raw, []byte(walletToken))
+		out, err := answer(r.Context(), c, mode, signs, func(turn string) ([]byte, bool, error) {
 			pictures, whole := fetchPictures(r.Context(), c.PhotoURL, c.BrandLogoURL)
 			pass := buildPass(c, s.passTypeID, s.teamID, s.webBase, s.vcfURLBase, mode)
-			if s.walletToken != "" {
+			if walletToken != "" {
 				pass.WebServiceURL = s.walletBase
-				pass.AuthenticationToken = assertion.WalletToken(s.walletToken, pass.SerialNumber)
+				pass.AuthenticationToken = assertion.WalletToken(walletToken, pass.SerialNumber)
 			}
 			done, ok := drawing.take(r.Context(), turn)
 			if !ok {
@@ -312,7 +366,7 @@ func (s *server) mux() *http.ServeMux {
 			defer done()
 			assets := passAssets(c, pictures[0], pictures[1])
 			done()
-			out, err := s.signer.Build(pass, assets)
+			out, err := signer.Build(pass, assets)
 			if err != nil {
 				slog.Error("build pass failed", "err", err)
 				err = errSign
@@ -364,7 +418,7 @@ func (s *server) mux() *http.ServeMux {
 			fail(w, "%s", err)
 			return
 		}
-		body, err := answer(r.Context(), c, "contact file", func(turn string) ([]byte, bool, error) {
+		body, err := answer(r.Context(), c, "contact file", nil, func(turn string) ([]byte, bool, error) {
 			// Fetch + re-encode the photo to a sensible size. 512×512 q70 ≈
 			// 25 KB — looks crisp on iPhone contact detail (120pt @ 3x = 360
 			// pixels rendered), and the .vcf response is still tiny by web

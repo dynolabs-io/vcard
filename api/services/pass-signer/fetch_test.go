@@ -54,6 +54,15 @@ func TestImageFetchStaysOutside(t *testing.T) {
 	if hit {
 		t.Error("the internal server was reached")
 	}
+
+	// With PHOTO_CDN_URL no host is exempt, also not the empty one of
+	// "https://:443/", which leads to ourselves.
+	inside := newImageClient("", outsideHosts)
+	for _, address := range []string{"https://:443/", "https:///x", "https://cdn.example/p/abcd2345"} {
+		if _, err := inside.Get(address); err == nil || !strings.Contains(err.Error(), "refusing pictures") {
+			t.Errorf("%s without a CDN of its own: %v", address, err)
+		}
+	}
 }
 
 // Our own CDN is the one server that may be inside: where the name service of

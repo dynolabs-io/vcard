@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dynolabs-io/api/shared/assertion"
+	"github.com/dynolabs-io/api/shared/limit"
 )
 
 // maxCardBody is far above any real card. Anyone may create one, so it also
@@ -288,6 +289,9 @@ func (h *Handlers) access(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondErr(w, err)
 		return
+	}
+	if h.userID(r) != "" {
+		w.Header().Set(limit.SessionHeader, "valid")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
