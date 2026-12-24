@@ -5,11 +5,21 @@
 #   build/App.entitlements   what the signing step has to give to codesign; an
 #                            unsigned archive does not carry it
 #
+# INSTALL_WAY=own-account: for testers who sign it with a free Apple account of their
+# own, see app.config.js. Without it, or with `team`: for the team's certificate.
+#
 # Needs a Mac with Xcode 26 or newer (Apple asks for the iOS 26 SDK) and, when
 # Node or CocoaPods are missing, Homebrew. The signed TestFlight build is the
 # job `release` of .github/workflows/ios.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+export INSTALL_WAY=${INSTALL_WAY:-team}
+case "$INSTALL_WAY" in
+  team) apple=yes ;;
+  own-account) apple=no ;;
+  *) echo "ios-build: INSTALL_WAY is team or own-account, not $INSTALL_WAY" >&2; exit 1 ;;
+esac
 
 xcode=$(xcodebuild -version | awk 'NR == 1 { print int($2) }')
 if [ "$xcode" -lt 26 ]; then
@@ -45,10 +55,20 @@ cp "ios/$name/$name.entitlements" build/App.entitlements
 # xcodebuild also ends with 0 when the archive holds no app, or one without
 # its JavaScript.
 app="build/App.xcarchive/Products/Applications/$name.app"
-for file in "$app/$name" "$app/main.jsbundle" "$app/Info.plist"; do
+settings="$app/EXConstants.bundle/app.config"
+for file in "$app/$name" "$app/main.jsbundle" "$app/Info.plist" "$settings"; do
   if [ ! -s "$file" ]; then
     echo "ios-build: $file is missing" >&2
     exit 1
   fi
 done
-echo "ios-build: build/App.xcarchive is ready"
+# A free account cannot sign an app that asks for Sign in with Apple, and without the
+# permission the button only fails.
+asks=yes shows=yes
+grep -q com.apple.developer.applesignin build/App.entitlements || asks=no
+if grep -q '"appleSignIn":false' "$settings"; then shows=no; fi
+if [ "$asks $shows" != "$apple $apple" ]; then
+  echo "ios-build: Sign in with Apple: permission $asks, button $shows, both have to be $apple" >&2
+  exit 1
+fi
+echo "ios-build: build/App.xcarchive is ready ($INSTALL_WAY)"
