@@ -891,9 +891,10 @@ function scanServer() {
     const id = c.url.split('/v1/scans/')[1];
     await s.way?.(c);
     if (c.method === 'DELETE' && s.refuse) return { status: s.refuse };
-    if (c.method === 'POST') s.scans.set(`r${++last}`, [account, c.body]);
+    const now = new Date().toISOString();
+    if (c.method === 'POST') s.scans.set(`r${++last}`, [account, { ...c.body, createdAt: now, updatedAt: now }]);
     const mine = s.scans.get(id)?.[0] === account;
-    if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], c.body);
+    if (c.method === 'PATCH' && mine) Object.assign(s.scans.get(id)[1], { placeName: undefined, eventName: undefined, updatedAt: now }, c.body);
     const answer = c.method === 'POST' ? { status: 201, body: { id: `r${last}` } }
       : c.method === 'GET' ? { body: [...s.scans].filter(([, [a]]) => a === account).map(([k, [, b]]) => ({ id: k, ...b, scannedAt: asGo(b.scannedAt) })) }
         : c.method === 'PATCH' ? { status: mine ? 200 : 404, body: { id } }
@@ -1250,6 +1251,216 @@ test('two screens send the same scan at the same time: it is there once, also wh
   assert.equal((await p.lib('scans').listScans()).length, 1);
 });
 
+/** A scan that this phone has sent. `note` changes its notes here, `there` is the server's copy, `r1`. */
+async function sentScan() {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: c => (s.gone ? { status: 401 } : s.server(c)) });
+  const scans = () => p.lib('scans'); // after a restart it is another one
+  const { id } = await scans().createScan({ ...NEW_SCAN, reveal: true });
+  env.calls = [];
+  return {
+    s, p, id, scans,
+    note: notes => scans().updateScan(id, { notes }),
+    here: async () => (await scans().getScan(id)).notes,
+    there: () => s.scans.get('r1')[1],
+    /** The session is refused. */
+    refuse: async () => { s.gone = true; await p.lib('api').api.scansInbox().catch(() => {}); s.gone = false; },
+    /** What went to the server: the notes, and the session. */
+    patches: () => p.calls('PATCH').map(c => `${c.body.notes} ${c.headers.Authorization.slice(7)}`),
+  };
+}
+
+for (const tab of ['index', 'scanned']) {
+  test(`notes changed without a connection: on the server when the tab "${tab}" opens after a restart, once`, async () => {
+    const { s, p, id, scans, there } = await sentScan();
+    s.online = false;
+    await scans().updateScan(id, { notes: 'Met at the fair', tags: ['fair'] });
+    restart();
+    s.online = true;
+    env.calls = [];
+    await p.lib('auth').bootAuth();
+    await openTab(tab);
+    await openTab(tab);
+    assert.deepEqual([there().notes, there().tags, there().reveal], ['Met at the fair', ['fair'], true]);
+    assert.equal(p.calls('PATCH').length, 1);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`notes changed again while the first change is on its way${lost ? ', then the connection is gone' : ''}: one after the other, the last ones stay`, async () => {
+    const { s, note, here, there, patches } = await sentScan();
+    let go;
+    s.way = c => (c.method === 'PATCH' ? new Promise(r => { go = r; }) : undefined);
+    const saved = [note('One')];
+    await quiet();
+    saved.push(note('Two'));
+    await quiet();
+    assert.deepEqual(patches(), ['One tok']);
+    s.way = lost ? unreachable : undefined;
+    go();
+    await Promise.all(saved);
+    s.way = undefined;
+    await openTab('index');
+    assert.deepEqual([await here(), there().notes], ['Two', 'Two']);
+    assert.deepEqual(patches(), lost ? ['One tok', 'Two tok', 'Two tok'] : ['One tok', 'Two tok']);
+  });
+}
+
+test('notes changed while the scan itself is on its way: they follow it', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: s.server });
+  let go;
+  s.way = c => c.method === 'POST' && new Promise(r => { go = r; });
+  const saved = p.lib('scans').createScan(NEW_SCAN);
+  await quiet();
+  const [{ id }] = await p.lib('scans').listScans();
+  await p.lib('scans').updateScan(id, { notes: 'Met at the fair' });
+  go();
+  await saved;
+  assert.deepEqual([...s.scans.values()].map(([, b]) => b.notes), ['Met at the fair']);
+});
+
+test('notes changed on a scan that was deleted on another phone: asked once, the text stays here, the scan does not come back there', async () => {
+  const { s, p, note, here, patches } = await sentScan();
+  s.scans.clear();
+  await note('Mine');
+  for (const tab of ['index', 'scanned', 'index']) await openTab(tab);
+  assert.deepEqual([patches(), p.calls('POST'), s.scans.size, await here()], [['Mine tok'], [], 0, 'Mine']);
+  await note('Mine again');
+  assert.deepEqual([patches().length, await here()], [2, 'Mine again']);
+});
+
+test('notes changed after signing out: they wait for the account that has the scan', async () => {
+  const { s, p, note, there, patches } = await sentScan();
+  await p.lib('auth').signOut();
+  await note('Mine');
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  await note('Mine too');
+  await openTab('index');
+  assert.deepEqual([patches(), there().notes], [[], '']);
+  await p.lib('auth').signOut();
+  s.account = 'u1';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([patches(), there().notes], [['Mine too u1'], 'Mine too']);
+});
+
+for (const when of ['before', 'while']) {
+  test(`the session is refused, another account signs in, notes changed without a connection ${when} it was there: both accounts get them`, async () => {
+    const { s, p, note, here, there, refuse } = await sentScan();
+    await pause(2); // nobody edits within a millisecond
+    if (when === 'before') { s.online = false; await note('Mine'); s.online = true; }
+    await refuse();
+    s.account = 'u2';
+    await p.lib('auth').signInWithApple();
+    if (when === 'while') await note('Mine');
+    await visit(p, s, 'u2');
+    s.account = 'u1';
+    await p.lib('auth').signInWithApple();
+    assert.deepEqual([await here(), there().notes, s.scans.get('r2')], ['Mine', 'Mine', ['u2', { ...s.scans.get('r2')[1], notes: 'Mine', reveal: false }]]);
+    assert.equal(s.scans.size, 2);
+  });
+}
+
+test('notes that never went out, another account in between that cannot send them either: they still go to the first one', async () => {
+  const { s, p, note, here, there, refuse } = await sentScan();
+  s.online = false;
+  await note('Mine');
+  s.online = true;
+  Object.assign(there(), { notes: 'Theirs', updatedAt: '2099-01-01T00:00:00Z' });
+  await refuse();
+  s.way = c => { if (c.method === 'POST') unreachable(); };
+  await visit(p, s, 'u2');
+  s.way = undefined;
+  s.account = 'u1';
+  await p.lib('auth').signInWithApple();
+  assert.deepEqual([await here(), there().notes, s.scans.size], ['Mine', 'Mine', 1]);
+});
+
+for (const open of [false, true]) {
+  test(`notes changed on another phone${open ? ', and here without a connection: the ones from here stay, on both' : ': they come here'}`, async () => {
+    const { s, id, scans, note, there } = await sentScan();
+    s.online = false;
+    if (open) await note('Mine');
+    s.online = true;
+    Object.assign(there(), { notes: 'Theirs', tags: ['fair'], placeName: 'London', eventName: 'Fair', updatedAt: '2099-01-01T00:00:00Z' });
+    await openTab('scanned');
+    const { notes, tags, placeName, eventName } = await scans().getScan(id);
+    assert.deepEqual([notes, tags, placeName, eventName], open ? ['Mine', [], undefined, undefined] : ['Theirs', ['fair'], 'London', 'Fair']);
+    assert.equal(there().notes, notes);
+    Object.assign(there(), { notes: undefined, tags: [], placeName: undefined, eventName: undefined }); // emptied there
+    await openTab('scanned');
+    assert.deepEqual(await scans().getScan(id).then(x => [x.notes, x.tags, x.placeName]), ['', [], undefined]);
+  });
+}
+
+test('notes are changed and sent while the list is on its way: the older ones in the list do not come back', async () => {
+  const { s, scans, note, here, there } = await sentScan();
+  let go;
+  s.hold = c => c.method === 'GET' && new Promise(r => { go = r; });
+  const pull = scans().pullServerScans();
+  await quiet();
+  await note('Mine');
+  assert.equal(there().notes, 'Mine');
+  go();
+  await pull;
+  assert.equal(await here(), 'Mine');
+});
+
+const MAY = minute => `2026-05-20T10:${minute}:00.000Z`;
+for (const [what, here, there, notes, sentTimes] of [ // minutes of creation and last change, notes
+  ['never edited, but on another phone', [10, 10, 'Old'], [11, 30, 'Theirs'], 'Theirs', 0],
+  ['edited, and it arrived', [10, 20, 'Mine'], [11, 21, 'Mine'], 'Mine', 0],
+  ['edited before the scan was sent', [10, 20, 'Mine'], [31, 31, 'Mine'], 'Mine', 0],
+  ['edited, and it did not arrive', [10, 20, 'Mine'], [11, 11, ''], 'Mine', 1],
+  ['edited, and it did not arrive, the clock of the phone is slow', [10, 20, 'Mine'], [31, 31, ''], 'Mine', 1],
+  ['edited, later on another phone too', [10, 20, 'Mine'], [11, 30, 'Theirs'], 'Theirs', 0],
+  ['edited after another phone, and it did not arrive', [10, 40, 'Mine'], [11, 30, 'Theirs'], 'Mine', 1],
+  ['taken from the server with an edit, which was emptied since', [11, 20, 'Old'], [11, 30, ''], '', 0],
+]) {
+  test(`scan of an older version, ${what}: "${notes}" stays, sent ${sentTimes} times`, async () => {
+    const s = scanServer();
+    const stored = ([created, updated, text]) => ({ ...NEW_SCAN, notes: text, createdAt: MAY(created), updatedAt: MAY(updated) });
+    s.scans.set('r9', ['u1', stored(there)]);
+    const p = await phone({ signedIn: true, scans: [{ ...stored(here), id: 's1', serverId: 'r9', placeName: '' }], server: s.server });
+    for (const tab of ['index', 'scanned', 'index', 'scanned']) await openTab(tab);
+    assert.deepEqual([(await p.lib('scans').getScan('s1')).notes, s.scans.get('r9')[1].notes, p.calls('PATCH').length], [notes, notes, sentTimes]);
+  });
+}
+
+test('scan of an older version, edited in an account that does not have it: the notes go to the one that has it', async () => {
+  const s = scanServer();
+  s.scans.set('r9', ['u2', { ...NEW_SCAN, createdAt: MAY(10), updatedAt: MAY(10) }]);
+  const p = await phone({ signedIn: true, scans: [{ ...NEW_SCAN, id: 's1', serverId: 'r9', createdAt: MAY(10), updatedAt: MAY(10) }], server: s.server });
+  await p.lib('scans').updateScan('s1', { notes: 'Mine' });
+  await p.lib('auth').signOut();
+  s.account = 'u2';
+  await p.lib('auth').signInWithApple();
+  await openTab('index');
+  assert.deepEqual([(await p.lib('scans').getScan('s1')).notes, s.scans.get('r9')[1].notes], ['Mine', 'Mine']);
+});
+
+for (const [what, change, notes, sentNotes] of [
+  ['nothing is changed', () => {}, 'Theirs', []],
+  ['a tag is removed', form => button(form(), 'old').onPress(), 'Theirs', ['Theirs tok']],
+  ['the notes are changed', form => input(form, 'First').onChangeText('Mine'), 'Mine', ['Mine tok']],
+]) {
+  test(`newer notes arrive while a scan is open, ${what}, Save: "${notes}" stays`, async () => {
+    const { p, id, scans, here, there, patches } = await sentScan();
+    await scans().updateScan(id, { notes: 'First', tags: ['old'] });
+    env.calls = [];
+    env.params = { id };
+    const form = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    form();
+    await quiet();
+    Object.assign(there(), { notes: 'Theirs' });
+    await p.lib('scans').pullServerScans();
+    change(form);
+    await button(form(), 'Save').onPress();
+    assert.deepEqual([await here(), there().notes, patches()], [notes, notes, sentNotes]);
+  });
+}
+
 // ── iPhone Contacts ──────────────────────────────────────────────────
 
 const LIVE = { ...CARD, name: 'Ada L', title: 'Engineer', company: 'Engines', phones: ['+44 20 5550100', '+44 20 5550199'], emails: ['Ada@example.com', 'ada@new.example'] };
@@ -1506,13 +1717,13 @@ test('Cards tab open while the deletion ends: its cards leave the screen', async
 
 const UNSENT = n => ({ ...DRAFT, id: `local-${n}`, name: `Unsent ${n}` });
 /** The Account tab after a tap on "Delete account", on a server that has done it. `s.go()` ends
- *  the request: with the answer 204, or with none. `rest`: other requests, if not refused. */
-async function tapDelete({ lost, token = true, rest = () => undefined, ...stored }) {
+ *  the request: with the answer `status`, or with none. `rest`: other requests, if not refused. */
+async function tapDelete({ lost, status = 204, token = true, rest = () => undefined, ...stored }) {
   const s = afterDeletion(settle);
   const p = await phone({ signedIn: token, ...stored, server: async c => {
     if (c.method !== 'DELETE') return (await rest(c)) ?? s.server(c);
     await new Promise((r, no) => { s.go = lost ? () => no(new TypeError('Network request failed')) : r; });
-    return { status: 204 };
+    return { status };
   } });
   env.slow = 2;
   const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
@@ -1684,6 +1895,135 @@ for (const [days, over] of [[-40, true], [0.5, true], [40, false]]) { // half a 
     if (over) await kept(p, ['Ada']);
     else await erased(p);
     assert.equal(env.alerts.at(-1).title, over ? 'You have been signed out' : 'Account deleted');
+  });
+}
+
+test('signed out while "Delete account?" is on the screen, then a tap on "Delete account": nothing is sent, no mark stays, the user is told', async () => {
+  const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: refuses(401) });
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await settle();
+  button(screen(), 'Delete account').onPress();
+  await p.lib('api').api.scansInbox().catch(() => {});
+  await answer('Delete account');
+  assert.deepEqual(p.calls('DELETE'), []);
+  await kept(p, ['Ada']);
+  assert.equal(env.alerts.at(-1).title, 'You have been signed out');
+});
+
+for (const [how, reply] of [['gets no answer', unreachable], ['is answered with 401', refuses(401)]]) {
+  test(`"Delete account" is tapped just when a refused session ends, and ${how}: no mark stays, a later 401 erases nothing`, async () => {
+    let expired = false;
+    const p = await phone({ signedIn: true, cards: [CARD], scans: [SCAN], server: c => {
+      if (c.method === 'DELETE') return reply();
+      if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id: 'u1' } } };
+      if (c.url.endsWith('/v1/cards/claim')) return { body: {} };
+      return c.headers.Authorization === 'Bearer tok2' && !expired ? { body: [] } : { status: 401 };
+    } });
+    env.slow = 5;
+    const inbox = p.lib('api').api.scansInbox().catch(() => {});
+    await comes('the end of the session', () => !env.keychain.has('dynolabs.session.user'));
+    assert.equal(p.signedIn(), true);
+    await assert.rejects(p.lib('auth').deleteAccount(), { status: 401 });
+    await inbox;
+    assert.equal(env.keychain.size, 0);
+    env.slow = 0;
+    await p.lib('auth').signInWithApple();
+    expired = true;
+    await p.lib('api').api.scansInbox().catch(() => {});
+    await kept(p, ['Ada']);
+    assert.deepEqual(env.alerts, []);
+  });
+}
+
+for (const how of ['answered with 401', 'lost on its way', 'not sent, the session had just ended']) {
+  test(`delete account, ${how}: a card that was never sent stays here and is not published until it is saved again`, async () => {
+    const published = [];
+    const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: c => {
+      if (c.method === 'DELETE' && how.startsWith('lost')) unreachable();
+      if (c.headers.Authorization && !how.startsWith('lost')) return { status: 401 };
+      if (c.method === 'POST') published.push(c.body.name);
+      return { body: c.method === 'POST' ? { ...c.body, id: 'c9', slug: 'pub' } : [] };
+    } });
+    const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+    screen();
+    await settle();
+    button(screen(), 'Delete account').onPress();
+    if (how.startsWith('not')) await p.lib('api').api.scansInbox().catch(() => {});
+    await answer('Delete account');
+    await openTab('index');
+    assert.deepEqual([published, p.cards().map(c => c.name)], [[], ['Ada', 'Unsent 1']]);
+    await rename(await edit('local-1'), 'Unsent 1', 'Mine');
+    await openTab('index');
+    assert.deepEqual(published, ['Mine']);
+  });
+}
+
+test('the deletion is answered with 401 while a card is on its way in that session: the card is not published', async () => {
+  const { s, p, end } = await tapDelete({ status: 401, cards: [CARD, UNSENT(1)] });
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await comes('the card on the server', () => p.calls('POST').length);
+  await end();
+  await list;
+  assert.deepEqual([s.published, p.cards().map(c => c.name)], [[], ['Ada', 'Unsent 1']]);
+});
+
+test('a card is made while the deletion is on its way, and both are answered with 401: the form keeps it, it is not published', async () => {
+  const { s, p, end } = await tapDelete({ status: 401, cards: [CARD] });
+  const saved = p.lib('sync').createCardSynced(DRAFT).catch(e => e.message);
+  await comes('the card on the server', () => p.calls('POST').length);
+  await end();
+  assert.match(await saved, /signed out/);
+  assert.deepEqual([s.published, p.cards().length], [[], 1]);
+});
+
+test('a card reaches the server just before the deletion, and its answer comes about when the phone is cleaned up: it does not come back', async () => {
+  for (let at = -40; at <= 60; at += 4) { // below 0 the card is answered first
+    const go = {};
+    const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: async c => {
+      if (c.method === 'GET') return { body: [CARD] };
+      await new Promise(r => { go[c.method] = r; });
+      return c.method === 'DELETE' ? { status: 204 } : { status: 201, body: { ...c.body, id: 'c9', slug: 'pub', userId: 'u1' } };
+    } });
+    const list = p.lib('sync').listCardsRemoteOrLocal();
+    await comes('the card on the server', () => go.POST);
+    const gone = p.lib('auth').deleteAccount();
+    await comes('the deletion on the server', () => go.DELETE);
+    env.slow = 6;
+    const [first, second] = at < 0 ? ['POST', 'DELETE'] : ['DELETE', 'POST'];
+    go[first]();
+    await pause(Math.abs(at));
+    go[second]();
+    await gone;
+    const { notice } = await list;
+    assert.deepEqual([p.cards(), notice], [[], undefined], `answered after ${at} ms`);
+  }
+});
+
+for (const [what, ask, listed] of [
+  ['cards of another phone', p => p.lib('sync').listCardsRemoteOrLocal(), [CARD, { ...CARD, id: 'c2', slug: 'def' }]],
+  ['scanned contacts', p => p.lib('scans').pullServerScans(), [{ id: 'r1', targetSlug: 'other', scannedAt: '2026-12-01T10:00:00Z', createdAt: '2026-12-01T10:00:00Z' }]],
+]) {
+  test(`${what} are listed just before the deletion, and the list comes about when the phone is cleaned up: they do not come back`, async () => {
+    for (let at = -40; at <= 60; at += 4) { // below 0 the list is answered first
+      const go = {};
+      const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
+        await new Promise(r => { go[c.method] = r; });
+        return c.method === 'DELETE' ? { status: 204 } : { body: listed };
+      } });
+      const list = ask(p);
+      await comes('the question for the list', () => go.GET);
+      const gone = p.lib('auth').deleteAccount();
+      await comes('the deletion on the server', () => go.DELETE);
+      env.slow = 6;
+      const [first, second] = at < 0 ? ['GET', 'DELETE'] : ['DELETE', 'GET'];
+      go[first]();
+      await pause(Math.abs(at));
+      go[second]();
+      await gone;
+      await list;
+      assert.deepEqual([p.cards(), await p.lib('scans').listScans()], [[], []], `answered after ${at} ms`);
+    }
   });
 }
 

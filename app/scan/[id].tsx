@@ -61,7 +61,8 @@ export default function ScanDetailScreen() {
     if (!scan || saving) return;
     setSaving(true);
     try {
-      await updateScan(scan.id, { notes, tags });
+      // Only what the user has changed: the rest may have come from another phone since.
+      await updateScan(scan.id, { ...(notes !== scan.notes && { notes }), ...(tags !== scan.tags && { tags }) });
       router.back();
     } catch (e) {
       Alert.alert('Save failed', String(e));
