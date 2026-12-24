@@ -345,7 +345,7 @@ func (s *server) mux() *http.ServeMux {
 		}
 		slog.Info("pass requested",
 			"slug-requested", slug, "cardId-requested", cardID,
-			"name-served", c.Name, "slug-served", c.Slug,
+			"slug-served", c.Slug,
 			"mode", mode,
 			"hasPhoto", c.PhotoURL != "",
 			"hasLogo", c.BrandLogoURL != "",
@@ -452,7 +452,7 @@ func (s *server) mux() *http.ServeMux {
 			fmt.Sprintf(`attachment; filename="%s.vcf"`, sanitizeFilename(c.Name)))
 		w.Header().Set("Cache-Control", "private, max-age=60")
 		sending.send(w, r, body)
-		slog.Info("vcf served", "slug", slug, "name", c.Name, "hasPhoto", c.PhotoURL != "", "bytes", len(body))
+		slog.Info("vcf served", "slug", slug, "hasPhoto", c.PhotoURL != "", "bytes", len(body))
 	})
 
 	mux.HandleFunc("POST /pass/google", func(w http.ResponseWriter, r *http.Request) {

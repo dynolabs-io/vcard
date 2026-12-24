@@ -79,7 +79,7 @@ export default function ScanSaveScreen() {
     } catch {}
   }
 
-  /** Match a currently-running or recent event. */
+  /** The event that is on now, no other: iOS shows the user this promise (app.json). */
   async function captureEvent(): Promise<void> {
     try {
       const cals = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
@@ -96,7 +96,7 @@ export default function ScanSaveScreen() {
         const s = new Date(e.startDate);
         const f = new Date(e.endDate);
         return s <= now && f >= now;
-      }) || events[0];
+      });
       if (match) {
         setEventName(match.title);
       }
