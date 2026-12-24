@@ -95,7 +95,8 @@ export default function AccountScreen() {
     }
   };
 
-  const onSignOut = () => signOut().catch(e => Alert.alert('Sign out failed', String(e)));
+  const onSignOut = () => signOut().catch(e => (accountDeleted(getAuthSnapshot().token)
+    ? sayNotCleared() : Alert.alert('Sign out failed', String(e))));
 
   const onDeleteAccount = () =>
     Alert.alert(

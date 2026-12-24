@@ -1171,8 +1171,10 @@ for (const list of [CARDS, SCANS, DELETED]) {
     if (list !== SCANS) { // those are removed without a look at them
       assert.deepEqual(env.alerts.slice(-2).map(a => a.title), [RESTART, 'Account deleted']);
       assert.match(env.alerts.at(-1).text, /open it again/);
+      const told = env.alerts.length;
       await tab.signOut(); // it must not end here: the next start has to go on
-      assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+      assert.deepEqual([env.alerts.length, p.signedIn()], [told + 1, true]);
+      assert.match(env.alerts.at(-1).text, /could not all be removed.*open it again/);
       env.unreadable = undefined;
       after.offline = true;
       restart();
@@ -1196,8 +1198,10 @@ for (const [how, days] of [['the next start', 90], ['signing out', 90], ['signin
     let tab = await accountTab();
     await tab.remove();
     assert.match(env.alerts.at(-1).text, /could not all be removed.*free some space.*open it again/);
+    const told = env.alerts.length;
     await tab.signOut();
-    assert.deepEqual([env.alerts.at(-1).title, p.signedIn()], ['Sign out failed', true]);
+    assert.deepEqual([env.alerts.length, p.signedIn()], [told + 1, true]);
+    assert.match(env.alerts.at(-1).text, /could not all be removed/);
     if (how.endsWith('full phone')) {
       restart();
       await p.lib('auth').bootAuth();
@@ -1212,6 +1216,7 @@ for (const [how, days] of [['the next start', 90], ['signing out', 90], ['signin
     else if (how.startsWith('a refused')) await p.lib('api').api.listCards().catch(() => {});
     else await tab.remove();
     assert.deepEqual([p.signedIn(), p.cards(), await p.lib('scans').listScans(), env.keychain.size], [false, [], [], 0]);
+    if (!how.startsWith('"Delete')) assert.match(env.alerts.at(-1).text, /now gone from this phone too/);
     assert.equal(p.calls('DELETE').length, 1);
   });
 }
