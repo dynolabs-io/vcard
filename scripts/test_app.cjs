@@ -2000,8 +2000,9 @@ test('a card reaches the server just before the deletion, and its answer comes a
   }
 });
 
+const TWO = [CARD, { ...CARD, id: 'c2', slug: 'def' }];
 for (const [what, ask, listed] of [
-  ['cards of another phone', p => p.lib('sync').listCardsRemoteOrLocal(), [CARD, { ...CARD, id: 'c2', slug: 'def' }]],
+  ['cards of another phone', p => p.lib('sync').listCardsRemoteOrLocal(), TWO],
   ['scanned contacts', p => p.lib('scans').pullServerScans(), [{ id: 'r1', targetSlug: 'other', scannedAt: '2026-12-01T10:00:00Z', createdAt: '2026-12-01T10:00:00Z' }]],
 ]) {
   test(`${what} are listed just before the deletion, and the list comes about when the phone is cleaned up: they do not come back`, async () => {
@@ -2025,7 +2026,155 @@ for (const [what, ask, listed] of [
       assert.deepEqual([p.cards(), await p.lib('scans').listScans()], [[], []], `answered after ${at} ms`);
     }
   });
+
+  test(`${what} are listed when the clean-up is over: they do not come back`, async () => {
+    const go = {};
+    const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
+      if (c.method === 'DELETE') return { status: 204 };
+      await new Promise(r => { go.GET = r; });
+      return { body: listed };
+    } });
+    const list = ask(p);
+    await comes('the question for the list', () => go.GET);
+    await p.lib('auth').deleteAccount();
+    go.GET();
+    await list;
+    assert.deepEqual([p.cards(), await p.lib('scans').listScans()], [[], []]);
+  });
 }
+
+test('the app starts, and the first list of the Cards tab is answered after the account was deleted: nothing comes back', async () => {
+  const go = {};
+  const p = await phone({ signedIn: true, cards: [CARD], server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    if (!c.url.endsWith('/v1/cards')) return { body: {} };
+    await new Promise(r => { go.list = r; });
+    return { body: TWO };
+  } });
+  restart();
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/index.tsx')).default);
+  screen();
+  await settle();
+  await p.lib('auth').bootAuth();
+  await comes('the list', () => go.list);
+  assert.equal(p.calls('GET').find(c => c.url.endsWith('/v1/cards')).headers.Authorization, 'Bearer tok');
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual(p.cards(), []);
+  go.list();
+  await pause(50);
+  assert.deepEqual(p.cards().map(c => c.id), []);
+  assert.equal(nodes(screen()).find(n => n.type === 'FlatList')?.props.data.length ?? 0, 0);
+});
+
+test('the app starts, and an unsent card is answered after the account was deleted: it does not come back', async () => {
+  const go = {};
+  const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    if (c.method === 'GET') return { body: [CARD] };
+    await new Promise(r => { go.post = r; });
+    return { status: 201, body: { ...c.body, id: 'c9', slug: 'pub', userId: 'u1' } };
+  } });
+  restart();
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await p.lib('auth').bootAuth();
+  await comes('the card', () => go.post);
+  await p.lib('auth').deleteAccount();
+  go.post();
+  await list;
+  assert.deepEqual(p.cards().map(c => c.id), []);
+});
+
+test('an unsent card is edited and saved while the deletion is on its way: it does not come back and is not published', async () => {
+  const { s, p, end } = await tapDelete({ cards: [CARD, UNSENT(1)] });
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await comes('the card on the server', () => p.calls('POST').length);
+  env.slow = 0;
+  const form = await edit('local-1');
+  env.slow = 2;
+  input(form, 'Unsent 1').onChangeText('Edited');
+  const saved = button(form(), 'Save changes').onPress();
+  await pause(30);
+  await end();
+  await list;
+  await saved;
+  await pause(30);
+  const back = p.cards().map(c => [c.name, c.refused]);
+  const told = env.alerts.map(a => a.title);
+  env.slow = 0;
+  await openTab('index');
+  assert.deepEqual({ back, published: s.published.map(c => c.name) }, { back: [], published: [] }, `left the form: ${env.left}, alerts ${told}`);
+});
+
+test('a scan is answered after the account was deleted: nothing of it stays on this phone', async () => {
+  const go = {};
+  const p = await phone({ signedIn: true, scans: [{ ...SCAN, serverId: undefined, notes: '', scannedAt: '2026-12-01T10:00:00Z' }], server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    if (c.method === 'GET') return { body: [] };
+    await new Promise(r => { go.POST = r; });
+    return { status: 201, body: { id: 'r9' } };
+  } });
+  const push = p.lib('scans').pushLocalScans();
+  await comes('the scan', () => go.POST);
+  await p.lib('auth').deleteAccount();
+  go.POST();
+  await push;
+  assert.deepEqual([await p.lib('scans').listScans(), JSON.parse(env.storage.get('dynolabs.scans.deleted.v1') ?? '[]')], [[], []]);
+});
+
+test('a card was refused, another is on its way, the account is deleted: no notice about a card that is gone', async () => {
+  const go = {};
+  let n = 0;
+  const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1), UNSENT(2)], server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    if (c.method === 'GET') return { body: TWO };
+    if (++n === 1) return { status: 400 };
+    await new Promise(r => { go.POST = r; });
+    return { status: 201, body: { ...c.body, id: 'c9', slug: 'pub', userId: 'u1' } };
+  } });
+  const list = p.lib('sync').listCardsRemoteOrLocal();
+  await comes('the second card', () => go.POST);
+  await p.lib('auth').deleteAccount();
+  go.POST();
+  const { notice, cards } = await list;
+  assert.deepEqual([p.cards(), cards], [[], []]);
+  assert.equal(notice, undefined);
+});
+
+test('the cards of an account are answered after it was deleted: they are not stored', async () => {
+  const go = {};
+  const p = await phone({ server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    if (c.url.endsWith('/v1/auth/apple')) return { body: { token: 'tok2', user: { id: 'u2' } } };
+    if (c.url.endsWith('/v1/cards/claim')) { await new Promise(r => { go.claim = r; }); return { body: { claimed: [], userCards: TWO } }; }
+    return { body: [] };
+  } });
+  const screen = mount(require(path.join(ROOT, 'app/(tabs)/account.tsx')).default);
+  screen();
+  await quiet();
+  const signing = button(screen(), 'Sign in with Apple').onPress();
+  await comes('the claim', () => go.claim);
+  assert.equal(button(screen(), 'Delete account').disabled, true, 'the button is off while signing in');
+  await p.lib('auth').deleteAccount();
+  go.claim();
+  await signing;
+  assert.deepEqual(p.cards().map(c => c.id), []);
+});
+
+test('scans deleted without a connection are looked up, and the list comes after the account was deleted: nothing of them stays', async () => {
+  const go = {};
+  const p = await phone({ signedIn: true, server: async c => {
+    if (c.method === 'DELETE') return { status: 204 };
+    await new Promise(r => { go.GET = r; });
+    return { body: [{ id: 'r1', targetSlug: 'other', scannedAt: '2026-12-01T10:00:00Z', createdAt: '2026-12-01T10:00:00Z' }] };
+  } });
+  env.storage.set('dynolabs.scans.deleted.v1', JSON.stringify([{ id: 's1', account: 'u1', targetSlug: 'other', scannedAt: '2026-12-01T10:00:00Z' }]));
+  const push = p.lib('scans').pushLocalScans();
+  await comes('the question for the list', () => go.GET);
+  await p.lib('auth').deleteAccount();
+  go.GET();
+  await push;
+  assert.deepEqual(JSON.parse(env.storage.get('dynolabs.scans.deleted.v1')), []);
+});
 
 test('delete account, answer lost, a request is refused afterwards: the first message does not say that the account is still there', async () => {
   const { p, end } = await tapDelete({ lost: true, cards: [CARD] });

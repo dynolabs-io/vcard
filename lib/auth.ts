@@ -366,7 +366,8 @@ async function saveRemote(remote: Card): Promise<void> {
     }
     return card;
   });
-  if (!here) await saveLocal(remote);
+  // The account may be gone since the server was asked.
+  if (!here && cachedToken && !accountDeleted(cachedToken)) await saveLocal(remote);
 }
 
 function cardsEqual(a: Card, b: Card): boolean {

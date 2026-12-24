@@ -147,7 +147,7 @@ let there: Promise<ServerScan[]> | undefined;
 /** Put a scan on the server, if somebody is signed in and it is not there yet, or its edits.
  *  `again`: it may have been sent before, and only the answer got lost. */
 async function send(id: string, again = false): Promise<boolean> {
-  const { signedIn, user } = getAuthSnapshot();
+  const { signedIn, user, token } = getAuthSnapshot();
   if (!signedIn || sending.has(id)) return false;
   sending.add(id);
   try {
@@ -172,7 +172,7 @@ async function send(id: string, again = false): Promise<boolean> {
         const unsent = !sameDetails(now, rec); // edited while it was on its way
         const next = { ...now, ...(theirs && !unsent && details(theirs)), serverId, account: user?.id, reveal, unsent };
         await writeAll(all.map(s => (s === now ? next : s)));
-      } else await queueDeletion({ id, serverId, account: user?.id }); // deleted while it was on its way
+      } else if (!accountDeleted(token)) await queueDeletion({ id, serverId, account: user?.id }); // deleted while it was on its way
       return !!now;
     });
     if (kept) await sendEdits(id);
@@ -245,12 +245,13 @@ async function queueDeletion(d: Deletion): Promise<void> {
 /** Look up the server ids that waiting deletions lack. A scan that is not in the
  *  server's list never arrived; one that is on its way now is left for later. */
 async function findDeleted(): Promise<void> {
-  const { signedIn, user } = getAuthSnapshot();
+  const { signedIn, user, token } = getAuthSnapshot();
   const open = (await read<Deletion>(DELETED_KEY))
     .filter(d => !d.serverId && !sending.has(d.id ?? '') && (!d.account || d.account === user?.id));
   if (!signedIn || open.length === 0) return;
   const found = (await api.scansList()).filter(r => open.some(d => same(d, r)));
   await inTurn(async () => {
+    if (accountDeleted(token)) return; // and the server has erased them all
     const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId || !open.some(o => o.id === d.id));
     for (const { id } of found) deletedNow.add(id);
     await AsyncStorage.setItem(DELETED_KEY,
