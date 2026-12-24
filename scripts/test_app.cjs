@@ -114,7 +114,7 @@ const stubs = {
     deleteItemAsync: k => { env.keychain.delete(k); },
   }),
   '@react-native-async-storage/async-storage': { __esModule: true, default: slowly({
-    getItem: k => env.storage.get(k) ?? null,
+    getItem: k => { if (env.unreadable?.includes(k)) throw new Error('unreadable'); return env.storage.get(k) ?? null; },
     setItem: (k, v) => { env.storage.set(k, v); },
     removeItem: k => { env.storage.delete(k); },
   }) },
@@ -1021,13 +1021,92 @@ for (const status of [200, 503]) {
     const wait = new Promise(r => { go = r; });
     w.card = slug => wait.then(() => (status === 200 ? card(slug) : { status }));
     await openTab('scanned');
-    env.storage.get = () => { throw new Error('unreadable'); };
+    env.unreadable = ['dynolabs.scans.v1'];
     go();
     await quiet();
-    delete env.storage.get;
+    env.unreadable = undefined;
     assert.deepEqual((await p.lib('scans').listScans()).map(s => s.notes), ['mine', 'mine']);
   });
 }
+
+// Everything that changes a stored list, at a moment when the phone cannot read it.
+const STORED = {
+  cards: [CARD, { ...CARD, id: 'c2', slug: 'two' }],
+  scans: [['s1', 'r1'], ['s2', undefined]].map(([id, serverId]) =>
+    ({ id, serverId, account: 'u1', targetSlug: id, notes: 'mine', tags: [], scannedAt: '2026-01-01T00:00:00Z', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })),
+};
+const CARDS = 'cards.v1', SCANS = 'dynolabs.scans.v1', DELETED = 'dynolabs.scans.deleted.v1', LEFT = 'dynolabs.scans.leftBy';
+for (const [what, list, run] of [
+  ['a card is saved', CARDS, p => p.lib('storage').saveCard({ ...CARD, id: 'c3' })],
+  ['a card is changed', CARDS, p => p.lib('storage').changeCard('c2', c => ({ ...c, name: 'x' }))],
+  ['a card is deleted', CARDS, p => p.lib('storage').deleteCard('c2')],
+  ['a scan is made', SCANS, p => p.lib('scans').createScan(NEW_SCAN)],
+  ['a scan is changed', SCANS, p => p.lib('scans').updateScan('s2', { notes: 'x' })],
+  ['a scan is deleted', SCANS, p => p.lib('scans').deleteScan('s1')],
+  ['a scan is deleted', DELETED, p => p.lib('scans').deleteScan('s1')],
+  ['the account signs out', SCANS, p => p.lib('auth').signOut()],
+  ['the list of the server comes', SCANS, p => p.lib('scans').pullServerScans()],
+  ['the list of the server comes', DELETED, p => p.lib('scans').pullServerScans()],
+]) {
+  test(`the phone cannot read ${list} when ${what}: nothing is lost`, async () => {
+    const s = scanServer();
+    s.scans.set('r9', ['u1', { targetSlug: 'far', notes: '', tags: [], scannedAt: '2026-02-01T00:00:00Z', createdAt: '2026-02-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z' }]);
+    const p = await phone({ ...STORED, signedIn: true, server: s.server });
+    env.storage.set(DELETED, JSON.stringify([{ serverId: 'r7', account: 'u2' }]));
+    const was = new Map(env.storage);
+    env.unreadable = [list];
+    await run(p).catch(() => {});
+    env.unreadable = undefined;
+    assert.deepEqual(env.storage, was);
+  });
+}
+
+test('someone else signs in, and the phone cannot read its storage: the scans wait, with their ids', async () => {
+  const s = scanServer();
+  const p = await phone({ ...STORED, signedIn: true, server: s.server });
+  env.storage.set(LEFT, 'u0');
+  const was = new Map(env.storage);
+  env.unreadable = [SCANS];
+  await p.lib('scans').pullServerScans().catch(() => {});
+  env.unreadable = undefined;
+  assert.deepEqual(env.storage, was);
+});
+
+for (const [what, stored] of [['cut off', '[{"id":'], ['no list', 'null']]) {
+  test(`what is stored is ${what}: cards and scans can be made again`, async () => {
+    const p = await phone({ server: scanServer().server });
+    for (const key of ['cards.v1', 'dynolabs.scans.v1']) env.storage.set(key, stored);
+    await p.lib('storage').saveCard({ ...CARD });
+    await p.lib('scans').createScan(NEW_SCAN);
+    assert.deepEqual([(await p.lib('storage').listCards()).length, (await p.lib('scans').listScans()).length], [1, 1]);
+  });
+}
+
+for (const [title, press] of [
+  ['Save failed', async page => { nodes(page()).find(n => n.type === 'TextInput').props.onChangeText('new'); await button(page(), 'Save').onPress(); }],
+  ['Delete failed', async page => { button(page(), 'Delete contact').onPress(); await env.alerts.pop().buttons.at(-1).onPress(); }],
+]) {
+  test(`${title}: the phone cannot read its storage, the page stays open and says so`, async () => {
+    const p = await phone({ ...STORED, server: scanServer().server });
+    env.params = { id: 's2' };
+    const page = mount(require(path.join(ROOT, 'app/scan/[id].tsx')).default);
+    page();
+    await quiet();
+    env.unreadable = [SCANS];
+    await press(page);
+    env.unreadable = undefined;
+    assert.deepEqual([env.alerts.map(a => a.title), env.left], [[title], false]);
+    assert.equal((await p.lib('scans').listScans()).length, 2);
+  });
+}
+
+test('the account is deleted while the phone cannot read its storage: no scan stays, and the session ends', async () => {
+  const p = await phone({ ...STORED, signedIn: true, server: () => ({ status: 204 }) });
+  env.unreadable = [CARDS, SCANS, DELETED];
+  await p.lib('auth').deleteAccount();
+  env.unreadable = undefined;
+  assert.deepEqual([await p.lib('scans').listScans(), p.signedIn()], [[], false]);
+});
 
 test('the banner for the iPhone contacts does not wait for the names', async () => {
   const w = cardServer();

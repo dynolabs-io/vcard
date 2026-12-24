@@ -81,8 +81,12 @@ export default function ScanDetailScreen() {
           style: 'destructive',
           onPress: async () => {
             if (!scan) return;
-            await deleteScan(scan.id);
-            router.back();
+            try {
+              await deleteScan(scan.id);
+              router.back();
+            } catch (e) {
+              Alert.alert('Delete failed', String(e));
+            }
           },
         },
       ],

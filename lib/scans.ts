@@ -13,7 +13,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api, ApiError, type ServerScan } from './api';
 import { accountDeleted, getAuthSnapshot } from './auth';
-import { inTurn } from './storage';
+import { inTurn, readList } from './storage';
 import type { Card } from './types';
 
 const KEY = 'dynolabs.scans.v1';
@@ -69,30 +69,25 @@ function freshId(): string {
   return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function read<T>(key: string): Promise<T[]> {
-  try {
-    const raw = await AsyncStorage.getItem(key);
-    if (!raw) return [];
-    return JSON.parse(raw) as T[];
-  } catch {
-    return [];
-  }
+/** Both fail if the phone cannot read. For what is only shown or sent: `orNone`. */
+const readAll = () => readList<ScanRecord>(KEY);
+const readDeleted = () => readList<Deletion>(DELETED_KEY);
+function orNone<T>(list: Promise<T[]>): Promise<T[]> {
+  return list.catch(() => []);
 }
-
-const readAll = () => read<ScanRecord>(KEY);
 
 async function writeAll(scans: ScanRecord[]): Promise<void> {
   await AsyncStorage.setItem(KEY, JSON.stringify(scans));
 }
 
 export async function listScans(): Promise<ScanRecord[]> {
-  const local = await readAll();
+  const local = await orNone(readAll());
   // Newest first.
   return [...local].sort((a, b) => +new Date(b.scannedAt) - +new Date(a.scannedAt));
 }
 
 export async function getScan(id: string): Promise<ScanRecord | null> {
-  const all = await readAll();
+  const all = await orNone(readAll());
   return all.find(s => s.id === id) ?? null;
 }
 
@@ -132,7 +127,7 @@ const nameless = (s: ScanRecord) => !!s.targetSlug && [undefined, '', OFFLINE_NA
  *  not much more. Gets those cards and keeps them, or the list has no names. `show` is called at the
  *  start and after every round, and says whether to go on. */
 export async function fetchMissingCards(show: () => Promise<boolean>): Promise<void> {
-  const slugs = [...new Set((await readAll()).filter(nameless).map(s => s.targetSlug))];
+  const slugs = [...new Set((await orNone(readAll())).filter(nameless).map(s => s.targetSlug))];
   let answered = true;
   while (await show() && answered && slugs.length) {
     const cards = new Map<string, Card>();
@@ -142,7 +137,7 @@ export async function fetchMissingCards(show: () => Promise<boolean>): Promise<v
     )));
     if (!cards.size) continue;
     await inTurn(async () => {
-      const all = await readAll();
+      const all = await orNone(readAll());
       if (!all.length) return; // deleted meanwhile, or the phone could not read them
       await writeAll(all.map(s => {
         const card = nameless(s) && cards.get(s.targetSlug);
@@ -346,7 +341,7 @@ const deletedNow = new Set<string>();
 /** Only inside inTurn, like every change of what is stored. */
 async function queueDeletion(d: Deletion): Promise<void> {
   if (d.serverId) deletedNow.add(d.serverId);
-  const others = (await read<Deletion>(DELETED_KEY)).filter(o => !o.id || o.id !== d.id);
+  const others = (await readDeleted()).filter(o => !o.id || o.id !== d.id);
   await AsyncStorage.setItem(DELETED_KEY, JSON.stringify([...others, d]));
 }
 
@@ -354,13 +349,13 @@ async function queueDeletion(d: Deletion): Promise<void> {
  *  server's list never arrived; one that is on its way now is left for later. */
 async function findDeleted(): Promise<void> {
   const { signedIn, user, token } = getAuthSnapshot();
-  const open = (await read<Deletion>(DELETED_KEY))
+  const open = (await readDeleted())
     .filter(d => !d.serverId && !sending.has(d.id ?? '') && (!d.account || d.account === user?.id));
   if (!signedIn || open.length === 0) return;
   const found = (await api.scansList()).filter(r => open.some(d => same(d, r)));
   await inTurn(async () => {
     if (accountDeleted(token)) return; // and the server has erased them all
-    const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId || !open.some(o => o.id === d.id));
+    const left = (await readDeleted()).filter(d => d.serverId || !open.some(o => o.id === d.id));
     for (const { id } of found) deletedNow.add(id);
     await AsyncStorage.setItem(DELETED_KEY,
       JSON.stringify([...left, ...found.map(r => ({ serverId: r.id, account: user?.id }))]));
@@ -371,7 +366,7 @@ async function findDeleted(): Promise<void> {
  *  revealed, so this is repeated until the server has answered. */
 async function sendDeletions(): Promise<void> {
   await findDeleted().catch(() => {}); // no list: they wait
-  for (const { serverId, account } of await read<Deletion>(DELETED_KEY)) {
+  for (const { serverId, account } of await orNone(readDeleted())) {
     const { signedIn, user } = getAuthSnapshot();
     if (!signedIn) return;
     if (!serverId || (account && account !== user?.id)) continue; // only that account can do it
@@ -383,7 +378,7 @@ async function sendDeletions(): Promise<void> {
       if (e.status !== 404) continue;
     }
     await inTurn(async () => {
-      const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.serverId !== serverId);
+      const left = (await readDeleted()).filter(d => d.serverId !== serverId);
       await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
     });
   }
@@ -395,7 +390,8 @@ export async function clearScans(): Promise<void> {
   await inTurn(async () => {
     await AsyncStorage.removeItem(KEY);
     // The server has erased the scans of this account. Another one still has its own.
-    const left = (await read<Deletion>(DELETED_KEY)).filter(d => d.account && d.account !== me);
+    // The account is gone in any case: this must not stop here.
+    const left = (await orNone(readDeleted())).filter(d => d.account && d.account !== me);
     await AsyncStorage.setItem(DELETED_KEY, JSON.stringify(left));
   });
 }
@@ -437,7 +433,7 @@ export async function pullServerScans(): Promise<{ added: number }> {
       if (accountDeleted(token)) return { added: 0 }; // the list is older than the deletion
       const local = await readAll();
       const stored = JSON.stringify(local);
-      const here = [...local, ...await read<Deletion>(DELETED_KEY)];
+      const here = [...local, ...await readDeleted()];
       const known = new Set(here.map(s => s.serverId));
       const unsure = here.filter(s => !s.serverId); // sent or deleted by the next push
       let added = 0;
@@ -478,7 +474,7 @@ export async function pushLocalScans(): Promise<{ pushed: number }> {
   await takeOverScans();
   there = undefined;
   let pushed = 0;
-  for (const s of await readAll()) {
+  for (const s of await orNone(readAll())) {
     if (getAuthSnapshot().token !== token) break; // the list is not this account's
     if ((!s.serverId || edited(s)) && await send(s.id, true)) pushed++;
   }
@@ -488,7 +484,7 @@ export async function pushLocalScans(): Promise<{ pushed: number }> {
 
 /** Helper: collect tags ever used across all scans for picker reuse. */
 export async function knownTags(): Promise<string[]> {
-  const all = await readAll();
+  const all = await orNone(readAll());
   const set = new Set<string>();
   for (const s of all) for (const t of s.tags) set.add(t);
   return [...set].sort();

@@ -9,15 +9,22 @@ import type { Card } from './types';
 const KEY_CARDS = 'cards.v1';
 const KEY_DEFAULT = 'cards.defaultId';
 
-export async function listCards(): Promise<Card[]> {
+/** The list as it is stored. Fails if the phone cannot read it: whoever changes the list must not
+ *  take that for an empty one and store it again. What is no list at all is none. */
+export async function readList<T>(key: string): Promise<T[]> {
+  const raw = await AsyncStorage.getItem(key);
   try {
-    const raw = await AsyncStorage.getItem(KEY_CARDS);
-    if (!raw) return [];
-    return (JSON.parse(raw) as Card[]).map(withoutDeadLogo);
+    const list: unknown = JSON.parse(raw ?? '');
+    return Array.isArray(list) ? list as T[] : [];
   } catch {
     return [];
   }
 }
+
+const readCards = async () => (await readList<Card>(KEY_CARDS)).map(withoutDeadLogo);
+
+/** The cards to show, or to look something up. To change them: `readCards`, in turn. */
+export const listCards = (): Promise<Card[]> => readCards().catch(() => []);
 
 /** The LinkedIn import used to take logos from logo.clearbit.com, which no longer
  *  exists. A card that still has such an address has no logo. The server clears
@@ -36,7 +43,7 @@ export function inTurn<T>(write: () => Promise<T>): Promise<T> {
 
 export function saveCard(card: Card): Promise<void> {
   return inTurn(async () => {
-    const cards = await listCards();
+    const cards = await readCards();
     const idx = cards.findIndex(c => c.id === card.id);
     card.updatedAt = Date.now();
     if (idx >= 0) cards[idx] = card;
@@ -50,7 +57,7 @@ export function saveCard(card: Card): Promise<void> {
  *  leave it alone. Tells whether something was changed. */
 export function changeCard(id: string, change: (now: Card) => Card | undefined): Promise<boolean> {
   return inTurn(async () => {
-    const cards = await listCards();
+    const cards = await readCards();
     const idx = cards.findIndex(c => c.id === id);
     const next = idx < 0 ? undefined : change(cards[idx]);
     if (!next) return false;
@@ -62,7 +69,7 @@ export function changeCard(id: string, change: (now: Card) => Card | undefined):
 
 export function deleteCard(id: string): Promise<void> {
   return inTurn(async () => {
-    const cards = (await listCards()).filter(c => c.id !== id);
+    const cards = (await readCards()).filter(c => c.id !== id);
     await AsyncStorage.setItem(KEY_CARDS, JSON.stringify(cards));
     if ((await getDefaultId()) === id) await setDefaultId(cards[0]?.id);
   });
