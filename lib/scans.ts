@@ -172,7 +172,8 @@ function takeIn(s: ScanRecord, remote: ServerScan): ScanRecord {
   // It may have arrived: then what is there comes from here, or was written by someone who has seen it. A new
   // tag that is not there may also never have arrived: it stays.
   if (tried) {
-    if (there.notes === tried.notes || (there.notes && there.notes !== was.notes)) was.notes = tried.notes;
+    // Put back here as they were, and written by someone else there: theirs.
+    if (there.notes === tried.notes || (there.notes && there.notes !== was.notes && here.notes !== was.notes)) was.notes = tried.notes;
     was.tags = [...new Set([...was.tags, ...there.tags])]
       .filter(t => (tried.tags.includes(t) === there.tags.includes(t) ? there : was).tags.includes(t));
   }
@@ -442,11 +443,13 @@ export async function pullServerScans(): Promise<{ added: number }> {
 
 /** Push what the server has not heard of: scans without a serverId, edits and deletions. */
 export async function pushLocalScans(): Promise<{ pushed: number }> {
-  if (!getAuthSnapshot().signedIn) return { pushed: 0 };
+  const { signedIn, token } = getAuthSnapshot();
+  if (!signedIn) return { pushed: 0 };
   await takeOverScans();
   there = undefined;
   let pushed = 0;
   for (const s of await readAll()) {
+    if (getAuthSnapshot().token !== token) break; // the list is not this account's
     if ((!s.serverId || edited(s)) && await send(s.id, true)) pushed++;
   }
   await sendDeletions();

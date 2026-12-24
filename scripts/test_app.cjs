@@ -1560,6 +1560,7 @@ for (const [what, patch, theirs, want] of [
     await openTab('index');
     await openTab('scanned');
     assert.deepEqual(await bothSides(t.p, t.s, t.id), twice(...want));
+    if (what.startsWith('writes on')) assert.equal(t.p.calls('PATCH').length, 1); // what came from there does not go back
   });
 }
 
@@ -1577,7 +1578,66 @@ test('notes arrive, the answer gets lost, another account signs in that has the 
   assert.deepEqual([(await scans().getScan(id)).notes, s.scans.get('r2')[1].notes, s.scans.size], ['Mine', 'Mine', 2]);
 });
 
-for (const status of [401, 412, 500]) {
+for (const arrives of [false, true]) {
+  const lost = async (t, patch) => {
+    t.s[arrives ? 'hold' : 'way'] = c => { if (c.method === 'PATCH') unreachable(); };
+    await t.scans().updateScan(t.id, patch);
+    t.s.hold = t.s.way = undefined;
+  };
+  const how = arrives ? 'arrives, its answer gets lost' : 'does not arrive';
+  for (const wrong of ['Met at the fairr', '']) {
+    test(`notes are ${wrong ? 'changed' : 'deleted'}, that ${how}, they are put back, the other phone has written new ones: those stay`, async () => {
+      const t = await sentScan();
+      await t.note('Met at the fair');
+      await lost(t, { notes: wrong });
+      t.s.online = false;
+      await t.note('Met at the fair');
+      t.s.online = true;
+      Object.assign(t.there(), { notes: 'Wants an offer' }, LATER);
+      await openTab('index');
+      await openTab('scanned');
+      assert.deepEqual(await bothSides(t.p, t.s, t.id), twice('Wants an offer', []));
+    });
+  }
+  test(`notes are changed, that ${how}, the other phone has deleted them: the text stays`, async () => {
+    const t = await sentScan();
+    await t.note('Old');
+    await lost(t, { notes: 'New' });
+    Object.assign(t.there(), { notes: '' }, LATER);
+    await openTab('index');
+    assert.deepEqual(await bothSides(t.p, t.s, t.id), twice('New', []));
+  });
+  test(`a tag is removed, that ${how}: removed on both with the next opening`, async () => {
+    const t = await sentScan();
+    await t.scans().updateScan(t.id, { tags: ['wrong'] });
+    await lost(t, { tags: [] });
+    await openTab('index');
+    assert.deepEqual(await bothSides(t.p, t.s, t.id), twice('', []));
+  });
+}
+
+test('a tag is added, that does not arrive, the other phone adds one and removes one: all three count', async () => {
+  const { s, p, id, scans, there } = await sentScan();
+  await scans().updateScan(id, { tags: ['old'] });
+  s.way = c => { if (c.method === 'PATCH') unreachable(); };
+  await scans().updateScan(id, { tags: ['old', 'mine'] });
+  s.way = undefined;
+  Object.assign(there(), { tags: ['theirs'] }, LATER);
+  await openTab('index');
+  assert.deepEqual(await bothSides(p, s, id), twice('', ['theirs', 'mine']));
+});
+
+test('notes do not arrive, other ones arrive without an answer, then the first ones again: the last change counts', async () => {
+  const t = await sentScan();
+  t.s.way = c => { if (c.method === 'PATCH') unreachable(); };
+  await t.note('One');
+  t.s.way = undefined;
+  await lostChange(t, { notes: 'Two' });
+  await t.note('One');
+  assert.deepEqual(await bothSides(t.p, t.s, t.id), twice('One', []));
+});
+
+for (const status of [400, 401, 412, 500]) {
   const [notes, why] = status === 500 ? ['Theirs', 'it may have arrived, theirs stay'] : ['Mine', 'it has not arrived, ours stay'];
   test(`the server answers changed notes with ${status}, then notes are written on another phone: ${why}`, async () => {
     const { s, p, id, note, there } = await sentScan();
@@ -1585,6 +1645,7 @@ for (const status of [401, 412, 500]) {
     s.server = c => (c.method === 'PATCH' ? { status } : server(c));
     await note('Mine');
     s.server = server;
+    assert.equal(p.calls('PATCH').length, status === 412 ? 5 : 1);
     Object.assign(there(), { notes: 'Theirs' }, LATER);
     s.account = 'u1';
     if (status === 401) await p.lib('auth').signInWithApple();
@@ -1634,6 +1695,35 @@ test('"Reveal me", and while the list is on its way somebody else signs in: the 
   await signedIn;
   await openTab('index');
   assert.deepEqual([...s.scans.values()].map(([a, b]) => [a, b.reveal]), [['u2', false]]);
+});
+
+test('the scans of u1 are being sent, u2 signs in: the rest is not taken for scans that u2 has', async () => {
+  const s = scanServer();
+  const p = await phone({ signedIn: true, server: c => s.server(c) });
+  s.online = false;
+  await p.lib('scans').createScan({ ...NEW_SCAN, targetSlug: 'one' });
+  s.online = s.lose = true;
+  await p.lib('scans').createScan(NEW_SCAN); // u1 has it now, this phone does not know
+  s.lose = false;
+  let go, claim;
+  s.hold = c => c.method === 'POST' && !go && new Promise(r => { go = r; });
+  const push = p.lib('scans').pushLocalScans();
+  await comes('the first scan', () => go);
+  await p.lib('auth').signOut();
+  s.account = 'u2';
+  const { server } = s;
+  s.server = async c => { if (c.url.endsWith('/claim')) await new Promise(r => { claim = r; }); return server(c); };
+  const signedIn = p.lib('auth').signInWithApple();
+  await comes('the sign-in of u2', () => claim);
+  go();
+  await push;
+  s.server = server;
+  claim();
+  await signedIn;
+  await openTab('index');
+  const mine = (await p.lib('scans').listScans()).filter(x => x.account === 'u2');
+  assert.ok(mine.length);
+  assert.deepEqual(mine.map(x => s.scans.get(x.serverId)[0]), mine.map(() => 'u2'));
 });
 
 test('notes changed, and while the list is on its way somebody else signs in: nothing is sent with that session', async () => {
