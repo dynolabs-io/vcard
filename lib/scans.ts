@@ -140,12 +140,17 @@ export async function fetchMissingCards(show: () => Promise<boolean>): Promise<v
       card => { cards.set(slug, card); },
       e => { answered &&= e instanceof ApiError && e.status === 404; }, // 404: only this card is gone
     )));
-    await inTurn(async () => writeAll((await readAll()).map(s => {
-      const card = nameless(s) && cards.get(s.targetSlug);
-      if (!card) return s;
-      const { name, title, company, phones, emails, photoUrl } = card;
-      return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
-    })));
+    if (!cards.size) continue;
+    await inTurn(async () => {
+      const all = await readAll();
+      if (!all.length) return; // deleted meanwhile, or the phone could not read them
+      await writeAll(all.map(s => {
+        const card = nameless(s) && cards.get(s.targetSlug);
+        if (!card) return s;
+        const { name, title, company, phones, emails, photoUrl } = card;
+        return { ...s, cardSnapshot: { name, title, company, phones, emails, photoUrl: photoUrl ?? undefined } };
+      }));
+    });
   }
 }
 

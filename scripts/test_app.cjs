@@ -1012,6 +1012,33 @@ for (const slow of [0, 5]) {
   });
 }
 
+for (const status of [200, 503]) {
+  test(`the phone cannot read its scans when the cards come (${status}): the scans stay`, async () => {
+    const w = cardServer(), { card } = w;
+    const scan = slug => ({ id: slug, targetSlug: slug, notes: 'mine', tags: [], scannedAt: '2026-01-01T00:00:00Z' });
+    const p = await phone({ scans: [scan('a'), scan('b')], server: w.server });
+    let go;
+    const wait = new Promise(r => { go = r; });
+    w.card = slug => wait.then(() => (status === 200 ? card(slug) : { status }));
+    await openTab('scanned');
+    env.storage.get = () => { throw new Error('unreadable'); };
+    go();
+    await quiet();
+    delete env.storage.get;
+    assert.deepEqual((await p.lib('scans').listScans()).map(s => s.notes), ['mine', 'mine']);
+  });
+}
+
+test('the banner for the iPhone contacts does not wait for the names', async () => {
+  const w = cardServer();
+  await phone({ signedIn: true, server: w.server });
+  w.far('a');
+  w.card = slug => (slug === 'abc' ? { body: LIVE } : new Promise(() => {}));
+  env.contacts = [contact()];
+  const screen = await openTab('scanned');
+  assert.ok(nodes(screen()).some(n => n.type === 'Pressable' && /need updating/.test(text(n))));
+});
+
 test('names stored by the visit before are shown, also if the connection has gone', async () => {
   const w = cardServer(), { card } = w;
   await phone({ signedIn: true, server: w.server });
