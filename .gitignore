@@ -54,3 +54,9 @@ app-example
 
 # Walk-evidence screenshots committed to feature branches for issue-comment image refs.
 # NOT committed to main; tracked only on the branch that posted the comment.
+
+# What a walk of the live app leaves behind: it shows real people's cards. Never in Git.
+/tmp/
+/.playwright-mcp/
+/walk-*
+/api/linkedin-fetch
