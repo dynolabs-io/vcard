@@ -70,6 +70,7 @@ The new app cannot list its cards on the old server, which wants the device id i
 `INSTALL_WAY=own-account bash scripts/ios-build.sh` builds the app for testers who sign it with a free Apple account of their own. Apple gives such an account no Sign in with Apple, so permission and button are left out (`app.config.js`); the script fails if only one of the two is gone. Without the switch, or with `team`, the app is the usual one. `ios.yml` does not know the switch.
 
 - Who signs has to add the application identifier of the tester's own profile to `build/App.entitlements`: the app keeps its session in the keychain.
+- Each archive has a higher build number than the one before (the time in UTC, as in `release`), so an iPhone that has the app takes the next one for newer.
 - Tell testers: whoever signed in with Apple before does not find that account in this app. LinkedIn makes another one, without the old cards.
 
 ### The signing certificate

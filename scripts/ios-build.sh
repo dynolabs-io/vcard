@@ -37,6 +37,11 @@ command -v pod >/dev/null || brew install cocoapods
 rm -rf ios build
 npm ci
 npx expo prebuild --platform ios --no-install --clean
+# A higher number for each build, or an iPhone that has the app does not take the next
+# one for newer. The rule is that of `release`: the time in UTC, 2026.1224.200.
+read -r year day minute <<< "$(date -u +'%Y %m%d %H%M')"
+build="$year.$((10#$day)).$((10#$minute))"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" ios/*/Info.plist
 python3 scripts/ios_podfile.py
 (cd ios && pod install)
 
@@ -71,4 +76,9 @@ if [ "$asks $shows" != "$apple $apple" ]; then
   echo "ios-build: Sign in with Apple: permission $asks, button $shows, both have to be $apple" >&2
   exit 1
 fi
-echo "ios-build: build/App.xcarchive is ready ($INSTALL_WAY)"
+has=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$app/Info.plist")
+if [ "$has" != "$build" ]; then
+  echo "ios-build: the app has the build number $has, not $build" >&2
+  exit 1
+fi
+echo "ios-build: build/App.xcarchive is ready ($INSTALL_WAY, build $build)"
