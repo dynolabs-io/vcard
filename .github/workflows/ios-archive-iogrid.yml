@@ -1,0 +1,59 @@
+name: iOS archive on ioGrid
+
+# The same unsigned archive as ios-archive.yml, built on a Mac of ioGrid instead of one of
+# GitHub, which are often all busy. Nothing is signed or uploaded to Apple: that is ios.yml.
+#
+# By hand and from main only, never for a pull request: its code would be in reach of the
+# key. Only the code of this public repository goes to that Mac, and no secret of Apple's.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-archive-iogrid
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: iogrid/iogrid/.github/actions/ios-build@9b893c7cf2eae32bbd5f9bd01ebd8b1d19202ffd
+        with:
+          api-key: ${{ secrets.IOGRID_API_KEY }}
+          command: bash scripts/ios-build.sh
+          results: |
+            build/App.xcarchive
+            build/App.entitlements
+          xcode-version: '26.5'
+          timeout: 1h
+          max-wait: 90m
+      - name: Show what is in it
+        run: |
+          ls -l iogrid-results
+          python3 - <<'PY'
+          import plistlib, re, zipfile
+          print(plistlib.load(open('iogrid-results/App.entitlements', 'rb')))
+          with zipfile.ZipFile('iogrid-results/App.xcarchive.zip') as z:
+              size = {i.filename: i.file_size for i in z.infolist()}
+              [plist] = [n for n in size if re.search(r'/Products/Applications/[^/]+\.app/Info\.plist$', n)]
+              info, app = plistlib.loads(z.read(plist)), plist.removesuffix('Info.plist')
+          for key in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion', 'DTXcode', 'DTSDKName', 'MinimumOSVersion'):
+              print(key, info.get(key))
+          for file in (info['CFBundleExecutable'], 'main.jsbundle'):
+              print(file, size[app + file], 'bytes')
+              assert size[app + file], file + ' is empty'
+          print(sum(n.startswith(app) for n in size), 'entries in the app')
+          PY
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-archive
+          path: iogrid-results
+          retention-days: 3
+          if-no-files-found: error
