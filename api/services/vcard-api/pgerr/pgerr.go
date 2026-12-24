@@ -16,6 +16,9 @@ func NoParent(err error) bool { return code(err) == "23503" }
 // BadID reports a value that cannot be an id, such as a malformed UUID.
 func BadID(err error) bool { return code(err) == "22P02" }
 
+// LockTimeout reports that a lock was not free within lock_timeout.
+func LockTimeout(err error) bool { return code(err) == "55P03" }
+
 func code(err error) string {
 	var e *pgconn.PgError
 	if errors.As(err, &e) {

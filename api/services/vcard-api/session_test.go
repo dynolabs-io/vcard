@@ -92,6 +92,7 @@ func TestDeviceIDComesFromTheHeaderOnly(t *testing.T) {
 func TestCardImagesAreHTTPS(t *testing.T) {
 	e := setup(t)
 	u := e.signIn("u")
+	u.device = "images" // without it a PATCH changes no picture, see TestOldAppKeepsNewerPictures
 	good := "https://cdn.example.com/p/abcd2345?v=1"
 	c := e.card(e.want(201, u, "POST", "/v1/cards", `{"name":"Ada","photoUrl":"`+good+`","brandLogoUrl":"`+good+`"}`))
 	path := "/v1/cards/" + c.ID

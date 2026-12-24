@@ -67,7 +67,7 @@ export async function ownerHeaders(): Promise<Record<string, string>> {
   };
 }
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS, tellRejected = true): Promise<T> {
   const url = `${config.apiBase}${path.startsWith('/') ? path : `/${path}`}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -85,7 +85,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = DEFA
     const text = await res.text();
     let body: unknown;
     try { body = text ? JSON.parse(text) : null; } catch { body = text; }
-    if (res.status === 401 && owner.Authorization) {
+    if (res.status === 401 && owner.Authorization && tellRejected) {
       await onTokenRejected(owner.Authorization.slice('Bearer '.length));
     }
     if (!res.ok) throw new ApiError(res.status, body, `${res.status} ${url}`);
@@ -197,9 +197,10 @@ export const api = {
       body: JSON.stringify({ assertion }),
     }, 10_000),
   me: () => request<User>('/v1/users/me'),
-  /** Erases the account and everything the server holds for it. */
+  /** Erases the account and everything the server holds for it. The caller deals
+   *  with a refused session: every other refused request waits for this one. */
   deleteAccount: () =>
-    request<null>('/v1/users/me', { method: 'DELETE' }, 20_000),
+    request<null>('/v1/users/me', { method: 'DELETE' }, 20_000, false),
 
   // LinkedIn-vanity → person+company enrichment via the iogrid
   // residential SOCKS5+TLS proxy (server-side). Apollo path was
@@ -272,4 +273,15 @@ export const api = {
 /** Shareable web-profile URL for a card. */
 export function profileUrl(slug: string): string {
   return `${config.webBase}/c/${slug}`;
+}
+
+const CARD_LINK = new RegExp(
+  `(?:^|[\\s:])(?:${[`${config.webBase}/c/`, `${config.apiBase}/v/`]
+    .map(base => base.replace(/^https?/, 'https?').replace(/\./g, '\\.')).join('|')})([a-z2-9-]+)(?![^\\s/?#])`, 'i',
+);
+
+/** The code of the card whose address this text is or has in it: its page, or the
+ *  link of its QR code. '' if there is none; the same path elsewhere is not ours. */
+export function slugIn(text: string): string {
+  return CARD_LINK.exec(text)?.[1] ?? '';
 }

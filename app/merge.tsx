@@ -47,6 +47,16 @@ async function recomputeConflicts(): Promise<MergeConflict[]> {
 
 type Choice = 'local' | 'remote' | 'both';
 
+/** This phone's version of the card. A picture that is missing here, and that nobody
+ *  removed here, stays as it is in the account. */
+function mine({ local, remote }: MergeConflict): Card {
+  const card = { ...local };
+  for (const field of ['photoUrl', 'brandLogoUrl'] as const) {
+    if (!card[field]?.startsWith('https:') && !card.unsent?.includes(field)) card[field] = remote[field];
+  }
+  return card;
+}
+
 export default function MergeScreen() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
@@ -77,7 +87,7 @@ export default function MergeScreen() {
       const resolutions: ConflictResolution[] = conflicts.map(c => ({
         slug: c.slug,
         winner: choices[c.slug] || 'remote',
-        local: c.local,
+        local: choices[c.slug] === 'local' ? mine(c) : c.local,
       }));
       await applyMergeResolutions(resolutions);
       router.back();
@@ -161,7 +171,7 @@ function ConflictRow({ conflict, choice, onChoose }: {
       />
       <ChoiceButton
         title="Keep both as separate cards"
-        sub="Local copy gets a new slug"
+        sub="This phone's copy gets a new link. An uploaded photo or logo stays with the account's card."
         active={choice === 'both'}
         onPress={() => onChoose('both')}
       />

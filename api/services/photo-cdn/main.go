@@ -3,7 +3,7 @@
 // Reads are public. Uploads and deletes are for the card's owner only: the
 // slug is printed on every shared card, so it proves nothing. We forward the
 // caller's credentials to vcard-api, which owns the ownership rule. vcard-api
-// itself deletes the images of a card that is gone the same way: it signs the
+// itself deletes images that no card shows any more the same way: it signs the
 // request and recognises its signature when we ask. No secret is needed here.
 
 package main
@@ -182,11 +182,17 @@ func readiness(photos store) http.HandlerFunc {
 // signed in. code is the HTTP status to answer with; anything but 204 means no.
 type ownerRule func(r *http.Request, slug string) (code int, signedIn bool)
 
-// ownerCheck leaves the decision to vcard-api.
+// ownerCheck leaves the decision to vcard-api. For an upload it asks with POST:
+// vcard-api then leaves the new image alone when it still has to remove the one
+// before it.
 func ownerCheck(apiBase string) ownerRule {
 	client := &http.Client{Timeout: 5 * time.Second}
 	return func(r *http.Request, slug string) (int, bool) {
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, apiBase+"/v1/c/"+slug+"/access", nil)
+		method := http.MethodGet
+		if r.Method == http.MethodPost {
+			method = http.MethodPost
+		}
+		req, err := http.NewRequestWithContext(r.Context(), method, apiBase+"/v1/c/"+slug+"/access", nil)
 		if err != nil {
 			return http.StatusBadGateway, false
 		}
@@ -202,7 +208,8 @@ func ownerCheck(apiBase string) ownerRule {
 		}
 		res.Body.Close()
 		switch res.StatusCode {
-		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+		case http.StatusNoContent, http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound,
+			http.StatusServiceUnavailable: // the image before this one is being removed right now
 			return res.StatusCode, res.Header.Get(limit.SessionHeader) != ""
 		}
 		slog.Error("owner check failed", "slug", slug, "status", res.StatusCode)
@@ -224,7 +231,7 @@ func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.W
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
-		code, signedIn := owner(r, cardSlug(slug))
+		code, signedIn := owner(r, slug)
 		if code != http.StatusNoContent {
 			denied(w, code)
 			return
@@ -259,7 +266,7 @@ func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.W
 		// because the photo may be stored all the same.
 		after, cancelAfter := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancelAfter()
-		if code, _ := owner(r.WithContext(after), cardSlug(slug)); code == http.StatusNotFound {
+		if code, _ := owner(r.WithContext(after), slug); code == http.StatusNotFound {
 			if err := photos.Delete(after, objectKey(slug)); err != nil {
 				slog.Error("photo of a deleted card remains in storage", "slug", slug, "err", err)
 			}
@@ -303,10 +310,14 @@ func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.W
 		_, _ = io.Copy(w, body)
 	})
 
-	// Removes every image of a card: the profile photo and the brand logo.
+	// "<slug>" removes every image of a card, the profile photo and the brand
+	// logo. "<slug>-photo" and "<slug>-brand" remove one: only vcard-api may ask
+	// for that.
 	mux.HandleFunc("DELETE /p/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		slug := r.PathValue("slug")
-		if !validSlug(slug) || slug != cardSlug(slug) {
+		card, one, _ := strings.Cut(slug, "-")
+		images, ok := map[string][]string{"": {card, card + "-brand"}, "photo": {card}, "brand": {card + "-brand"}}[one]
+		if !ok || !validSlug(card) {
 			http.Error(w, `{"error":"invalid slug"}`, http.StatusBadRequest)
 			return
 		}
@@ -316,7 +327,7 @@ func newMux(photos store, owner ownerRule, publicBase string, strangers *limit.W
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		for _, s := range []string{slug, slug + "-brand"} {
+		for _, s := range images {
 			if err := photos.Delete(ctx, objectKey(s)); err != nil {
 				slog.Error("minio delete failed", "slug", s, "err", err)
 				http.Error(w, `{"error":"delete failed"}`, http.StatusBadGateway)
@@ -333,15 +344,14 @@ func denied(w http.ResponseWriter, code int) {
 		http.StatusBadRequest: "request not accepted",
 		http.StatusForbidden:  "card not owned by caller",
 		http.StatusNotFound:   "no such card",
+
+		http.StatusServiceUnavailable: "busy, try again",
 	}[code]
 	if msg == "" {
 		msg = "owner check unavailable"
 	}
 	http.Error(w, `{"error":"`+msg+`"}`, code)
 }
-
-// cardSlug is the card an image slug belongs to: "<slug>-brand" → "<slug>".
-func cardSlug(s string) string { return strings.TrimSuffix(s, "-brand") }
 
 // we standardize on .jpg for vCard compatibility
 func objectKey(slug string) string { return slug + ".jpg" }

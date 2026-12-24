@@ -6,7 +6,7 @@
 - Status: the iPhone app is in private beta (TestFlight). Google Wallet support follows.
 - Sharing: QR code from the app, or an Apple Wallet pass with your photo, logo and brand colour.
 - Web card: every card has a page at https://dynolabs.io/c/<name> with a one-tap "Save to Contacts" (.vcf) and a call-back form.
-- Inbox: see when your card is scanned and receive call-back requests from the people you met.
+- Inbox: see how often your card was opened and receive call-back requests from the people you met.
 - Sign-in: Sign in with Apple or with LinkedIn.
 - Offline-first: cards are stored on the phone and render without a connection.
 

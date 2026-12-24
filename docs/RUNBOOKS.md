@@ -51,7 +51,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 The server goes first, the app is released on purpose:
 
 1. Merge to `main`. `api-build.yml` publishes the five images.
-2. Roll all five services to that SHA and wait for the rollout ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
+2. Roll `vcard-api` to that SHA and wait until it is ready, then the other four ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
 3. Actions → **iOS TestFlight** → *Run workflow* on `main`.
 
 The new app cannot list its cards on the old server, which wants the device id in the address. App builds of May 2026 lose these things on the new server, until the new build is installed:
@@ -61,6 +61,7 @@ The new app cannot list its cards on the old server, which wants the device id i
 | Sign in with LinkedIn, import from LinkedIn | Refused |
 | Upload a photo or logo | Refused, signed in or not |
 | Edit a card that no account owns | The change stays on the phone, others see the old card |
+| Edit a card whose photo or logo was changed on another phone since | Nothing is lost: the texts are saved, the pictures stay as the server has them. These builds send the whole card with their old pictures, so the server takes no picture from them (it knows them by the missing `X-Device-Id`) |
 | Delete a card that no account owns | It only looks done: the card stays public |
 
 ### The signing certificate
@@ -106,37 +107,46 @@ CI fires on push to `main` when `api/**` changes:
     secretKeyRef: { name: vcard-hmac, key: secret }
 ```
 
-Roll all five services to the same SHA together: `photo-cdn` depends on a `vcard-api` route. What older app builds lose is listed under "Release order" above.
+All five services go to the same SHA, `vcard-api` first: `photo-cdn` depends on one of its routes. What older app builds lose is listed under "Release order" above.
 
 ### Bump backend image SHA in production (manual today)
 
 The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). The back end has its own Flux unit, `vcard`, since 2026-12-24: what is merged to `main` of the private deployment repository, in the folder of the `dynolabs` app, is applied within minutes. To roll a backend change, on a branch of that repository:
 
 ```bash
-# Bump all 5 in lockstep to a fresh SHA — they ship from one repo + commit.
+# All 5 go to one SHA — they ship from one repo + commit — in two steps.
 SHA=<short-sha-of-the-vcard-main-commit>
-sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/([a-z-]+):[a-z0-9]+|image: ghcr.io/dynolabs-io/vcard/api/\1:${SHA}|" \
-  {vcard-api,pass-signer,photo-cdn,linkedin-oauth,web-profile}.yaml
+FILES=vcard-api.yaml                                                       # step 1
+# FILES="photo-cdn.yaml pass-signer.yaml linkedin-oauth.yaml web-profile.yaml"  # step 2, once step 1 is ready
+sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/([a-z-]+):[a-z0-9]+|image: ghcr.io/dynolabs-io/vcard/api/\1:${SHA}|" $FILES
 ```
 
-Commit the five files, open a pull request and merge it. Then:
+Commit the files of the step, open a pull request and merge it. Then:
 
 ```bash
 kubectl -n flux-system get kustomization vcard        # Ready, at the merged revision
-kubectl -n dynolabs rollout status deploy/vcard-api --timeout=120s
-python3 -I scripts/live_checks.py                      # from anywhere, in this repository
+# Step 1 is ready when this says "successfully rolled out", which also means that
+# no old vcard-api runs any more. Only then step 2.
+kubectl -n dynolabs rollout status deploy/vcard-api --timeout=300s
 ```
 
-`live_checks.py` makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
+**The order matters.** `photo-cdn` announces every upload to `vcard-api`. An older `vcard-api` does not have that route: every upload is refused (405).
+
+After step 2 run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
 
 **Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 
-**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo. Never delete the unit while it is active: it removes what it applied.
+**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo, in the order below. Never delete the unit while it is active: it removes what it applied.
 
 ```bash
 kubectl -n flux-system patch kustomization vcard --type merge -p '{"spec":{"suspend":true}}'
 kubectl -n dynolabs rollout undo deploy/<service>
 ```
+
+**Going back: never `vcard-api` alone.** Take `photo-cdn` back first and wait until it is ready, then `vcard-api`. Two things go wrong otherwise:
+
+- The newer `photo-cdn` is refused every upload, as above.
+- Each upload leaves a row in `photo_deletions` that comes due an hour later. The newer `vcard-api` then looks at the card and keeps a picture that is shown. An older one does not look: together with the newer `photo-cdn` it removes the picture, for good. The older `photo-cdn` refuses such a request (400), so with that one in place nothing is lost.
 
 ## Database: dump and restore
 

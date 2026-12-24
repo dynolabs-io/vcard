@@ -11,7 +11,7 @@ import {
 import type { TextInput as TextInputType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CUSTOM_COLORS, TEMPLATES, templateStyle } from '@/lib/templates';
-import { type Card, type CardTemplate } from '@/lib/types';
+import type { Card, CardTemplate, Social } from '@/lib/types';
 import { CropScreen } from '@/components/CropScreen';
 import { connectLinkedIn, extractLinkedInVanity } from '@/lib/linkedin';
 import { api } from '@/lib/api';
@@ -72,6 +72,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
         ...draft,
         emails: emailsInput.split(',').map(s => s.trim()).filter(Boolean),
         phones: phonesInput.split(',').map(s => s.trim()).filter(Boolean),
+        socials: withLinkedIn(draft.socials, linkedInUrl(linkedInOf(draft))),
       };
       await onSubmit(next);
     } catch (e: unknown) {
@@ -83,8 +84,8 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
 
   // Photo picker — picker launches, returns asset URI, we probe its
   // dimensions and open the in-app CropScreen overlay. The actual
-  // pixel-level crop + resize + upload runs in onCropDone after the user
-  // confirms in the crop UI.
+  // pixel-level crop + resize runs in onCropDone after the user confirms in
+  // the crop UI. Save uploads the picture, see sendPictures.
   const onPickPhoto = (source: 'camera' | 'library') => async () => {
     if (photoBusy) return;
     setPhotoBusy(true);
@@ -113,9 +114,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
     ]);
   };
 
-  // Brand logo picker — same plumbing as photo but writes brandLogoUrl
-  // and uploads to a separate path (slug-brand) so it doesn't overwrite
-  // the profile photo at the same key.
+  // Brand logo picker — same plumbing as photo but writes brandLogoUrl.
   const onPickLogo = (source: 'camera' | 'library') => async () => {
     if (logoBusy) return;
     setLogoBusy(true);
@@ -145,22 +144,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
     try {
       const normalized = await trace(`${target}-crop-normalize`, {},
         () => photoMod.normalize(sourceUri, crop));
-      if (target === 'photo') {
-        setDraft(d => ({ ...d, photoUrl: normalized }));
-        if (draft.slug) {
-          const url = await trace('photo-crop-upload', { slug: draft.slug },
-            () => photoMod.uploadPhoto(draft.slug, normalized));
-          setDraft(d => ({ ...d, photoUrl: url }));
-        }
-      } else {
-        setDraft(d => ({ ...d, brandLogoUrl: normalized }));
-        if (draft.slug) {
-          const uploadSlug = `${draft.slug}-brand`;
-          const url = await trace('logo-crop-upload', { slug: uploadSlug },
-            () => photoMod.uploadPhoto(uploadSlug, normalized));
-          setDraft(d => ({ ...d, brandLogoUrl: url }));
-        }
-      }
+      setDraft(d => ({ ...d, [target === 'photo' ? 'photoUrl' : 'brandLogoUrl']: normalized }));
     } catch (e: unknown) {
       Alert.alert(`${target === 'photo' ? 'Photo' : 'Logo'} failed`,
         (e as { message?: string })?.message || String(e));
@@ -224,32 +208,11 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
               // email, photo). LinkedIn's OIDC scope doesn't return
               // title/company — those come from server-side Apollo
               // enrichment in the next step.
-              // Also: derive company brand logo from the email's domain
-              // via Clearbit's free Logo API. Apollo will override with
-              // a more accurate companyDomain if it finds the person,
-              // but the email-domain fallback works zero-config and
-              // covers the common case of work-email = company-domain.
-              const emailDomain = p.email && p.email.includes('@')
-                ? p.email.split('@')[1].toLowerCase()
-                : '';
-              // Consumer email domains aren't company domains — skip
-              // the brand-logo fallback for them (otherwise gmail.com
-                // would resolve to Google's logo, etc).
-              const CONSUMER_DOMAINS = new Set([
-                'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
-                'icloud.com', 'me.com', 'live.com', 'aol.com', 'msn.com',
-                'protonmail.com', 'pm.me', 'mail.com', 'yandex.com',
-                'gmx.com', 'gmx.net', 'fastmail.com', 'zoho.com',
-              ]);
-              const isConsumerDomain = CONSUMER_DOMAINS.has(emailDomain);
               setDraft(d => ({
                 ...d,
                 name: p.name || d.name || '',
                 emails: p.email ? [p.email, ...(d.emails || []).filter(e => e !== p.email)] : (d.emails || []),
                 photoUrl: p.picture || d.photoUrl,
-                brandLogoUrl: d.brandLogoUrl || (emailDomain && !isConsumerDomain
-                  ? `https://logo.clearbit.com/${encodeURIComponent(emailDomain)}`
-                  : d.brandLogoUrl),
               }));
               // CRITICAL: the email input field is controlled by a
               // SEPARATE state var (emailsInput, a comma-joined string).
@@ -270,7 +233,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
               // r_basicprofile, which is restricted). So we prompt the
               // user once for their LinkedIn URL — extract the slug
               // client-side, hit /v1/enrich/linkedin, fill title +
-              // company + brand-logo + canonical linkedin URL.
+              // company + canonical linkedin URL.
               //
               // Silent failures: best-effort. Empty fields land softly
               // (iogrid mesh may have no provider online — surface as
@@ -278,7 +241,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
               const vanity = await new Promise<string | null>((resolve) => {
                 if (Platform.OS !== 'ios') {
                   // Android lacks Alert.prompt — user can paste the
-                  // LinkedIn URL into the socials field manually.
+                  // LinkedIn URL into its field manually.
                   resolve(null);
                   return;
                 }
@@ -304,18 +267,10 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
                     const next = { ...d };
                     if (e.title && !d.title) next.title = e.title;
                     if (e.company && !d.company) next.company = e.company;
-                    if (e.companyDomain && !d.brandLogoUrl) {
-                      next.brandLogoUrl = `https://logo.clearbit.com/${encodeURIComponent(e.companyDomain)}`;
-                    }
                     if (e.photoUrl && !d.photoUrl) {
                       next.photoUrl = e.photoUrl;
                     }
-                    const canonical = e.linkedinUrl || `https://www.linkedin.com/in/${vanity}`;
-                    const socials = [...(d.socials || [])];
-                    const i = socials.findIndex(s => s.kind === 'linkedin');
-                    const entry = { kind: 'linkedin' as const, url: canonical };
-                    if (i >= 0) socials[i] = entry; else socials.push(entry);
-                    next.socials = socials;
+                    next.socials = withLinkedIn(d.socials, e.linkedinUrl || linkedInUrl(vanity));
                     return next;
                   });
                 } catch {
@@ -425,6 +380,14 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
               inputAccessoryViewID={Platform.OS === 'ios' ? PHONE_ACCESSORY : undefined} />
           </Field>
 
+          <Field label="LinkedIn link">
+            <TextInput style={[styles.input, isDark && styles.inputDark]}
+              value={linkedInOf(draft)}
+              onChangeText={t => setDraft({ ...draft, socials: withLinkedIn(draft.socials, t) })}
+              placeholder="https://www.linkedin.com/in/you" placeholderTextColor={isDark ? '#666' : '#999'}
+              autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+          </Field>
+
           <Field label="Template">
             <View style={styles.templateRow}>
               {TEMPLATES.map(t => {
@@ -508,6 +471,23 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
       )}
     </SafeAreaView>
   );
+}
+
+const linkedInOf = (card: Card) => card.socials?.find(s => s.kind === 'linkedin')?.url ?? '';
+
+/** The links of a card with this one for LinkedIn, or without one. */
+function withLinkedIn(socials: Social[] | undefined, url: string): Social[] {
+  const others = (socials ?? []).filter(s => s.kind !== 'linkedin');
+  return url ? [...others, { kind: 'linkedin', url }] : others;
+}
+
+/** What was typed, as an address that opens: a link without https:// or only the
+ *  name in it will do. */
+function linkedInUrl(typed: string): string {
+  const s = typed.trim();
+  if (!s || /^https?:\/\//i.test(s)) return s;
+  const vanity = extractLinkedInVanity(s);
+  return vanity ? `https://www.linkedin.com/in/${vanity}` : `https://${s}`;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

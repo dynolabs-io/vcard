@@ -1,10 +1,10 @@
 // Catches any thrown JS error in the React tree, shows it on-screen
-// AND POSTs it to api.dynolabs.io/v1/crash so we have server-side
+// AND sends it to /v1/crash so we have server-side
 // visibility without needing the operator's phone logs.
 
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { config } from '@/lib/config';
+import { postCrash } from '@/lib/telemetry';
 
 type State = { error: Error | null; info: string | null };
 
@@ -19,20 +19,8 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     this.setState({ info: info.componentStack ?? null });
     // eslint-disable-next-line no-console
     console.error('[ErrorBoundary]', error, info);
-    // Best-effort POST to the crash sink. Never throws — we're already in
-    // an error state.
-    try {
-      fetch(`${config.apiBase}/v1/crash`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: error.message,
-          stack: error.stack,
-          componentStack: info.componentStack,
-          ts: new Date().toISOString(),
-        }),
-      }).catch(() => {});
-    } catch { /* ignore */ }
+    // Never throws: we are already in an error state.
+    void postCrash({ message: error.message, stack: error.stack, componentStack: info.componentStack });
   }
 
   render(): React.ReactNode {

@@ -10,12 +10,31 @@ import { config } from './config';
 
 type TraceCtx = Record<string, unknown>;
 
+/** iOS puts the address of the file into its error texts, and a shared card is a
+ *  file with the name of the person. */
+const FILE_NAME = /[\w%-]+\.(vcf|png|jpe?g|heic|heif|webp|gif)\b/gi;
+/** Files shared since the app was started, without the ending: iOS leaves it out in
+ *  some texts, and those are in the language of the phone. */
+const shared = new Set<string>();
+
+/** From now on this name of a file stays out of every report. */
+export function keepOut(fileName: string): void {
+  const name = fileName.replace(/\.\w+$/, '');
+  if (/[a-z0-9].*[a-z0-9]/i.test(name)) shared.add(name); // "_" alone names nobody and is in many texts
+}
+
+function withoutNames(text: string): string {
+  const longestFirst = [...shared].sort((a, b) => b.length - a.length);
+  return longestFirst.reduce((t, name) => t.split(name).join('<file>'), text.replace(FILE_NAME, '<file>.$1'));
+}
+
 export async function postCrash(payload: Record<string, unknown>): Promise<void> {
   try {
     await fetch(`${config.apiBase}/v1/crash`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ts: new Date().toISOString() }),
+      body: JSON.stringify({ ...payload, ts: new Date().toISOString() },
+        (_, v) => (typeof v === 'string' ? withoutNames(v) : v)),
     });
   } catch { /* don't crash the crash logger */ }
 }

@@ -16,6 +16,18 @@ import { SymbolView } from 'expo-symbols';
 import { createScan, knownTags } from '@/lib/scans';
 import { createContactFromCard } from '@/lib/iosContacts';
 
+type Permission = () => Promise<{ granted: boolean; canAskAgain: boolean }>;
+
+/** Asks if iOS lets us. Without a yes the field stays empty, silently. */
+async function allowed(get: Permission, request: Permission): Promise<boolean> {
+  try {
+    const now = await get();
+    return (now.granted || !now.canAskAgain ? now : await request()).granted;
+  } catch {
+    return false;
+  }
+}
+
 export default function ScanSaveScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -42,44 +54,33 @@ export default function ScanSaveScreen() {
 
   useEffect(() => {
     knownTags().then(setSuggested).catch(() => {});
-    void captureContext();
+    void (async () => {
+      // One question after the other, and neither depends on the answer to the other.
+      if (await allowed(Location.getForegroundPermissionsAsync, Location.requestForegroundPermissionsAsync)) void capturePlace();
+      if (await allowed(Calendar.getCalendarPermissionsAsync, Calendar.requestCalendarPermissionsAsync)) void captureEvent();
+    })();
   }, []);
 
-  async function captureContext(): Promise<void> {
-    // GPS — opt-in via permission, silently skip if denied.
+  async function capturePlace(): Promise<void> {
     try {
-      const loc = await Location.getForegroundPermissionsAsync();
-      if (loc.status !== 'granted' && loc.canAskAgain) {
-        const r = await Location.requestForegroundPermissionsAsync();
-        if (r.status !== 'granted') return;
-      } else if (loc.status !== 'granted') {
-        return;
-      }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       setLat(pos.coords.latitude);
       setLon(pos.coords.longitude);
-      try {
-        const places = await Location.reverseGeocodeAsync({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-        });
-        const place = places[0];
-        if (place) {
-          const parts = [place.name, place.city, place.region].filter(Boolean);
-          setPlaceName(parts.join(', '));
-        }
-      } catch {}
-    } catch {}
-
-    // Calendar — match a currently-running or recent event.
-    try {
-      const cal = await Calendar.getCalendarPermissionsAsync();
-      if (cal.status !== 'granted' && cal.canAskAgain) {
-        const r = await Calendar.requestCalendarPermissionsAsync();
-        if (r.status !== 'granted') return;
-      } else if (cal.status !== 'granted') {
-        return;
+      const places = await Location.reverseGeocodeAsync({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      });
+      const place = places[0];
+      if (place) {
+        const parts = [place.name, place.city, place.region].filter(Boolean);
+        setPlaceName(parts.join(', '));
       }
+    } catch {}
+  }
+
+  /** Match a currently-running or recent event. */
+  async function captureEvent(): Promise<void> {
+    try {
       const cals = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
       if (cals.length === 0) return;
       const now = new Date();
