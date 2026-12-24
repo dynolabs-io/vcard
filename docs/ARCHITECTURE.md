@@ -9,11 +9,11 @@ TestFlight (iOS) ──► Expo Router app  ──HTTPS──►  api.dynolabs.i
                      (offline-first)              │
                                                   ├── vcard-api      (cards CRUD + slug + enrichment proxy)
                                                   ├── pass-signer    (Apple .pkpass + Google Wallet JWT)
-                                                  ├── photo-cdn      (S3/MinIO backed avatar storage)
+                                                  ├── photo-cdn      (photo storage over S3)
                                                   ├── linkedin-oauth (server-side OIDC + /v2/userinfo)
                                                   └── web-profile    (SSR public profile pages)
                                                   │
-                                              CNPG Postgres (vcard-postgres) + MinIO
+                                              CNPG Postgres (vcard-postgres) + SeaweedFS
                                                   │
                                               Flux reconciles from the private
                                               deployment repository
@@ -51,7 +51,7 @@ All under `api/services/`, aggregated via `api/go.work`, built as distroless sta
 |---|---|---|
 | `vcard-api` | Cards CRUD + slug resolution + auth + LinkedIn-via-iogrid enrichment | `POST /v1/auth/apple`, `POST /v1/auth/linkedin`, `GET`/`DELETE /v1/users/me`, `POST /v1/cards`, `POST /v1/enrich/linkedin`, `POST /v1/cards/claim`, `GET /healthz`, `GET /readyz` |
 | `pass-signer` | Apple `.pkpass` + Google Wallet JWT signing | `POST /pass/apple`, `POST /pass/google` (`Content-Type: application/vnd.apple.pkpass`) |
-| `photo-cdn` | S3/MinIO backed avatar storage + serving | upload + `GET https://cdn.dynolabs.io/p/<slug>` |
+| `photo-cdn` | Stores and serves the photos and logos, over S3 | upload + `GET https://cdn.dynolabs.io/p/<slug>` |
 | `linkedin-oauth` | Server-side OAuth code-exchange + /v2/userinfo fetch | `GET /oauth/linkedin/authorize`, `GET /oauth/linkedin/callback`, `GET /oauth/linkedin/result` |
 | `web-profile` | SSR public profile pages | `GET https://dynolabs.io/c/<slug>` |
 | (shared) | Shared Go code | `api/shared/` |
@@ -64,7 +64,7 @@ Backend operator tooling (not a service — invoked by humans, lives under `api/
 | `api/services/vcard-api/cmd/smoke-proxy/main.go` | Operator probe that GETs `https://api.ipify.org` through the iogrid client and fails LOUDLY if the proxied IP equals the local egress IP. Invoked as `make smoke-proxy`. Source-of-truth for [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path". |
 | `api/deploy/iogrid-proxy-creds.example.yaml` | Skeleton K8s `Secret` for `iogrid-proxy-creds` — empty values, instructional comments. Real values land out-of-band per [`SECURITY.md`](SECURITY.md). |
 
-Data plane: **CNPG Postgres** `vcard-postgres-rw` (DATABASE_URL via `vcard-postgres-app` secret); migrations are idempotent `IF NOT EXISTS` statements (`Migrate` in `api/services/vcard-api/cards`), run by each `vcard-api` replica when it starts. A Postgres advisory lock lets one replica migrate at a time; the others wait. **MinIO** for avatar object storage (bucket `vcard-photos`, env `S3_BUCKET` of `photo-cdn`).
+Data plane: **CNPG Postgres** `vcard-postgres-rw` (DATABASE_URL via `vcard-postgres-app` secret); migrations are idempotent `IF NOT EXISTS` statements (`Migrate` in `api/services/vcard-api/cards`), run by each `vcard-api` replica when it starts. A Postgres advisory lock lets one replica migrate at a time; the others wait. **SeaweedFS** for photos and logos (Deployment `objectstore`, its S3 port only, bucket `vcard-photos`, env `S3_BUCKET` of `photo-cdn`). It took the place of MinIO on 2026-12-24.
 
 **One-time clean-up.** `leads`, `scan_events` and `wallet_registrations` have a foreign key to the card (`ON DELETE CASCADE`). The first start of the version that adds these keys deletes the rows whose card no longer exists. This cannot be undone: back up the database before that rollout.
 

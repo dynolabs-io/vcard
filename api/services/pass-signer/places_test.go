@@ -149,7 +149,86 @@ func TestPatienceEnds(t *testing.T) {
 	}
 	done()
 	if len(p.cards) != 0 || p.free != 1 {
-		t.Errorf("%d cards remembered, %d places free", len(p.cards), p.free)
+		t.Errorf("%d cards in the queue, %d places free", len(p.cards), p.free)
+	}
+	if len(p.known) != 1 || p.known["one"] == nil {
+		t.Errorf("not the one that had a turn is known: %v", p.known)
+	}
+}
+
+// One person asks for many cards of his own all the time. Nobody has to stand
+// behind them, neither a card that is new nor one that was shown a while ago.
+func TestManyCardsOfOnePerson(t *testing.T) {
+	p := newPlaces(1, 1, 64, time.Minute)
+	var greedy []string
+	for i := range 40 {
+		greedy = append(greedy, fmt.Sprint("greedy", i))
+	}
+	(<-ask(t, p, "shown before"))()
+	for _, card := range greedy {
+		(<-ask(t, p, card))()
+	}
+	done := <-ask(t, p, greedy[0])
+	for _, card := range greedy[1:] {
+		ask(t, p, card)
+	}
+	for _, card := range []string{"shown before", "new"} {
+		mine := ask(t, p, card)
+		done()
+		select {
+		case done = <-mine:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the card that is %s waits for those of one person", card)
+		}
+	}
+}
+
+func TestCardsAreForgotten(t *testing.T) {
+	p := newPlaces(1, 1, 64, time.Minute)
+	(<-ask(t, p, "long ago"))()
+	(<-ask(t, p, "just now"))()
+	p.known["long ago"].last = time.Now().Add(-knownFor - time.Second)
+	done := <-ask(t, p, "other")
+	old, newer := ask(t, p, "long ago"), ask(t, p, "new")
+	done()
+	select {
+	case done = <-old: // as good as new, and it came first
+	case <-time.After(5 * time.Second):
+		t.Fatal("still known after a long time")
+	}
+	done()
+	(<-newer)()
+
+	for i := range knownCards + 10 {
+		if done, ok := p.take(context.Background(), fmt.Sprint(i)); ok {
+			done()
+		}
+	}
+	if len(p.known) != knownCards || p.known["just now"] != nil || p.known["9"] != nil || p.known["10"] == nil {
+		t.Errorf("%d cards known, or not the oldest ones forgotten", len(p.known))
+	}
+}
+
+// A queue full of cards of one person has room for somebody else.
+func TestQueueFullOfCards(t *testing.T) {
+	p := newPlaces(1, 1, 5, time.Minute)
+	for i := range 6 {
+		(<-ask(t, p, fmt.Sprint("greedy", i)))()
+	}
+	<-ask(t, p, "other")
+	var greedy []chan func()
+	for i := range 5 {
+		greedy = append(greedy, ask(t, p, fmt.Sprint("greedy", i)))
+	}
+	mine := ask(t, p, "mine")
+	if len(mine) > 0 {
+		t.Fatal("the newcomer is refused")
+	}
+	if done := <-greedy[4]; done != nil || p.waiting() != 5 {
+		t.Errorf("not the last in turn made room; %d wait", p.waiting())
+	}
+	if done := <-ask(t, p, "greedy5"); done != nil || p.waiting() != 5 {
+		t.Error("a card that had its turn just now takes the room of others")
 	}
 }
 
@@ -186,18 +265,10 @@ func inWorkFor(t *testing.T, p *places) *places {
 	return p
 }
 
-// cardsServer answers for every card, and for those whose slug begins with
-// "slow" only when release is closed.
-func cardsServer(t *testing.T, release chan struct{}) *httptest.Server {
+// cardsServer answers for every card.
+func cardsServer(t *testing.T) *httptest.Server {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		slug := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		if strings.HasPrefix(slug, "slow") {
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"slug":%q,"name":"Ada"}`, slug)
+		_, _ = fmt.Fprintf(w, `{"slug":%q,"name":"Ada"}`, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 	}))
 	t.Cleanup(api.Close)
 	return api
@@ -206,22 +277,25 @@ func cardsServer(t *testing.T, release chan struct{}) *httptest.Server {
 // One person asks for his card without end; the others get theirs.
 func TestOneCardLeavesRoomForOthers(t *testing.T) {
 	p := inWorkFor(t, newPlaces(8, 2, 64, time.Minute))
-	release := make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	defer letGo()
-	mux := (&server{signer: throwawaySigner(t), apiBase: cardsServer(t, release).URL}).mux()
-	paths := []string{"/pass/apple?slug=%s", "/v/%s"}
+	mux := (&server{signer: throwawaySigner(t), apiBase: cardsServer(t).URL}).mux()
+	var working []func()
+	for _, kind := range []string{"online", "offline", "contact file"} {
+		working = append(working, <-ask(t, p, "slow2222 "+kind), <-ask(t, p, "slow2222 "+kind))
+	}
+	paths := []string{"/pass/apple?slug=%s", "/v/%s", "/pass/apple?slug=x&cardId=%s", "/pass/apple?slug=%s&mode=offline"}
 	codes := make(chan int, 40)
 	for i := range 40 {
-		go func() { codes <- get(mux, fmt.Sprintf(paths[i%2], "slow2222")).Code }()
+		go func() { codes <- get(mux, fmt.Sprintf(paths[i%4], "slow2222")).Code }()
 	}
-	eventually(t, "two are worked on, the rest waits", func() bool { return p.waiting() == 38 })
+	eventually(t, "all wait, by whatever name", func() bool { return p.waiting() == 40 })
 	for _, path := range paths {
-		if rec := get(mux, fmt.Sprintf(path, "abcd2345")); rec.Code != 200 || p.waiting() != 38 {
-			t.Errorf("%s: %d, after %d of the others", path, rec.Code, 38-p.waiting())
+		if rec := get(mux, fmt.Sprintf(path, "abcd2345")); rec.Code != 200 || p.waiting() != 40 {
+			t.Errorf("%s: %d, after %d of the others", path, rec.Code, 40-p.waiting())
 		}
 	}
-	letGo()
+	for _, done := range working {
+		done()
+	}
 	for range 40 {
 		if code := <-codes; code != 200 {
 			t.Errorf("one of the forty: %d", code)
@@ -229,36 +303,60 @@ func TestOneCardLeavesRoomForOthers(t *testing.T) {
 	}
 }
 
+// Somebody adds a pass, and the next person scans the code on it. That must not
+// stand behind a card that is asked for all the time.
+func TestScanRightAfterThePass(t *testing.T) {
+	for _, path := range []string{"/v/abcd2345", "/pass/apple?slug=abcd2345&mode=offline"} {
+		t.Run(path, func(t *testing.T) {
+			p := inWorkFor(t, newPlaces(1, 1, 64, time.Minute))
+			s := withCardAndPictures(t)
+			(<-ask(t, p, "greedy"))()
+			get(s, "/pass/apple?slug=abcd2345")
+
+			photo, begun := s.photo, make(chan bool)
+			s.photo = func(w http.ResponseWriter, r *http.Request) {
+				begun <- true
+				photo(w, r)
+			}
+			done := <-ask(t, p, "other")
+			greedy := ask(t, p, "greedy")
+			code := make(chan int, 1)
+			go func() { code <- get(s, path).Code }()
+			eventually(t, "both wait", func() bool { return p.waiting() == 2 })
+			done()
+			select {
+			case <-begun:
+				(<-greedy)()
+			case done = <-greedy:
+				t.Error("it has to wait")
+				done()
+				<-begun
+			}
+			if got := <-code; got != 200 {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 // Over a real connection, because that is where a caller hangs up.
 func TestCallerWhoHangsUpLeavesTheQueue(t *testing.T) {
 	p := inWorkFor(t, newPlaces(2, 2, 2, time.Minute))
-	release := make(chan struct{})
-	srv := httptest.NewServer((&server{signer: throwawaySigner(t), apiBase: cardsServer(t, release).URL}).mux())
+	srv := httptest.NewServer((&server{signer: throwawaySigner(t), apiBase: cardsServer(t).URL}).mux())
 	defer srv.Close()
+	<-ask(t, p, "other")
+	<-ask(t, p, "other")
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
-	call := func(ctx context.Context, path, body string) {
-		method := "GET"
-		if body != "" {
-			method = "POST"
-		}
-		req, _ := http.NewRequestWithContext(ctx, method, srv.URL+path, strings.NewReader(body))
-		if res, err := http.DefaultClient.Do(req); err == nil {
-			res.Body.Close()
-		}
+	file, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v/slow2222", nil)
+	pass, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/pass/apple", strings.NewReader(`{"slug":"slow2222"}`))
+	for _, req := range []*http.Request{file, pass} {
+		go func() {
+			if res, err := http.DefaultClient.Do(req); err == nil {
+				res.Body.Close()
+			}
+		}()
 	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer close(release)
-	start := func(ctx context.Context, path, body string) {
-		wg.Add(1)
-		go func() { defer wg.Done(); call(ctx, path, body) }()
-	}
-	start(context.Background(), "/v/slow2222", "")
-	start(context.Background(), "/v/slow2222", "")
-	eventually(t, "both places are taken", func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.free == 0 })
-	start(ctx, "/v/slow2222", "")
-	start(ctx, "/pass/apple", `{"slug":"slow2222"}`)
 	eventually(t, "the queue is full", func() bool { return p.waiting() == 2 })
 	hangUp()
 	eventually(t, "the queue is empty", func() bool { return p.waiting() == 0 })
