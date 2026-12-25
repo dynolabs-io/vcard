@@ -50,6 +50,13 @@ import (
 
 var version = "dev"
 
+// Where LinkedIn is. Variables only for the walk (api/testing/walk), which
+// builds this program with other addresses. Nothing can change them later.
+var (
+	linkedInWeb = "https://www.linkedin.com"
+	linkedInAPI = "https://api.linkedin.com"
+)
+
 // appRedirect is the only place a finished sign-in may be sent.
 const appRedirect = "dynolabs-vcard://oauth/linkedin"
 
@@ -301,7 +308,7 @@ func newMux(store *stateStore, app credentials, callbackURL string, assertionKey
 		params.Set("redirect_uri", callbackURL)
 		params.Set("scope", "openid profile email")
 		params.Set("state", state)
-		authURL := "https://www.linkedin.com/oauth/v2/authorization?" + params.Encode()
+		authURL := linkedInWeb + "/oauth/v2/authorization?" + params.Encode()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"url": authURL})
 	})
@@ -397,7 +404,7 @@ func exchangeAndFetch(ctx context.Context, clientID, clientSecret, callbackURL, 
 	form.Set("client_id", clientID)
 	form.Set("client_secret", clientSecret)
 
-	req, _ := http.NewRequestWithContext(tokCtx, "POST", "https://www.linkedin.com/oauth/v2/accessToken", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequestWithContext(tokCtx, "POST", linkedInWeb+"/oauth/v2/accessToken", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -420,7 +427,7 @@ func exchangeAndFetch(ctx context.Context, clientID, clientSecret, callbackURL, 
 
 	pCtx, pcancel := context.WithTimeout(ctx, 8*time.Second)
 	defer pcancel()
-	preq, _ := http.NewRequestWithContext(pCtx, "GET", "https://api.linkedin.com/v2/userinfo", nil)
+	preq, _ := http.NewRequestWithContext(pCtx, "GET", linkedInAPI+"/v2/userinfo", nil)
 	preq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	pres, err := http.DefaultClient.Do(preq)
 	if err != nil {

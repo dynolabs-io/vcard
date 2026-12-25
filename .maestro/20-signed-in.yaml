@@ -1,0 +1,202 @@
+appId: io.dynolabs.vcard
+---
+# Ada Example walks through the signed-in app, from the first card to the deleted
+# account. Only with the server that scripts/ios-simulator.sh starts beside the phone:
+# our real services, and api/testing/walk, whose address is in WALK. It plays LinkedIn,
+# and what other people and Ada's second phone do. Everybody here is invented.
+#
+# A busy simulator can take half a minute for one tap: so the long waits.
+
+# --- A card, published ---
+- launchApp:
+    clearState: true
+- extendedWaitUntil: { visible: "Create card", timeout: 60000 }
+- tapOn: "Create card"
+- extendedWaitUntil: { visible: "New Card", timeout: 60000 }
+- waitForAnimationToEnd
+- scrollUntilVisible: { element: "Your name", direction: DOWN }
+- tapOn: "Your name"
+- inputText: "Ada Example"
+- pressKey: Enter
+- inputText: "Architect"
+- pressKey: Enter
+- inputText: "Example Studio"
+- pressKey: Enter
+- inputText: "ada@example.com"
+- pressKey: Enter
+- inputText: "+1 555 0100"
+- tapOn: { text: "Done", optional: true }
+- waitForAnimationToEnd
+- takeScreenshot: 20-form
+- scrollUntilVisible: { element: "Save card", direction: DOWN }
+- tapOn: "Save card"
+# "Syncing" until the server has the card. Then its QR code is a link to the server.
+- extendedWaitUntil: { visible: "Wallet", timeout: 60000 }
+- assertVisible: "Ada Example"
+- assertVisible: "Online QR mode"
+- assertVisible: "Recipient online.*"
+- waitForAnimationToEnd
+- takeScreenshot: 21-card
+
+# --- Sign-in ---
+- tapOn: "Account, tab.*"
+- runFlow: sign-in-ada.yaml
+- extendedWaitUntil: { visible: "SIGNED IN", timeout: 90000 }
+- extendedWaitUntil: { visible: "Synced", timeout: 60000 }
+- assertVisible: "ada@example.com"
+- takeScreenshot: 23-account
+
+# --- Inbox: Ben and Cem have scanned the card, Dora and Eve ask for a call ---
+- evalScript: "${output.slug = json(http.post(WALK + '/walk/others', { body: '{}' }).body).slug}"
+- tapOn: "Inbox, tab.*"
+- extendedWaitUntil: { visible: "CONNECTIONS", timeout: 60000 }
+- assertVisible: "Ben Example"
+- assertVisible: "Cem Example"
+- assertVisible: ".*Example Hall.*Example Fair.*"
+- waitForAnimationToEnd
+- takeScreenshot: 24-inbox
+- scrollUntilVisible: { element: "Dora Example.*", direction: DOWN }
+- assertVisible: "Hidden: this message may be offensive.*"
+- assertNotVisible: "Eve Example.*"
+- takeScreenshot: 25-hidden
+- tapOn: "Show this message"
+- extendedWaitUntil: { visible: "Eve Example.*Call me back.*", timeout: 30000 }
+- takeScreenshot: 26-shown
+
+- tapOn: "Options for Eve Example"
+- extendedWaitUntil: { visible: "Report", timeout: 30000 }
+- waitForAnimationToEnd
+- takeScreenshot: 27-options
+- tapOn: "Report"
+- extendedWaitUntil: { visible: "Report this request.", timeout: 30000 }
+- waitForAnimationToEnd
+- takeScreenshot: 28-report
+- tapOn: "Report"
+- extendedWaitUntil: { visible: "Thank you. We look into every report.", timeout: 30000 }
+- tapOn: "OK"
+- extendedWaitUntil: { notVisible: "Eve Example.*", timeout: 30000 }
+
+- tapOn: "Options for Dora Example"
+- extendedWaitUntil: { visible: "Delete", timeout: 30000 }
+- waitForAnimationToEnd
+- tapOn: "Delete"
+- extendedWaitUntil: { visible: "Delete this request.", timeout: 30000 }
+- waitForAnimationToEnd
+- tapOn: "Delete"
+- extendedWaitUntil: { visible: "No callback requests yet.*", timeout: 30000 }
+
+- scrollUntilVisible: { element: "Options for Cem Example", direction: UP }
+- tapOn: "Options for Ben Example"
+- extendedWaitUntil: { visible: "Report", timeout: 30000 }
+- waitForAnimationToEnd
+- tapOn: "Report"
+- extendedWaitUntil: { visible: "Report Ben Example.", timeout: 30000 }
+- waitForAnimationToEnd
+- tapOn: "Report"
+- extendedWaitUntil: { visible: "Thank you. We look into every report.", timeout: 30000 }
+- tapOn: "OK"
+- waitForAnimationToEnd
+
+- tapOn: "Options for Cem Example"
+- extendedWaitUntil: { visible: "Block", timeout: 30000 }
+- waitForAnimationToEnd
+- tapOn: "Block"
+- extendedWaitUntil: { visible: "Block Cem Example.", timeout: 30000 }
+- waitForAnimationToEnd
+- takeScreenshot: 29-block
+- tapOn: "Block"
+- extendedWaitUntil: { notVisible: "Options for Cem Example", timeout: 30000 }
+- assertVisible: "Ben Example"
+- takeScreenshot: 30-inbox-after
+
+# --- Blocked people ---
+- tapOn: "Blocked people"
+- extendedWaitUntil: { visible: "Unblock Cem Example", timeout: 30000 }
+- assertVisible: "Blocked on .*"
+- waitForAnimationToEnd
+- takeScreenshot: 31-blocked
+- tapOn: "Unblock Cem Example"
+- extendedWaitUntil: { visible: "You have not blocked anybody.", timeout: 30000 }
+# The arrow at the top left has no text.
+- tapOn: { point: "9%, 9%" }
+- extendedWaitUntil: { visible: "Options for Cem Example", timeout: 30000 }
+# The Inbox was loaded again: the server has let go of both requests.
+- scrollUntilVisible: { element: "No callback requests yet.*", direction: DOWN }
+
+# --- Ada scans Ben's card. The camera of a simulator sees nothing, so the link opens
+# the page that follows a scan. A "+" in it would arrive as a space. ---
+- setLocation: { latitude: 51.5081, longitude: 0.0290 }
+- openLink: "dynolabs-vcard:///scan/save?slug=${output.slug}&name=Ben%20Example&title=Buyer&company=Sample%20Trading&phone=555%200101&email=ben%40example.com"
+- tapOn: { text: "Open", optional: true }
+# Maestro allows the calendar at each start of the app, but now and then iOS asks all the same.
+- tapOn: { text: "Allow Full Access", optional: true }
+- extendedWaitUntil: { visible: "Save contact", timeout: 60000 }
+- tapOn: "Met at the trade fair.*"
+- inputText: "Wants 40 chairs, send the price list on Monday"
+# Puts the keyboard away: on a small iPhone the field of the tags is under it.
+- tapOn: "Ben Example"
+- waitForAnimationToEnd
+- tapOn: "+ Add tag"
+- inputText: "trade fair"
+- pressKey: Enter
+# The place comes from Apple over the network: only for the picture.
+- assertVisible: { text: ".*London.*", optional: true }
+- waitForAnimationToEnd
+- takeScreenshot: 32-save-contact
+- scrollUntilVisible: { element: "Save", direction: DOWN }
+- tapOn: "Save"
+- extendedWaitUntil: { visible: "Ben Example, Buyer.*trade fair", timeout: 60000 }
+- waitForAnimationToEnd
+- takeScreenshot: 33-scanned
+
+# --- Sign-out ---
+- tapOn: "Account, tab.*"
+- extendedWaitUntil: { visible: "Sign out", timeout: 30000 }
+- tapOn: "Sign out"
+- extendedWaitUntil: { visible: "Continue with LinkedIn", timeout: 30000 }
+- takeScreenshot: 34-signed-out
+
+# --- The second phone: an app with nothing on it but another version of the card ---
+- clearState
+- evalScript: "${json(http.post(WALK + '/walk/second-phone', { body: '{}' }).body)}"
+- launchApp
+- extendedWaitUntil: { visible: "Lead Architect · Example Studio", timeout: 60000 }
+- tapOn: "Account, tab.*"
+- runFlow: sign-in-ada.yaml
+- extendedWaitUntil: { visible: "This card is different on this phone.*", timeout: 90000 }
+- waitForAnimationToEnd
+- takeScreenshot: 35-two-versions
+- tapOn: "Keep this phone.s version.*Lead Architect"
+- tapOn: "Save"
+- extendedWaitUntil: { notVisible: "This card is different on this phone.*", timeout: 60000 }
+- extendedWaitUntil: { visible: "Synced", timeout: 60000 }
+- tapOn: "Cards, tab.*"
+- extendedWaitUntil: { visible: "Lead Architect · Example Studio", timeout: 30000 }
+- takeScreenshot: 36-one-version
+# The contact comes from the account, with its notes.
+- tapOn: "Scanned, tab.*"
+- extendedWaitUntil: { visible: "Ben Example, Buyer.*trade fair", timeout: 60000 }
+- tapOn: "Ben Example, Buyer.*trade fair"
+- extendedWaitUntil: { visible: ".*Live · refreshes.*", timeout: 60000 }
+- assertVisible: "Wants 40 chairs, send the price list on Monday"
+- waitForAnimationToEnd
+- takeScreenshot: 37-contact
+- tapOn: { point: "9%, 9%" }
+
+# --- The account goes ---
+- extendedWaitUntil: { visible: "Account, tab.*", timeout: 30000 }
+- tapOn: "Account, tab.*"
+- extendedWaitUntil: { visible: "Delete account", timeout: 30000 }
+- tapOn: "Delete account"
+- extendedWaitUntil: { visible: "This permanently deletes.*", timeout: 30000 }
+- waitForAnimationToEnd
+- takeScreenshot: 38-delete-account
+# The button behind the question has the same text and is as wide as the screen.
+- tapOn: { text: "Delete account", width: 214, tolerance: 100 }
+- extendedWaitUntil: { visible: "Continue with LinkedIn", timeout: 60000 }
+- takeScreenshot: 39-account-deleted
+- tapOn: "Scanned, tab.*"
+- extendedWaitUntil: { visible: "No scanned cards yet", timeout: 30000 }
+- tapOn: "Cards, tab.*"
+- extendedWaitUntil: { visible: "No cards yet", timeout: 30000 }
+- takeScreenshot: 40-empty

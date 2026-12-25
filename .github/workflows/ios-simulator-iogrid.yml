@@ -41,6 +41,6 @@ jobs:
       - name: Did every flow pass
         run: |
           tar -xzf iogrid-results/simulator.tar.gz
-          grep -o '<testcase [^>]*' simulator/junit.xml || true
+          grep -ho '<testcase [^>]*' simulator/junit*.xml || true
           find simulator -name '*.png'
           test "$(cat simulator/exit)" = 0

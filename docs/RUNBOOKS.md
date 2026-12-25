@@ -35,7 +35,7 @@ go run .                  # listens on :8080
 curl localhost:8080/healthz
 ```
 
-The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). `go.work.sum` is committed for reproducibility.
+The Go workspace pin is `api/go.work` (lists the 5 service modules, `shared` and `testing/walk`, which is in no image). `go.work.sum` is committed for reproducibility.
 
 ## Mobile build / release
 
@@ -47,7 +47,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 | `.github/workflows/ios.yml`, job `release` | Only by hand, after `simulator` passed. Checks the signing certificate → renews the profile `Dynolabs vCard App Store` → archive → TestFlight upload → `Founders` group |
 | `.github/workflows/ios-archive.yml` | In a pull request that changes the native project, or by hand. Runs `scripts/ios-build.sh`: a clean checkout becomes the unsigned `build/App.xcarchive`, without any secret. It is an artifact of the run for 7 days, to compare one of ioGrid with: start it by hand with the same `install-way`, before `main` moves on. The build number, the version of macOS and the path of the build folder differ in every pair, 16 bytes of `Assets.car` can |
 | `.github/workflows/ios-archive-iogrid.yml` | Only by hand, on `main`. A trial: runs `scripts/ios-build.sh` on a Mac of ioGrid, for the days when GitHub has none free. The choice `install-way` says who signs it, see "An app for testers without the team's certificate" below. No secret of Apple's goes there; the archive is an artifact of the run for 3 days. Do not sign it before it was compared with one from a Mac of GitHub. Needs the repository secret `IOGRID_API_KEY`, ioGrid's key for builds: not the proxy key of the same name below |
-| `.github/workflows/ios-simulator-iogrid.yml` | Only by hand, on `main`. The same walk through the app as the job `simulator`, by `scripts/ios-simulator.sh` on a Mac of ioGrid, for the days when GitHub has none free. The flows, their pictures and the app's log are an artifact of the run for 7 days. `release` does not look at it: that job needs its own `simulator` |
+| `.github/workflows/ios-simulator-iogrid.yml` | Only by hand, on `main`. The same walk through the app as the job `simulator`, by `scripts/ios-simulator.sh` on a Mac of ioGrid, for the days when GitHub has none free. Then a second walk through the signed-in app (`.maestro/20-signed-in.yaml`), with our real `vcard-api`, `pass-signer` and `linkedin-oauth` beside the simulator and a stand-in for LinkedIn (`api/testing/walk`). The pictures are those of an iPhone 16 Pro; whoever runs the script by hand gets the larger ones for the App Store with `IPHONE=iPhone-17-Pro-Max`. The flows, their pictures and the app's log are an artifact of the run for 7 days. `release` does not look at it: that job needs its own `simulator` |
 | `.github/workflows/asc-assign-build.yml` | `workflow_dispatch` only — re-assigns a specific build to `Founders` if the post-upload assign step failed |
 
 ### Release order

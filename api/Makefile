@@ -24,6 +24,8 @@ build: ## Build every service in the workspace.
 .PHONY: test
 test: ## Run the full workspace test suite.
 	$(GO) test $(GOFLAGS) work
+	@# It builds the services itself, which the cache of test results does not see.
+	$(GO) test $(GOFLAGS) -count=1 ./testing/walk/...
 
 .PHONY: test-enrich
 test-enrich: ## Run only the enrich-package tests (offline / no proxy).
@@ -43,6 +45,6 @@ vet: ## go vet across the workspace.
 
 .PHONY: tidy
 tidy: ## go mod tidy across every module in go.work.
-	@for d in shared services/linkedin-oauth services/pass-signer services/photo-cdn services/vcard-api services/web-profile; do \
+	@for d in shared services/linkedin-oauth services/pass-signer services/photo-cdn services/vcard-api services/web-profile testing/walk; do \
 	  if [ -f "$$d/go.mod" ]; then echo "tidy $$d"; (cd "$$d" && $(GO) mod tidy); fi; \
 	done
