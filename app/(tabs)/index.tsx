@@ -34,6 +34,7 @@ export default function CardsScreen() {
   const pageWidth = screenWidth;
   const [cards, setCards] = useState<Card[]>([]);
   const [active, setActive] = useState(0);
+  const [pageHeight, setPageHeight] = useState(0); // the space for a card, once it is measured
   // Per-card QR mode preference. Defaults to "online" for every card.
   const [qrModeByCard, setQrModeByCard] = useState<Record<string, 'offline' | 'online'>>({});
   const listRef = useRef<FlatList<Card>>(null);
@@ -71,7 +72,8 @@ export default function CardsScreen() {
   return (
     <SafeAreaView style={styles.root}>
       <View style={styles.header}>
-        <Text style={styles.title}>Your cards</Text>
+        {/* Larger, the title pushes Edit and + off the screen. */}
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Your cards</Text>
         <View style={styles.headerRight}>
           {activeCard && (
             <Pressable
@@ -81,7 +83,7 @@ export default function CardsScreen() {
               testID="card-edit"
               hitSlop={8}
             >
-              <Text style={styles.edit}>Edit</Text>
+              <Text style={styles.edit} maxFontSizeMultiplier={1.4}>Edit</Text>
             </Pressable>
           )}
           <Pressable
@@ -114,12 +116,14 @@ export default function CardsScreen() {
             data={cards}
             keyExtractor={c => c.id}
             onMomentumScrollEnd={onScroll}
+            onLayout={e => setPageHeight(e.nativeEvent.layout.height)}
             renderItem={({ item }) => (
               <CardView
                 card={item}
                 qrMode={qrModeByCard[item.id] ?? 'online'}
                 onQrModeChange={setMode(item.id)}
                 pageWidth={pageWidth}
+                pageHeight={pageHeight}
                 onSend={load}
               />
             )}

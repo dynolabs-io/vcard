@@ -229,9 +229,9 @@ const appleButton = tree => nodes(tree).find(n => n.type === 'AppleButton')?.pro
 const signInButton = (tree, how) => (how === 'Apple' ? appleButton(tree) : button(tree, `Continue with ${how}`));
 const answer = async label => { await env.alerts.at(-1).buttons.find(b => b.text === label).onPress(); };
 
-/** The card on the Cards tab. */
+/** The card on the Cards tab of a large iPhone. */
 const cardView = (card, onSend) => mount(() => require(path.join(ROOT, 'components/CardView.tsx'))
-  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 390, onSend }))();
+  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 440, pageHeight: 712, onSend }))();
 
 /** Opens the edit screen of a card the way the router does. */
 async function edit(id) {
@@ -1038,6 +1038,71 @@ for (const [how, wake] of [
     assert.equal(env.calls.length, before);
   });
 }
+
+// ── The card and the size of the iPhone ──────────────────────────────
+
+const styleOf = n => Object.assign({}, ...[n.props.style].flat(9).filter(Boolean));
+/** The card on a page of this size, after iOS has said how high its two parts with text are. The heights
+ *  are those of a picture of an iPhone 16 Pro at the normal text size. `needs`: how high the whole page is. */
+function cardOn(width, height, { logo = false, who = 108, mode = 53.4 } = {}) {
+  const { CardView } = require(path.join(ROOT, 'components/CardView.tsx'));
+  const card = { ...CARD, title: 'Architect', brandLogoUrl: logo ? CARD.brandLogoUrl : undefined };
+  const screen = mount(() => CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: width, pageHeight: height, onSend() {} }));
+  nodes(screen()).filter(n => n.props.onLayout).forEach((n, i) => n.props.onLayout({ nativeEvent: { layout: { height: [who, mode][i] } } }));
+  const page = screen(), all = nodes(page), surface = page.props.children;
+  const texts = all.filter(n => n.props.onLayout);
+  const high = n => {
+    const s = styleOf(n), own = n === texts[0] ? who : n === texts[1] ? mode : s.height;
+    return (s.marginTop ?? 0) + (s.marginBottom ?? 0) + (own ?? Math.max(s.minHeight ?? 0, ...nodes(n.props.children).map(high)));
+  };
+  const parts = surface.props.children.filter(Boolean), pad = page.props.contentContainerStyle, s = styleOf(surface);
+  return {
+    page, qr: all.find(n => n.type === 'QRCode').props.size, photo: styleOf(all.find(n => n.props.source?.uri === CARD.photoUrl)).height,
+    needs: pad.paddingTop + s.paddingTop + parts.reduce((sum, n) => sum + high(n), s.gap * (parts.length - 1)) + s.paddingBottom + pad.paddingBottom,
+  };
+}
+
+// The space for a card between the header and the tabs. The row of dots under two or more cards takes 30.
+for (const [phoneName, width, height, most, least] of [
+  ['SE', 375, 533, 221, 187],
+  ['13 mini', 375, 580, 240, 234],
+  ['16', 393, 611, 240, 240],
+  ['16e', 390, 615, 240, 240],
+  ['16 Pro', 402, 630, 240, 240],
+  ['16 Plus', 430, 691, 240, 240],
+  ['16 Pro Max', 440, 712, 240, 240],
+]) {
+  test(`iPhone ${phoneName}: the whole card is on the page, with a QR code of ${most} down to ${least}`, () => {
+    const qr = [];
+    for (const dots of [0, 30]) {
+      for (const logo of [false, true]) {
+        const card = cardOn(width, height - dots, { logo });
+        assert.ok(card.needs <= height - dots, `${card.needs} on ${height - dots}, logo: ${logo}`);
+        if (width >= 430) assert.deepEqual([card.photo, card.needs], [112, logo ? 647.4 : 643.4]);
+        qr.push(card.qr);
+      }
+    }
+    assert.deepEqual([qr[0], qr[3]], [most, least]);
+  });
+}
+
+test('very large text: the card scrolls up and down, and its QR code stays large enough to scan', () => {
+  const { page, needs, qr } = cardOn(375, 533, { who: 218, mode: 220 });
+  assert.ok(needs > 533);
+  assert.equal(page.type, 'ScrollView');
+  assert.equal(page.props.horizontal, undefined);
+  assert.equal(styleOf(page).height, 533);
+  assert.equal(qr, 180);
+});
+
+test('Cards tab: a card gets the space that is there, also when it changes', async () => {
+  await phone({ cards: [CARD], server: unreachable });
+  const screen = await openTab('index');
+  for (const height of [533, 503]) {
+    list(screen).onLayout({ nativeEvent: { layout: { height } } });
+    assert.equal(list(screen).renderItem({ item: CARD }).props.pageHeight, height);
+  }
+});
 
 test('"syncing" can be tapped to send the card now, "not sent" waits for an edit', async () => {
   await phone();
