@@ -18,6 +18,7 @@ Go microservices backend serving the Dynolabs vCard mobile app (`io.dynolabs.vca
 | LinkedIn OAuth callback + profile fetch | `services/linkedin-oauth/` |
 | SSR public profile page | `services/web-profile/` |
 | Shared code | `shared/` |
+| Stand-in for the live system in the signed-in walk (test only, in no image) | `testing/walk/` |
 | Go workspace pin | `go.work` |
 | CI matrix build | `../.github/workflows/api-build.yml` (paths-filtered to `api/**`) |
 

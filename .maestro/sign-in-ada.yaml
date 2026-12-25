@@ -1,0 +1,12 @@
+appId: io.dynolabs.vcard
+---
+# Part of 20-signed-in.yaml: from the button on the Account tab through the browser.
+- extendedWaitUntil: { visible: "Continue with LinkedIn", timeout: 60000 }
+- tapOn: "Continue with LinkedIn"
+# iOS asks whether the app may use the address to sign in.
+- extendedWaitUntil: { visible: "Continue", timeout: 60000 }
+- tapOn: "Continue"
+# If Maestro cannot see the page, it goes on by itself after 30 seconds.
+- extendedWaitUntil: { visible: "Continue as Ada Example", timeout: 20000, optional: true }
+- takeScreenshot: 22-sign-in
+- tapOn: { text: "Continue as Ada Example", optional: true }

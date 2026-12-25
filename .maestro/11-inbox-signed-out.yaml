@@ -11,9 +11,7 @@ appId: io.dynolabs.vcard
 #   - The empty-state title "Sign in to see your inbox" is present
 #   - The "Sign in" CTA Pressable is visible
 #
-# Signed-in coverage would assert the new "BY INTENT (last 30 days)"
-# sub-section with Profile/Contact/Wallet tiles, but signed-in flows
-# need an iOS Simulator with a SIWA test account (deferred wave).
+# The signed-in Inbox is in 20-signed-in.yaml.
 #
 # Walk-evidence: takeScreenshot lands in maestro-results.zip.
 #

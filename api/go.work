@@ -7,4 +7,5 @@ use (
 	./services/vcard-api
 	./services/web-profile
 	./shared
+	./testing/walk
 )
