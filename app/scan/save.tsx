@@ -84,10 +84,12 @@ export default function ScanSaveScreen() {
     } catch {}
   }
 
-  /** The event that is on now, no other: iOS shows the user this promise (app.json). */
+  /** The event that is on now, no other: iOS shows the user this promise (app.json). One with a time
+   *  comes first. No birthday, and no whole day of a calendar the user cannot change: a holiday. */
   async function captureEvent(): Promise<void> {
     try {
-      const cals = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+      const cals = (await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT))
+        .filter(c => c.type !== Calendar.CalendarType.BIRTHDAYS);
       if (cals.length === 0) return;
       const now = new Date();
       const windowStart = new Date(now.getTime() - 30 * 60 * 1000);
@@ -97,11 +99,13 @@ export default function ScanSaveScreen() {
         windowStart,
         windowEnd,
       );
-      const match = events.find(e => {
+      const own = cals.filter(c => c.allowsModifications && c.type !== Calendar.CalendarType.SUBSCRIBED).map(c => c.id);
+      const on = events.filter(e => {
         const s = new Date(e.startDate);
         const f = new Date(e.endDate);
-        return s <= now && f >= now;
+        return s <= now && f >= now && (!e.allDay || own.includes(e.calendarId));
       });
+      const match = on.find(e => !e.allDay) ?? on[0];
       if (match) {
         setEventName(match.title);
       }

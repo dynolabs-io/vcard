@@ -57,10 +57,11 @@ const forget = written => {
 };
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
 /** An event in the calendar of the phone, `from` and `to` in minutes from now. */
-const event = (title, from, to) => {
+const event = (title, from, to, calendarId = 'own') => {
   const [startDate, endDate] = [from, to].map(m => new Date(Date.now() + m * 60_000).toISOString());
-  return { title, startDate, endDate };
+  return { title, startDate, endDate, calendarId, allDay: false };
 };
+const wholeDay = (title, calendarId) => ({ ...event(title, -600, 800, calendarId), allDay: true });
 const stubs = {
   react: {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
@@ -106,11 +107,15 @@ const stubs = {
     getCurrentPositionAsync: async () => ({ coords: { latitude: 1, longitude: 2 } }), reverseGeocodeAsync: async () => [{ city: 'London' }],
   },
   'expo-calendar': {
-    EntityTypes: {}, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
-    getCalendarsAsync: async () => [{ id: 'cal' }],
-    // As iOS: all that touch the time asked for.
-    getEventsAsync: async (_, from, to) => (env.events ?? [event('Fair', -60, 60)])
-      .filter(e => new Date(e.startDate) < to && new Date(e.endDate) > from),
+    EntityTypes: {}, CalendarType: { SUBSCRIBED: 'subscribed', BIRTHDAYS: 'birthdays' }, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
+    getCalendarsAsync: async () => [
+      { id: 'own', type: 'caldav', allowsModifications: true }, { id: 'holidays', type: 'subscribed', allowsModifications: false },
+      { id: 'holidays of the account', type: 'caldav', allowsModifications: false }, { id: 'birthdays', type: 'birthdays', allowsModifications: false },
+    ],
+    // As iOS: all of these calendars that touch the time asked for, the earliest start first.
+    getEventsAsync: async (ids, from, to) => (env.events ?? [event('Fair', -60, 60)])
+      .filter(e => ids.includes(e.calendarId) && new Date(e.startDate) < to && new Date(e.endDate) > from)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate)),
   },
   'expo-contacts': {
     Fields: {}, ContactTypes: { Person: 'person' },
@@ -1229,6 +1234,26 @@ for (const [what, from, to, sent] of [['is on', -60, 60, 'Fair'], ['ended 20 min
     await quiet();
     await button(screen(), 'Save').onPress();
     assert.equal(p.calls('POST').find(c => c.url.endsWith('/v1/scans')).body.eventName, sent);
+  });
+}
+
+for (const [what, events, met] of [
+  ['a holiday', [wholeDay('Christmas Day', 'holidays')], undefined],
+  ['a holiday from the calendar account', [wholeDay('Christmas Day', 'holidays of the account')], undefined],
+  ['a birthday', [wholeDay('Birthday of Bob', 'birthdays')], undefined],
+  ['a birthday with a time', [event('Birthday of Bob', -60, 60, 'birthdays')], undefined],
+  ['a holiday and a trade fair of the user', [wholeDay('Christmas Day', 'holidays'), wholeDay('Trade fair', 'own')], 'Trade fair'],
+  ['a trade fair and a talk', [wholeDay('Trade fair', 'own'), event('Talk', -10, 20)], 'Talk'],
+  ['a talk from a subscribed programme', [event('Talk', -10, 20, 'holidays')], 'Talk'],
+]) {
+  test(`scan on a day with ${what}: the event is ${met}`, async () => {
+    await phone();
+    Object.assign(env, { mayRead: true, events });
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    screen();
+    await quiet();
+    const texts = nodes(screen()).filter(n => n.type === 'Text').map(text);
+    assert.deepEqual(events.map(e => e.title).filter(t => texts.includes(t)), met ? [met] : []);
   });
 }
 
