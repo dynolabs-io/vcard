@@ -148,8 +148,8 @@ func (p *phone) makeCard(who string) (slug string) {
 	return card.Slug
 }
 
-// others lets Ben and Cem scan Ada's card and show who they are, and sends her
-// two call-back requests. It returns the link of Ben's card, for Ada to scan.
+// others lets Ben and Cem open the link in Ada's QR code, scan her card and show
+// who they are, and sends her two call-back requests. It returns the link of Ben's card, for Ada to scan.
 func (w *walk) others() (any, error) {
 	ada, _, err := w.adasCard()
 	if err != nil {
@@ -160,6 +160,10 @@ func (w *walk) others() (any, error) {
 		p := w.phone()
 		p.signIn(who)
 		links[who] = p.makeCard(who)
+		status, contact, err := p.send("GET", "/v/"+ada, nil)
+		if err != nil || status != http.StatusOK || !bytes.Contains(contact, []byte("FN:Ada Example")) {
+			return nil, fmt.Errorf("the link in Ada's QR code: %d %v %s", status, err, contact)
+		}
 		p.do("POST", "/v1/scans", map[string]any{
 			"targetSlug": ada, "notes": "", "tags": []string{}, "placeName": where[0], "eventName": where[1],
 			"reveal": true, "scannedAt": time.Now().UTC(),

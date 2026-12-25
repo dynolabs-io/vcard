@@ -79,7 +79,7 @@ func TestSignedInWalk(t *testing.T) {
 	folder, logs := filepath.Join(t.TempDir(), "storage"), t.TempDir()
 	w := &walk{base: srv.URL, storage: func() (string, error) { return folder, nil }}
 	ctx, stop := context.WithCancel(context.Background())
-	handler, wait, err := w.start(ctx, build(t, srv.URL), logs, dsn)
+	handler, wait, err := w.start(ctx, stop, build(t, srv.URL), logs, dsn)
 	t.Cleanup(func() {
 		stop()
 		wait()

@@ -24,6 +24,8 @@ build: ## Build every service in the workspace.
 .PHONY: test
 test: ## Run the full workspace test suite.
 	$(GO) test $(GOFLAGS) work
+	@# It builds the services itself, which the cache of test results does not see.
+	$(GO) test $(GOFLAGS) -count=1 ./testing/walk/...
 
 .PHONY: test-enrich
 test-enrich: ## Run only the enrich-package tests (offline / no proxy).

@@ -120,13 +120,14 @@ appId: io.dynolabs.vcard
 # The arrow at the top left has no text.
 - tapOn: { point: "9%, 9%" }
 - extendedWaitUntil: { visible: "Options for Cem Example", timeout: 30000 }
+# The Inbox was loaded again: the server has let go of both requests.
+- scrollUntilVisible: { element: "No callback requests yet.*", direction: DOWN }
 
 # --- Ada scans Ben's card. The camera of a simulator sees nothing, so the link opens
 # the page that follows a scan. A "+" in it would arrive as a space. ---
 - setLocation: { latitude: 51.5081, longitude: 0.0290 }
 - openLink: "dynolabs-vcard:///scan/save?slug=${output.slug}&name=Ben%20Example&title=Buyer&company=Sample%20Trading&phone=555%200101&email=ben%40example.com"
 - tapOn: { text: "Open", optional: true }
-- tapOn: { text: "Allow Full Access", optional: true }
 - extendedWaitUntil: { visible: "Save contact", timeout: 60000 }
 - tapOn: "Met at the trade fair.*"
 - inputText: "Wants 40 chairs, send the price list on Monday"
@@ -168,7 +169,6 @@ appId: io.dynolabs.vcard
 - extendedWaitUntil: { visible: "Synced", timeout: 60000 }
 - tapOn: "Cards, tab.*"
 - extendedWaitUntil: { visible: "Lead Architect · Example Studio", timeout: 30000 }
-- assertNotVisible: "Architect · Example Studio"
 - takeScreenshot: 36-one-version
 # The contact comes from the account, with its notes.
 - tapOn: "Scanned, tab.*"

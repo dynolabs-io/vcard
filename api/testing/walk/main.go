@@ -45,7 +45,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	w := &walk{base: "http://" + *listen, storage: func() (string, error) { return storage(*phone) }}
-	handler, wait, err := w.start(ctx, *bin, *logs, os.Getenv("DATABASE_URL"))
+	handler, wait, err := w.start(ctx, stop, *bin, *logs, os.Getenv("DATABASE_URL"))
 	if err == nil {
 		srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 		context.AfterFunc(ctx, func() { _ = srv.Close() })
@@ -65,8 +65,8 @@ type walk struct {
 }
 
 // start runs the services and returns the gateway. They end with ctx, and wait
-// returns when they have.
-func (w *walk) start(ctx context.Context, bin, logs, database string) (gateway http.Handler, wait func(), err error) {
+// returns when they have. One that ends before calls stop.
+func (w *walk) start(ctx context.Context, stop func(), bin, logs, database string) (gateway http.Handler, wait func(), err error) {
 	var running sync.WaitGroup
 	secret := "VCARD_HMAC_SECRET=" + random()
 	vcard, pass, oauth := freeAddr(), freeAddr(), freeAddr()
@@ -87,7 +87,10 @@ func (w *walk) start(ctx context.Context, bin, logs, database string) (gateway h
 		if err := cmd.Start(); err != nil {
 			return nil, running.Wait, err
 		}
-		running.Go(func() { log.Printf("%s ended: %v", name, cmd.Wait()) })
+		running.Go(func() {
+			log.Printf("%s ended: %v", name, cmd.Wait())
+			stop()
+		})
 	}
 	for _, addr := range []string{vcard, pass, oauth} {
 		if err := ready(ctx, "http://"+addr+"/readyz"); err != nil {
@@ -106,9 +109,21 @@ func (w *walk) start(ctx context.Context, bin, logs, database string) (gateway h
 	mux.HandleFunc("POST /walk/others", step(w.others))
 	mux.HandleFunc("POST /walk/second-phone", step(w.secondPhone))
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		log.Printf("%s %s", r.Method, r.URL.Path) // no query: it holds the codes of a sign-in
-		mux.ServeHTTP(rw, r)
+		a := &answer{rw, http.StatusOK}
+		mux.ServeHTTP(a, r)
+		log.Printf("%s %s %d", r.Method, r.URL.Path, a.status) // no query: it holds the codes of a sign-in
 	}), running.Wait, nil
+}
+
+// answer remembers the status for the log.
+type answer struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.status = status
+	a.ResponseWriter.WriteHeader(status)
 }
 
 func to(addr string) http.Handler {
@@ -139,10 +154,8 @@ func (w *walk) playLinkedIn(mux *http.ServeMux) {
 			return html.EscapeString(q.Get("redirect_uri") + "?" + url.Values{"code": {who}, "state": {q.Get("state")}}.Encode())
 		}
 		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// Goes on by itself, in case Maestro cannot see what is in the sign-in sheet of iOS.
-		fmt.Fprintf(rw, `<!doctype html><meta name="viewport" content="width=device-width">
-<meta http-equiv="refresh" content="30;url=%s"><title>Test sign-in</title>
-<h1>Test sign-in</h1><p>This page stands in for LinkedIn. Invented people only.</p>`, link("ada"))
+		fmt.Fprint(rw, `<!doctype html><meta name="viewport" content="width=device-width"><title>Test sign-in</title>
+<h1>Test sign-in</h1><p>This page stands in for LinkedIn. Invented people only.</p>`)
 		for _, who := range slices.Sorted(maps.Keys(people)) {
 			fmt.Fprintf(rw, `<p><a href="%s">Continue as %s</a></p>`, link(who), people[who].Name)
 		}
