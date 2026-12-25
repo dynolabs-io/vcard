@@ -1361,6 +1361,23 @@ for (const [what, events, met] of [
   });
 }
 
+for (const page of ['save', '[id]']) {
+  test(`scan/${page}: a tag that is typed and not confirmed is saved too`, async () => {
+    const p = await phone({ ...STORED, server: scanServer().server });
+    env.params = page === 'save' ? { slug: 'abc', name: 'Ada' } : { id: 's2' };
+    const screen = mount(require(path.join(ROOT, `app/scan/${page}.tsx`)).default);
+    screen();
+    await quiet();
+    const field = () => nodes(screen()).find(n => n.type === 'TextInput' && n.props.placeholder === '+ Add tag').props;
+    field().onChangeText('first');
+    field().onSubmitEditing();
+    field().onChangeText(' trade fair ');
+    await button(screen(), 'Save').onPress();
+    const saved = (await p.lib('scans').listScans()).find(s => (page === 'save' ? s.targetSlug === 'abc' : s.id === 's2'));
+    assert.deepEqual(saved.tags.slice(-2), ['first', 'trade fair']);
+  });
+}
+
 test('camera not asked for yet: the button says Continue and leads to the question of iOS', async () => {
   await phone();
   env.camera = { granted: false, canAskAgain: true };

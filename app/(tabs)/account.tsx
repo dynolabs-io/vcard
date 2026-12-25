@@ -90,7 +90,7 @@ export default function AccountScreen() {
   const onDeleteAccount = () =>
     Alert.alert(
       'Delete account?',
-      'This permanently deletes your account, your cards and their photos, the leads you received and the contacts you scanned, also on this phone. Contacts you saved to iPhone Contacts stay. Shared links stop working. A Wallet pass that somebody has already saved keeps the details on it. This cannot be undone.',
+      'This permanently deletes your account, your cards and their photos, the callback requests you received and the contacts you scanned, also on this phone. Contacts you saved to iPhone Contacts stay. Shared links stop working. A Wallet pass that somebody has already saved keeps the details on it. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: runDelete },

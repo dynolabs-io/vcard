@@ -15,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
 import { Covered } from '@/components/Covered';
 import { getAuthSnapshot } from '@/lib/auth';
-import { createScan, OFFLINE_NAME, knownTags } from '@/lib/scans';
+import { createScan, OFFLINE_NAME, knownTags, withTag } from '@/lib/scans';
 import { createContactFromCard } from '@/lib/iosContacts';
 
 type Permission = () => Promise<{ granted: boolean; canAskAgain: boolean }>;
@@ -113,9 +113,7 @@ export default function ScanSaveScreen() {
   }
 
   const addTag = (t: string) => {
-    const v = t.trim();
-    if (!v) return;
-    if (!tags.includes(v)) setTags(prev => [...prev, v]);
+    setTags(prev => withTag(prev, t));
     setTagInput('');
   };
 
@@ -138,7 +136,7 @@ export default function ScanSaveScreen() {
           offensive: !!params.offensive || undefined,
         },
         notes,
-        tags,
+        tags: withTag(tags, tagInput), // also one that is still in the field
         lat,
         lon,
         placeName,

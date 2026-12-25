@@ -175,7 +175,7 @@ export default function InboxScreen() {
           ListHeaderComponent={
             summary ? (
               <View style={styles.reach}>
-                <Text style={styles.sectionTitle}>SCANS</Text>
+                <Text style={styles.sectionTitle}>SCANS WITH THIS APP</Text>
                 <View style={styles.reachGrid}>
                   <Stat label="Total scans" value={summary.totalScans} />
                   <Stat label="Last 7 days" value={summary.last7Days} />

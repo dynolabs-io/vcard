@@ -32,7 +32,7 @@ type Action = {
 /** What gives way when the card is `over` points too high for the page: first the photo moves up
  *  beside the logo, then it gets smaller, and last the QR code, which other phones have to scan.
  *  When that is not enough, for example with very large text, the page scrolls. */
-export function cardSizes(over: number, qrMost: number) {
+function cardSizes(over: number, qrMost: number) {
   let left = Math.max(0, Math.ceil(over));
   const give = (most: number) => {
     const part = Math.min(left, most);

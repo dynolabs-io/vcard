@@ -491,6 +491,12 @@ export async function pushLocalScans(): Promise<{ pushed: number }> {
   return { pushed };
 }
 
+/** The tags with one more, unless it is empty or there already. */
+export function withTag(tags: string[], typed: string): string[] {
+  const tag = typed.trim();
+  return !tag || tags.includes(tag) ? tags : [...tags, tag];
+}
+
 /** Helper: collect tags ever used across all scans for picker reuse. */
 export async function knownTags(): Promise<string[]> {
   const all = await readAll();

@@ -265,7 +265,7 @@ export const api = {
     return request<ReachStats>(`/v1/inbox/reach${q}`);
   },
 
-  // Leads — visitors who used the "request callback" form on a card
+  // Leads — visitors who used the form "Want them to call you back?" on a card
   // owner's public web profile (dynolabs.io/c/<slug>).
   leadsList: () => request<Lead[]>('/v1/leads'),
   leadsDelete: (id: string) =>
