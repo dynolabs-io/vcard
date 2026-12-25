@@ -18,8 +18,8 @@ import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
-  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, openConflicts, signInWithApple, signInWithLinkedIn,
-  sayNotCleared, signOut, subscribe, type AuthState,
+  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
+  NotAttachedError, sayNotCleared, signOut, subscribe, syncState, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
@@ -37,7 +37,7 @@ export default function AccountScreen() {
   const router = useRouter();
   const dark = useColorScheme() === 'dark';
   const [state, setState] = useState<AuthState>(getAuthSnapshot());
-  const [toChoose, setToChoose] = useState(0);
+  const [{ toChoose, synced }, setSync] = useState({ toChoose: 0, synced: false });
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -48,7 +48,7 @@ export default function AccountScreen() {
   }, []);
 
   const { signedIn } = state;
-  useFocusEffect(useCallback(() => { if (signedIn) openConflicts().then(setToChoose).catch(() => {}); }, [signedIn]));
+  useFocusEffect(useCallback(() => { if (signedIn && !busy) syncState().then(setSync).catch(() => {}); }, [signedIn, busy]));
 
   const signIn = async (how: typeof signInWithApple, failed: string) => {
     if (busy) return;
@@ -75,6 +75,8 @@ export default function AccountScreen() {
         sayNotCleared();
       } else if (e instanceof UnreadableError) {
         Alert.alert('Account not deleted', `${e.message} Then try again.`);
+      } else if (e instanceof NotAttachedError) {
+        Alert.alert('Account not deleted', 'One of your cards is not in your account yet, and adding it failed. Check your connection and the free space on your iPhone, then try again.');
       } else {
         // It may have worked: then the app hears so later, and says "Account deleted".
         Alert.alert('Deletion not confirmed', 'The server did not say whether your account is deleted. Check your connection and try again.');
@@ -90,7 +92,7 @@ export default function AccountScreen() {
   const onDeleteAccount = () =>
     Alert.alert(
       'Delete account?',
-      'This permanently deletes your account, your cards and their photos, the leads you received and the contacts you scanned, also on this phone. Contacts you saved to iPhone Contacts stay. Shared links stop working. A Wallet pass that somebody has already saved keeps the details on it. This cannot be undone.',
+      'This permanently deletes your account, your cards and their photos, the callback requests you received and the contacts you scanned, also on this phone. Contacts you saved to iPhone Contacts stay. Shared links stop working. A Wallet pass that somebody has already saved keeps the details on it. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete account', style: 'destructive', onPress: runDelete },
@@ -98,9 +100,9 @@ export default function AccountScreen() {
     );
 
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.title}>Account</Text>
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Account</Text>
 
         {!state.signedIn ? (
           <View style={styles.section}>
@@ -143,7 +145,7 @@ export default function AccountScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.profileName}>{state.user?.name || '(no name)'}</Text>
                 {state.user?.email && <Text style={styles.profileEmail}>{state.user.email}</Text>}
-                {toChoose === 0 && <Text style={styles.profileSync}>Synced</Text>}
+                {synced && !busy && <Text style={styles.profileSync}>Synced</Text>}
               </View>
             </View>
             {toChoose > 0 && (

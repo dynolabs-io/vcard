@@ -13,7 +13,7 @@ import { SymbolView } from 'expo-symbols';
 import * as Linking from 'expo-linking';
 import { Covered } from '@/components/Covered';
 import { api } from '@/lib/api';
-import { deleteScan, getScan, keepCard, knownTags, updateScan, type ScanRecord } from '@/lib/scans';
+import { deleteScan, getScan, keepCard, knownTags, updateScan, withTag, type ScanRecord } from '@/lib/scans';
 import type { Card } from '@/lib/types';
 
 export default function ScanDetailScreen() {
@@ -55,9 +55,7 @@ export default function ScanDetailScreen() {
   }, [id]));
 
   const addTag = (t: string) => {
-    const v = t.trim();
-    if (!v) return;
-    if (!tags.includes(v)) setTags(prev => [...prev, v]);
+    setTags(prev => withTag(prev, t));
     setTagInput('');
   };
 
@@ -67,7 +65,8 @@ export default function ScanDetailScreen() {
     if (!scan || saving) return;
     setSaving(true);
     try {
-      await updateScan(scan.id, { notes, tags }, scan);
+      // Also a tag that is still in the field.
+      await updateScan(scan.id, { notes, tags: withTag(tags, tagInput) }, scan);
       router.back();
     } catch (e) {
       Alert.alert('Save failed', String(e));
@@ -125,7 +124,12 @@ export default function ScanDetailScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
       >
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+        >
           {covered ? <Covered what="card" onShow={() => setShown(true)} /> : (
             <View style={styles.hero}>
               {view.photoUrl ? (

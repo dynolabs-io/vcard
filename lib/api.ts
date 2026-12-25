@@ -144,8 +144,8 @@ export type InboxSummary = {
 // ReachStats is the per-card analytics aggregation from vcard-api's
 // /v1/inbox/reach endpoint (TBD-V08). Three intent levels stay separate:
 //   profile = page view (low intent)
-//   vcf     = recipient saved your contact (medium intent)
-//   pkpass  = recipient added the pass to Apple Wallet (highest intent)
+//   vcf     = contact file asked for, by the online QR code or "Save to Contacts" (medium intent)
+//   pkpass  = Wallet pass asked for, also by the owner and by Wallet to update it (highest intent)
 export type ReachStats = {
   slug: string;
   totals: { profile: number; vcf: number; pkpass: number };
@@ -237,11 +237,11 @@ export const api = {
   // the signed-in user, apply per-conflict resolutions, return final
   // user-owned list. Caller must already be signed in (Authorization
   // header is set by setAuthTokenProvider).
-  claim: (deviceId: string, conflicts?: ConflictResolution[]) =>
+  claim: (deviceId: string, conflicts?: ConflictResolution[], tellRejected = true) =>
     request<ClaimResponse>('/v1/cards/claim', {
       method: 'POST',
       body: cardJSON({ deviceId, conflicts: conflicts ?? [] }),
-    }, 15_000),
+    }, 15_000, tellRejected),
 
   // Rolodex (scans) — all require signed-in auth, used by lib/scans.ts.
   scansCreate: (s: Partial<ServerScan> & { targetSlug: string }) =>
@@ -265,7 +265,7 @@ export const api = {
     return request<ReachStats>(`/v1/inbox/reach${q}`);
   },
 
-  // Leads — visitors who used the "request callback" form on a card
+  // Leads — visitors who used the form "Want them to call you back?" on a card
   // owner's public web profile (dynolabs.io/c/<slug>).
   leadsList: () => request<Lead[]>('/v1/leads'),
   leadsDelete: (id: string) =>

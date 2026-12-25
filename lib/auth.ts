@@ -208,11 +208,28 @@ async function enter(auth: AuthResponse): Promise<MergeConflict[]> {
   cachedUser = auth.user;
   notify();
 
-  const { userCards } = await api.claim(await getDeviceId(), []);
-  const conflicts = await takeCards(userCards || []);
+  const answer = await api.claim(await getDeviceId()).catch(e => {
+    if (e instanceof ApiError && e.status === 401) throw e; // the session has ended already
+    return undefined; // attachCards asks again
+  });
+  const conflicts = await takeCards(answer?.userCards || []);
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
   return conflicts;
+}
+
+/** The sign-in attaches the cards of this phone to the account. Its request may have got lost, or only the
+ *  answer: then a card here has a link and no owner, and the server is asked once more. Not for the phone's
+ *  version of a card of the account (see MergeConflict): that one waits for the user. Only the owner is
+ *  written: the user may change or delete the card before the server answers. */
+export async function attachCards(tellRejected = true): Promise<void> {
+  const cards = await listLocal();
+  const attached = new Set(cards.filter(c => c.userId).map(c => c.slug));
+  if (!cachedToken || !cards.some(c => c.slug && !attached.has(c.slug))) return;
+  const { userCards } = await api.claim(await getDeviceId(), [], tellRejected);
+  for (const { id, userId } of userCards || []) {
+    await changeCard(id, now => (now.userId ? undefined : { ...now, userId }));
+  }
 }
 
 /** Bring the cards of the account here. Until the user has chosen, both versions of a conflict are on this phone. */
@@ -240,11 +257,12 @@ export async function findConflicts(): Promise<MergeConflict[]> {
   return takeCards(await inWords(api.listCards()));
 }
 
-/** How many choices are open, as far as this phone knows. */
-export async function openConflicts(): Promise<number> {
+/** As far as this phone knows: how many choices are open, and whether all its cards are in the account. */
+export async function syncState(): Promise<{ toChoose: number; synced: boolean }> {
   const cards = await listLocal();
-  const mine = new Set(cards.filter(c => c.slug && c.userId === cachedUser?.id).map(c => c.slug));
-  return cards.filter(c => mine.has(c.slug)).length - mine.size;
+  const own = cards.filter(c => c.slug && c.userId === cachedUser?.id);
+  const mine = new Set(own.map(c => c.slug));
+  return { toChoose: cards.filter(c => mine.has(c.slug)).length - mine.size, synced: own.length === cards.length };
 }
 
 /** Do what the user has chosen, on the server first. Throws, with words for the user, if the server has not
@@ -311,6 +329,9 @@ async function leave(): Promise<void> {
   notify();
 }
 
+/** A card could not be attached to the account, so its deletion was not asked for. */
+export class NotAttachedError extends Error {}
+
 /** Delete the account on the server, then its cards and all scanned contacts
  *  on this device. Throws if the server call fails, leaving the user signed in
  *  so they can retry (unless the session itself was refused). */
@@ -330,6 +351,13 @@ async function askForDeletion(): Promise<void> {
     throw new ApiError(401, null, 'signed out');
   }
   if (accountDeleted(session)) return forgetAccount(); // the server has done it, only the phone is not cleared
+  // Or a card that never got into the account would stay, here and for everybody who has its link.
+  await attachCards(false).catch(async e => {
+    if (e instanceof ApiError && e.status === 401) return; // the deletion hears the same, and knows what it means
+    await holdBack().catch(() => {});
+    // An earlier try may have worked, and what cannot be read has its own text.
+    throw deletionOpen || e instanceof UnreadableError ? e : new NotAttachedError(String(e));
+  });
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {

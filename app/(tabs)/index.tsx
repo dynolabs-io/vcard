@@ -12,7 +12,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, AppState, FlatList, Pressable, StyleSheet, Text, View,
+  Alert, AppState, FlatList, Pressable, ScrollView, StyleSheet, Text, View,
   type NativeScrollEvent, type NativeSyntheticEvent, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -34,6 +34,7 @@ export default function CardsScreen() {
   const pageWidth = screenWidth;
   const [cards, setCards] = useState<Card[]>([]);
   const [active, setActive] = useState(0);
+  const [pageHeight, setPageHeight] = useState(0); // the space for a card, once it is measured
   // Per-card QR mode preference. Defaults to "online" for every card.
   const [qrModeByCard, setQrModeByCard] = useState<Record<string, 'offline' | 'online'>>({});
   const listRef = useRef<FlatList<Card>>(null);
@@ -68,10 +69,12 @@ export default function CardsScreen() {
   const setMode = (cardId: string) => (m: 'offline' | 'online') =>
     setQrModeByCard(prev => ({ ...prev, [cardId]: m }));
 
+  // Only the top: the page ends at the tab bar, and the bar itself keeps the lower edge of the iPhone free.
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.title}>Your cards</Text>
+        {/* Larger, the title pushes Edit and + off the screen. */}
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Your cards</Text>
         <View style={styles.headerRight}>
           {activeCard && (
             <Pressable
@@ -81,7 +84,7 @@ export default function CardsScreen() {
               testID="card-edit"
               hitSlop={8}
             >
-              <Text style={styles.edit}>Edit</Text>
+              <Text style={styles.edit} maxFontSizeMultiplier={1.4}>Edit</Text>
             </Pressable>
           )}
           <Pressable
@@ -97,13 +100,13 @@ export default function CardsScreen() {
       </View>
 
       {cards.length === 0 ? (
-        <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>No cards yet</Text>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>No cards yet</Text>
           <Text style={styles.emptyBody}>Create your first card to get a QR you can share at events.</Text>
           <Pressable onPress={() => router.push('/card/new')} style={styles.cta}>
             <Text style={styles.ctaText}>Create card</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       ) : (
         <>
           <FlatList
@@ -114,12 +117,14 @@ export default function CardsScreen() {
             data={cards}
             keyExtractor={c => c.id}
             onMomentumScrollEnd={onScroll}
+            onLayout={e => setPageHeight(e.nativeEvent.layout.height)}
             renderItem={({ item }) => (
               <CardView
                 card={item}
                 qrMode={qrModeByCard[item.id] ?? 'online'}
                 onQrModeChange={setMode(item.id)}
                 pageWidth={pageWidth}
+                pageHeight={pageHeight}
                 onSend={load}
               />
             )}
@@ -149,8 +154,8 @@ const styles = StyleSheet.create({
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
   edit: { color: '#0A66C2', fontSize: 17, fontWeight: '500' },
   addBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
-  emptyTitle: { fontSize: 22, fontWeight: '600' },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
+  emptyTitle: { fontSize: 22, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#111' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },

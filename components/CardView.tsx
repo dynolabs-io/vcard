@@ -5,9 +5,9 @@
 
 import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
-  Alert, Image, Pressable, StyleSheet, Text, View, useWindowDimensions,
+  Alert, Image, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent,
 } from 'react-native';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import QRCode from 'react-native-qrcode-svg';
@@ -29,22 +29,36 @@ type Action = {
   dimmed?: boolean;
 };
 
+/** What gives way when the card is `over` points too high for the page: first the photo moves up
+ *  beside the logo, then it gets smaller, and last the QR code, which other phones have to scan.
+ *  When that is not enough, for example with very large text, the page scrolls. */
+function cardSizes(over: number, qrMost: number) {
+  let left = Math.max(0, Math.ceil(over));
+  const give = (most: number) => {
+    const part = Math.min(left, most);
+    left -= part;
+    return part;
+  };
+  return { up: give(44), photo: PHOTO - give(PHOTO - 64), qr: qrMost - give(qrMost - 180) };
+}
+
 export function CardView({
   card,
   qrMode,
   onQrModeChange,
   pageWidth,
+  pageHeight,
   onSend,
 }: {
   card: Card;
   qrMode: 'offline' | 'online';
   onQrModeChange: (m: 'offline' | 'online') => void;
   pageWidth: number;
+  pageHeight: number;
   /** Try again to send a card that is not on the server yet. */
   onSend: () => void;
 }) {
   const router = useRouter();
-  const { width: screenWidth } = useWindowDimensions();
   const qrRef = useRef<View>(null);
 
   const tmpl = templateStyle(card.template, card.customColor);
@@ -122,19 +136,18 @@ export function CardView({
     onPress: () => Linking.openURL(linkedinSocial.url).catch(() => {}),
   });
 
-  // Fit the entire card surface inside one screen — no vertical scroll.
-  // We compute available height from window dims and a rough header+tab
-  // chrome reservation, then allocate components proportionally.
-  const { height: screenHeight } = useWindowDimensions();
+  // The two parts with text are as high as the user's text size makes them. Until they are
+  // measured: their heights at the normal text size.
+  const [texts, setTexts] = useState({ who: 108, mode: 54 });
+  const measure = (part: keyof typeof texts) => (e: LayoutChangeEvent) => {
+    const { height } = e.nativeEvent.layout;
+    setTexts(t => ({ ...t, [part]: height }));
+  };
   const cardWidth = pageWidth - PAGE_PADDING * 2;
-  // Reserve ~190px for: status bar + tab nav header + bottom tabs + safe
-  // area + page paddings. Remainder is the card surface height we must
-  // fit into.
-  const cardAvailHeight = Math.max(520, screenHeight - 190);
-  // Inside the card, after gap+padding budget (~360 for medallion+name+
-  // actions+mode chip+hint), the QR can take the rest.
-  const innerBudget = cardAvailHeight - 360;
-  const qrSize = Math.max(140, Math.min(innerBudget, cardWidth - INSET_PAD * 2 - 28, 240));
+  const qrMost = Math.min(240, cardWidth - INSET_PAD * 2 - 28);
+  const { up, photo, qr } = cardSizes(
+    SPACES + (card.brandLogoUrl ? 4 : 0) + PHOTO + texts.who + qrMost + texts.mode - pageHeight, qrMost);
+  const circle = { width: photo, height: photo, borderRadius: photo / 2 };
 
   // Choose readable foreground for the brand color. Light backgrounds
   // need dark text; dark backgrounds need white. Simple luminance check.
@@ -142,11 +155,15 @@ export function CardView({
   const fgOnBrandSoft = isLight(accent) ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.80)';
 
   return (
-    <View style={[styles.page, { width: pageWidth }]}>
-      {/* ONE unified branded card surface — fits in a single screen, no
-          scroll. Apple Wallet inspired: square frame (NOT rounded), big
-          company logo badge top-left, photo medallion centered, name/
-          title, action row, QR, mode chip all stack inside. */}
+    <ScrollView
+      style={{ width: pageWidth, height: pageHeight }}
+      contentContainerStyle={styles.page}
+      alwaysBounceVertical={false}
+    >
+      {/* ONE unified branded card surface. Apple Wallet inspired: square
+          frame (NOT rounded), big company logo badge top-left, photo
+          medallion centered, name/title, action row, QR, mode chip all
+          stack inside. */}
       <View style={[styles.cardSurface, { backgroundColor: accent, width: cardWidth }]}>
         {/* Top row — company logo badge (only when uploaded) */}
         <View style={styles.topRow}>
@@ -158,90 +175,96 @@ export function CardView({
         </View>
 
         {/* Photo medallion */}
-        <View style={styles.medallionWrap}>
+        <View style={[styles.medallionWrap, { marginTop: -6 - up }]}>
           {card.photoUrl ? (
-            <Image source={{ uri: card.photoUrl }} style={styles.medallion} />
+            <Image source={{ uri: card.photoUrl }} style={[styles.medallion, circle]} />
           ) : (
-            <View style={[styles.medallion, styles.medallionFallback]}>
-              <Text style={styles.medallionInitial}>{(card.name || '?').slice(0, 1).toUpperCase()}</Text>
+            <View style={[styles.medallion, styles.medallionFallback, circle]}>
+              <Text style={[styles.medallionInitial, { fontSize: 44 * photo / PHOTO }]} allowFontScaling={false}>
+                {(card.name || '?').slice(0, 1).toUpperCase()}
+              </Text>
             </View>
           )}
         </View>
 
-        {/* Name + title on brand background */}
-        <Text style={[styles.brandName, { color: fgOnBrand }]} numberOfLines={1}>
-          {card.name || '(no name)'}
-        </Text>
-        {(card.title || card.company) && (
-          <Text style={[styles.brandSub, { color: fgOnBrandSoft }]} numberOfLines={1}>
-            {[card.title, card.company].filter(Boolean).join(' · ')}
+        <View style={styles.texts} onLayout={measure('who')}>
+          {/* Name + title on brand background */}
+          <Text style={[styles.brandName, { color: fgOnBrand }]} numberOfLines={1}>
+            {card.name || '(no name)'}
           </Text>
-        )}
+          {(card.title || card.company) && (
+            <Text style={[styles.brandSub, { color: fgOnBrandSoft }]} numberOfLines={1}>
+              {[card.title, card.company].filter(Boolean).join(' · ')}
+            </Text>
+          )}
 
-        {/* Action row — translucent pills on brand color */}
-        {actions.length > 0 && (
-          <View style={styles.actionsRow}>
-            {actions.map(a => (
-              <Pressable
-                key={a.id}
-                onPress={a.onPress}
-                disabled={a.disabled}
-                accessibilityLabel={a.a11y}
-                accessibilityRole="button"
-                testID={`card-action-${a.id}`}
-                style={({ pressed }) => [styles.actionItem, { opacity: pressed ? 0.6 : 1 }]}
-              >
-                <View style={[
-                  styles.actionCircle,
-                  { backgroundColor: isLight(accent) ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.18)',
-                    opacity: a.dimmed ? 0.4 : 1 },
-                ]}>
-                  <SymbolView name={a.symbol} tintColor={fgOnBrand} resizeMode="scaleAspectFit"
-                    weight="semibold" style={styles.actionSymbol} />
-                </View>
-                <Text style={[styles.actionLabel, { color: fgOnBrandSoft }]}>{a.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
-
-        {/* QR inset — white panel sits inside the brand card */}
-        <View ref={qrRef} collapsable={false} style={[styles.qrInset, { width: qrSize + 20, height: qrSize + 20 }]}>
-          <QRCode value={qrPayload} size={qrSize} backgroundColor="#fff" />
+          {/* Action row — translucent pills on brand color */}
+          {actions.length > 0 && (
+            <View style={styles.actionsRow}>
+              {actions.map(a => (
+                <Pressable
+                  key={a.id}
+                  onPress={a.onPress}
+                  disabled={a.disabled}
+                  accessibilityLabel={a.a11y}
+                  accessibilityRole="button"
+                  testID={`card-action-${a.id}`}
+                  style={({ pressed }) => [styles.actionItem, { opacity: pressed ? 0.6 : 1 }]}
+                >
+                  <View style={[
+                    styles.actionCircle,
+                    { backgroundColor: isLight(accent) ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.18)',
+                      opacity: a.dimmed ? 0.4 : 1 },
+                  ]}>
+                    <SymbolView name={a.symbol} tintColor={fgOnBrand} resizeMode="scaleAspectFit"
+                      weight="semibold" style={styles.actionSymbol} />
+                  </View>
+                  <Text style={[styles.actionLabel, { color: fgOnBrandSoft }]}>{a.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
         </View>
 
-        {/* Mode chip — translucent on brand */}
-        {card.slug && (
-          <View style={[styles.modeRow, { backgroundColor: isLight(accent) ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.16)' }]}>
-            <Pressable
-              onPress={() => onQrModeChange('offline')}
-              accessibilityLabel="Offline QR mode"
-              style={[styles.modeChip, effectiveMode === 'offline' && { backgroundColor: '#fff' }]}
-            >
-              <Text style={[
-                styles.modeLabel,
-                { color: effectiveMode === 'offline' ? accent : fgOnBrandSoft },
-              ]}>Offline</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => onQrModeChange('online')}
-              accessibilityLabel="Online QR mode"
-              style={[styles.modeChip, effectiveMode === 'online' && { backgroundColor: '#fff' }]}
-            >
-              <Text style={[
-                styles.modeLabel,
-                { color: effectiveMode === 'online' ? accent : fgOnBrandSoft },
-              ]}>Online</Text>
-            </Pressable>
-          </View>
-        )}
-        <Text style={[styles.brandHint, { color: fgOnBrandSoft }]}>
-          {effectiveMode === 'online'
-            ? 'Recipient online → contact saves with your photo.'
-            : 'Saves instantly, no network. No photo on saved contact.'}
-        </Text>
+        {/* QR inset — white panel sits inside the brand card */}
+        <View ref={qrRef} collapsable={false} style={[styles.qrInset, { width: qr + 20, height: qr + 20 }]}>
+          <QRCode value={qrPayload} size={qr} backgroundColor="#fff" />
+        </View>
+
+        <View style={styles.texts} onLayout={measure('mode')}>
+          {/* Mode chip — translucent on brand */}
+          {card.slug && (
+            <View style={[styles.modeRow, { backgroundColor: isLight(accent) ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.16)' }]}>
+              <Pressable
+                onPress={() => onQrModeChange('offline')}
+                accessibilityLabel="Offline QR mode"
+                style={[styles.modeChip, effectiveMode === 'offline' && { backgroundColor: '#fff' }]}
+              >
+                <Text style={[
+                  styles.modeLabel,
+                  { color: effectiveMode === 'offline' ? accent : fgOnBrandSoft },
+                ]}>Offline</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onQrModeChange('online')}
+                accessibilityLabel="Online QR mode"
+                style={[styles.modeChip, effectiveMode === 'online' && { backgroundColor: '#fff' }]}
+              >
+                <Text style={[
+                  styles.modeLabel,
+                  { color: effectiveMode === 'online' ? accent : fgOnBrandSoft },
+                ]}>Online</Text>
+              </Pressable>
+            </View>
+          )}
+          <Text style={[styles.brandHint, { color: fgOnBrandSoft }]}>
+            {effectiveMode === 'online'
+              ? 'Recipient online → contact saves with your photo.'
+              : 'Saves instantly, no network. No photo on saved contact.'}
+          </Text>
+        </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -259,6 +282,10 @@ function isLight(hex: string): boolean {
 
 const PAGE_PADDING = 14;
 const INSET_PAD = 16;
+const PHOTO = 112;
+/** The height of the page without the photo, the QR code and the two parts with text: page 4 + 8,
+ *  card 18 + 12, logo row 44, photo -6 + 2, code 4 + 20, four gaps of 6. */
+const SPACES = 130;
 
 const styles = StyleSheet.create({
   page: { paddingHorizontal: PAGE_PADDING, paddingTop: 4, paddingBottom: 8, alignItems: 'center' },
@@ -294,12 +321,13 @@ const styles = StyleSheet.create({
   },
   logoBadgeImg: { width: 36, height: 36 },
 
-  // Medallion raised: zero top margin so it sits right under the logo row.
-  medallionWrap: { marginTop: -6, marginBottom: 2 },
-  medallion: { width: 112, height: 112, borderRadius: 56, borderWidth: 4, borderColor: '#fff' },
+  // Medallion raised: it sits right under the logo row, or beside the logo (cardSizes).
+  medallionWrap: { marginBottom: 2 },
+  medallion: { borderWidth: 4, borderColor: '#fff' },
   medallionFallback: { backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
-  medallionInitial: { color: '#fff', fontSize: 44, fontWeight: '700' },
+  medallionInitial: { color: '#fff', fontWeight: '700' },
 
+  texts: { alignSelf: 'stretch', alignItems: 'center', gap: 6 },
   brandName: { fontSize: 21, fontWeight: '700', textAlign: 'center', letterSpacing: -0.3 },
   brandSub:  { fontSize: 13, textAlign: 'center', marginTop: -2 },
 

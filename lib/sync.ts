@@ -3,7 +3,7 @@
 // we refresh the local cache.
 
 import { api, ApiError, boot } from './api';
-import { accountDeleted, getAuthSnapshot } from './auth';
+import { accountDeleted, attachCards, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
 import { mustBeReadable } from './disk';
 import { uploadPhoto } from './photo';
@@ -51,6 +51,7 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // Nobody waits for pictures, an upload may take a minute. What does not go
   // up now stays a file on the card and is tried again the next time.
   for (const c of cards) void sendPictures(c.id);
+  void attachCards().catch(() => {}); // else the next time
   return { cards, source: 'remote', notice: (!accountDeleted(token) && refused.join('\n\n')) || undefined };
 }
 
