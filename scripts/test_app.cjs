@@ -603,13 +603,106 @@ for (const lost of ['the request', 'the answer']) {
 
     network = true;
     await p.lib('sync').listCardsRemoteOrLocal();
+    await quiet();
     assert.deepEqual([card.userId, p.cards().map(c => [c.id, c.userId])], ['u1', [['c1', 'u1']]]);
     env.calls = [];
     await p.lib('sync').listCardsRemoteOrLocal();
+    await quiet();
     assert.deepEqual(env.calls.filter(c => c.url.endsWith('/claim')), [], 'once is enough');
     assert.equal(await saysSynced(), true);
   });
 }
+
+/** A signed-in phone with a card that is not in the account yet. claim() lets the server answer. */
+async function notAttached(claim) {
+  const there = { ...CARD, userId: undefined };
+  const s = { asked: 0 };
+  const answered = new Promise(resolve => { s.claim = resolve; });
+  s.p = await phone({ signedIn: true, cards: [{ ...there }], server: async c => {
+    if (c.url.endsWith('/v1/cards/claim')) {
+      s.asked++;
+      const body = { claimed: ['c1'], userCards: [{ ...there, userId: 'u1' }] }; // as the card was when it was asked
+      await answered;
+      return claim?.() ?? { body };
+    }
+    if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: [there] };
+    if (c.method === 'PATCH') return { body: Object.assign(there, c.body) };
+    return { status: 204 };
+  } });
+  return s;
+}
+
+test('the Cards tab does not wait until the cards are attached', async () => {
+  const s = await notAttached();
+  assert.deepEqual((await s.p.lib('sync').listCardsRemoteOrLocal()).cards.map(c => c.id), ['c1']);
+  await quiet();
+  assert.equal(s.asked, 1);
+});
+
+test('the server refuses to attach the cards: the Cards tab shows them all the same', async () => {
+  const s = await notAttached(() => ({ status: 500 }));
+  s.claim();
+  assert.deepEqual((await s.p.lib('sync').listCardsRemoteOrLocal()).cards.map(c => c.id), ['c1']);
+  await quiet();
+  assert.deepEqual([s.asked, env.alerts, await saysSynced()], [1, [], false]);
+});
+
+test('a card is changed before the server has attached it: the change stays', async () => {
+  const s = await notAttached();
+  await s.p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await rename(await edit('c1'), 'Ada', 'Eve');
+  s.claim();
+  await quiet();
+  assert.deepEqual(s.p.cards().map(c => [c.name, c.userId]), [['Eve', 'u1']]);
+});
+
+test('a card is deleted before the server has attached it: it does not come back', async () => {
+  const s = await notAttached();
+  await s.p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await s.p.lib('sync').deleteCardSynced(s.p.cards()[0]);
+  s.claim();
+  await quiet();
+  assert.deepEqual(s.p.cards(), []);
+});
+
+test('the account is deleted while a card is not in it yet: the card is attached first, and goes with it', async () => {
+  const s = await notAttached();
+  s.claim();
+  await s.p.lib('auth').deleteAccount();
+  assert.deepEqual(env.calls.map(c => `${c.method} ${new URL(c.url).pathname}`), ['POST /v1/cards/claim', 'DELETE /v1/users/me']);
+  assert.deepEqual(s.p.cards(), []);
+});
+
+test('the account is deleted while a card is not in it yet, no network: nothing is deleted, and the user is told', async () => {
+  const s = await notAttached(unreachable);
+  s.claim();
+  await assert.rejects(s.p.lib('auth').deleteAccount());
+  assert.deepEqual([s.p.calls('DELETE'), s.p.cards().length, s.p.signedIn()], [[], 1, true]);
+});
+
+for (const [what, cards] of [
+  ['a card that never reached the server', [{ ...CARD, userId: 'u1' }, { ...CARD, id: 'c2', slug: undefined, userId: undefined }]],
+  ['a card of another account', [{ ...CARD, userId: 'u1' }, { ...CARD, id: 'c2', slug: 'other', userId: 'u2' }]],
+]) {
+  test(`${what} is on the phone: the Account tab does not say "Synced"`, async () => {
+    const p = await phone({ signedIn: true, cards });
+    assert.equal(await saysSynced(), false);
+    env.storage.set('cards.v1', JSON.stringify([cards[0]]));
+    assert.equal(await saysSynced(), true, 'without it');
+    assert.equal(p.cards().length, 1);
+  });
+}
+
+test('the session is refused while the sign-in attaches the cards: the user is told', async () => {
+  const s = accountCards(CARD);
+  s.way = c => (c.url.endsWith('/v1/cards/claim') ? { status: 401 } : undefined);
+  const p = await phone({ cards: [HERE], server: s.server });
+  const tab = await openTab('account');
+  await signInButton(tab(), 'LinkedIn').onPress();
+  assert.deepEqual([p.signedIn(), env.alerts.length], [false, 1]);
+});
 
 test('the page to choose shows what is different, and only that', async () => {
   await phone({ signedIn: true, cards: [{ ...HERE, title: 'Engineer', photoUrl: 'file:///new.jpg' }], server: accountCards(CARD).server });
@@ -3379,15 +3472,18 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+/** Deletes the account, and has no card to attach to it before. */
+const deletes = c => (c.url.endsWith('/v1/cards/claim') ? { body: { claimed: [], userCards: [] } } : { status: 204 });
+
 test('delete account while two versions of a card are here: both go, a card that is only of this phone stays', async () => {
-  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: refuses(204) });
+  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: deletes });
   await p.lib('auth').deleteAccount();
   assert.deepEqual(p.cards().map(c => c.id), ['c5']);
 });
 
 test('delete account while a choice of another account is open on this phone: its version stays', async () => {
   const theirs = { ...HERE, id: 'c8', slug: 'theirs' };
-  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: refuses(204) });
+  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: deletes });
   await p.lib('auth').deleteAccount();
   assert.deepEqual(p.cards().map(c => c.id), ['c8']);
 });
@@ -3807,6 +3903,7 @@ for (const how of ['answered with 401', 'lost on its way', 'not sent, the sessio
     const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: c => {
       if (c.method === 'DELETE' && how.startsWith('lost')) unreachable();
       if (c.headers.Authorization && !how.startsWith('lost')) return { status: 401 };
+      if (c.url.endsWith('/v1/cards/claim')) return { body: { claimed: [], userCards: [] } };
       if (c.method === 'POST') published.push(c.body.name);
       return { body: c.method === 'POST' ? { ...c.body, id: 'c9', slug: 'pub' } : [] };
     } });

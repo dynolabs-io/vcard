@@ -28,9 +28,6 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   } catch {
     return { cards: await listLocal(), source: 'local' }; // some may have left the phone since
   }
-  // The sign-in attaches the cards of this phone to the account. Its request may have got lost, or only the answer.
-  const owned = (c: Card) => !!c.userId && !local.some(l => l.id === c.id && !l.userId);
-  if (token && !remote.every(owned)) await attachCards().catch(() => {});
   // A card without a slug never reached the server, or the answer got lost.
   // In the second case the server has its twin: take that, else send the card.
   const refused: string[] = [];
@@ -54,6 +51,7 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   // Nobody waits for pictures, an upload may take a minute. What does not go
   // up now stays a file on the card and is tried again the next time.
   for (const c of cards) void sendPictures(c.id);
+  void attachCards().catch(() => {}); // else the next time
   return { cards, source: 'remote', notice: (!accountDeleted(token) && refused.join('\n\n')) || undefined };
 }
 

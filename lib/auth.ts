@@ -208,16 +208,25 @@ async function enter(auth: AuthResponse): Promise<MergeConflict[]> {
   cachedUser = auth.user;
   notify();
 
-  const answer = await api.claim(await getDeviceId()).catch(() => undefined); // the Cards tab asks again
+  const answer = await api.claim(await getDeviceId()).catch(e => {
+    if (e instanceof ApiError && e.status === 401) throw e; // the session has ended already
+    return undefined; // attachCards asks again
+  });
   const conflicts = await takeCards(answer?.userCards || []);
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
   return conflicts;
 }
 
-/** What the sign-in could not finish without a network: attach the cards of this phone to the account. */
+/** The sign-in attaches the cards of this phone to the account. Its request may have got lost, or only the
+ *  answer: then a card here has a link and no owner, and the server is asked once more. Only the owner is
+ *  written: the user may change or delete the card before the server answers. */
 export async function attachCards(): Promise<void> {
-  await takeCards((await api.claim(await getDeviceId())).userCards || []);
+  if (!cachedToken || !(await listLocal()).some(c => c.slug && !c.userId)) return;
+  const { userCards } = await api.claim(await getDeviceId());
+  for (const { id, userId } of userCards || []) {
+    await changeCard(id, now => (now.userId ? undefined : { ...now, userId }));
+  }
 }
 
 /** Bring the cards of the account here. Until the user has chosen, both versions of a conflict are on this phone. */
@@ -336,6 +345,11 @@ async function askForDeletion(): Promise<void> {
     throw new ApiError(401, null, 'signed out');
   }
   if (accountDeleted(session)) return forgetAccount(); // the server has done it, only the phone is not cleared
+  // Or a card that never got into the account would stay, here and for everybody who has its link.
+  await attachCards().catch(async e => {
+    await holdBack().catch(() => {});
+    throw e;
+  });
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});
   try {
