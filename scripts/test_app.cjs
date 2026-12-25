@@ -614,11 +614,11 @@ for (const lost of ['the request', 'the answer']) {
 }
 
 /** A signed-in phone with a card that is not in the account yet. claim() lets the server answer. */
-async function notAttached(claim) {
+async function notAttached(claim, ...more) {
   const there = { ...CARD, userId: undefined };
   const s = { asked: 0 };
   const answered = new Promise(resolve => { s.claim = resolve; });
-  s.p = await phone({ signedIn: true, cards: [{ ...there }], server: async c => {
+  s.p = await phone({ signedIn: true, cards: [{ ...there }, ...more], server: async c => {
     if (c.url.endsWith('/v1/cards/claim')) {
       s.asked++;
       const body = { claimed: ['c1'], userCards: [{ ...there, userId: 'u1' }] }; // as the card was when it was asked
@@ -675,11 +675,48 @@ test('the account is deleted while a card is not in it yet: the card is attached
   assert.deepEqual(s.p.cards(), []);
 });
 
-test('the account is deleted while a card is not in it yet, no network: nothing is deleted, and the user is told', async () => {
-  const s = await notAttached(unreachable);
-  s.claim();
-  await assert.rejects(s.p.lib('auth').deleteAccount());
-  assert.deepEqual([s.p.calls('DELETE'), s.p.cards().length, s.p.signedIn()], [[], 1, true]);
+/** Taps "Delete account" and confirms. Afterwards the button can be used again. */
+async function deleteOnTab() {
+  const tab = await openTab('account');
+  button(tab(), 'Delete account').onPress();
+  await answer('Delete account');
+  await quiet();
+}
+
+for (const [why, claim] of [['no network', unreachable], ['the server fails', refuses(500)]]) {
+  test(`the account is deleted while a card is not in it yet, ${why}: nothing is deleted or published, and the user is told`, async () => {
+    const s = await notAttached(claim, UNSENT(1));
+    s.claim();
+    await deleteOnTab();
+    assert.deepEqual([s.p.calls('DELETE'), s.p.cards().length, s.p.signedIn()], [[], 2, true]);
+    assert.equal(env.alerts.at(-1).title, 'Account not deleted');
+    await openTab('index');
+    assert.deepEqual(s.p.calls('POST').filter(c => !c.url.endsWith('/claim')), [], 'the user asked for the deletion');
+  });
+}
+
+for (const [what, taps, title, left] of [
+  ['the session has ended', 1, 'You have been signed out', ['Ada', 'Eve']],
+  ['a second time, the first answer got lost', 2, 'Account deleted', ['Eve']],
+]) {
+  test(`the account is deleted while a card is not in it, ${what}: it comes to an end, and the user is told`, { timeout: 5000 }, async () => {
+    let refused = taps === 1;
+    const p = await phone({ signedIn: true, cards: [CARD, { ...CARD, id: 'c3', slug: 'eve', name: 'Eve', userId: undefined }], server: c => {
+      if (refused) return { status: 401 };
+      if (c.method === 'DELETE') { refused = true; unreachable(); }
+      return { body: { claimed: [], userCards: [] } }; // the card is not this phone's
+    } });
+    for (let i = 0; i < taps; i++) await deleteOnTab();
+    assert.deepEqual([env.alerts.at(-1).title, p.signedIn(), p.cards().map(c => c.name)], [title, false, left]);
+  });
+}
+
+test('two versions of a card are on the phone: the server is not asked to attach one, and the account can be deleted', async () => {
+  const p = await phone({ signedIn: true, cards: [CARD, HERE], server: c => (c.method === 'DELETE' ? { status: 204 } : { status: 500 }) });
+  await p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual([p.calls('POST'), p.calls('DELETE').length, p.cards()], [[], 1, []]);
 });
 
 for (const [what, cards] of [

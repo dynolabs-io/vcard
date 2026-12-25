@@ -219,11 +219,14 @@ async function enter(auth: AuthResponse): Promise<MergeConflict[]> {
 }
 
 /** The sign-in attaches the cards of this phone to the account. Its request may have got lost, or only the
- *  answer: then a card here has a link and no owner, and the server is asked once more. Only the owner is
+ *  answer: then a card here has a link and no owner, and the server is asked once more. Not for the phone's
+ *  version of a card of the account (see MergeConflict): that one waits for the user. Only the owner is
  *  written: the user may change or delete the card before the server answers. */
-export async function attachCards(): Promise<void> {
-  if (!cachedToken || !(await listLocal()).some(c => c.slug && !c.userId)) return;
-  const { userCards } = await api.claim(await getDeviceId());
+export async function attachCards(tellRejected = true): Promise<void> {
+  const cards = await listLocal();
+  const attached = new Set(cards.filter(c => c.userId).map(c => c.slug));
+  if (!cachedToken || !cards.some(c => c.slug && !attached.has(c.slug))) return;
+  const { userCards } = await api.claim(await getDeviceId(), [], tellRejected);
   for (const { id, userId } of userCards || []) {
     await changeCard(id, now => (now.userId ? undefined : { ...now, userId }));
   }
@@ -326,6 +329,9 @@ async function leave(): Promise<void> {
   notify();
 }
 
+/** A card could not be attached to the account, so its deletion was not asked for. */
+export class NotAttachedError extends Error {}
+
 /** Delete the account on the server, then its cards and all scanned contacts
  *  on this device. Throws if the server call fails, leaving the user signed in
  *  so they can retry (unless the session itself was refused). */
@@ -346,9 +352,10 @@ async function askForDeletion(): Promise<void> {
   }
   if (accountDeleted(session)) return forgetAccount(); // the server has done it, only the phone is not cleared
   // Or a card that never got into the account would stay, here and for everybody who has its link.
-  await attachCards().catch(async e => {
+  await attachCards(false).catch(async e => {
+    if (e instanceof ApiError && e.status === 401) return; // the deletion hears the same, and knows what it means
     await holdBack().catch(() => {});
-    throw e;
+    throw new NotAttachedError(String(e));
   });
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});

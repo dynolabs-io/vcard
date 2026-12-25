@@ -19,7 +19,7 @@ import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
   accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
-  sayNotCleared, signOut, subscribe, syncState, type AuthState,
+  NotAttachedError, sayNotCleared, signOut, subscribe, syncState, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
@@ -75,6 +75,8 @@ export default function AccountScreen() {
         sayNotCleared();
       } else if (e instanceof UnreadableError) {
         Alert.alert('Account not deleted', `${e.message} Then try again.`);
+      } else if (e instanceof NotAttachedError) {
+        Alert.alert('Account not deleted', 'One of your cards is not in your account yet, and adding it failed. Check your connection and the free space on your iPhone, then try again.');
       } else {
         // It may have worked: then the app hears so later, and says "Account deleted".
         Alert.alert('Deletion not confirmed', 'The server did not say whether your account is deleted. Check your connection and try again.');

@@ -237,11 +237,11 @@ export const api = {
   // the signed-in user, apply per-conflict resolutions, return final
   // user-owned list. Caller must already be signed in (Authorization
   // header is set by setAuthTokenProvider).
-  claim: (deviceId: string, conflicts?: ConflictResolution[]) =>
+  claim: (deviceId: string, conflicts?: ConflictResolution[], tellRejected = true) =>
     request<ClaimResponse>('/v1/cards/claim', {
       method: 'POST',
       body: cardJSON({ deviceId, conflicts: conflicts ?? [] }),
-    }, 15_000),
+    }, 15_000, tellRejected),
 
   // Rolodex (scans) — all require signed-in auth, used by lib/scans.ts.
   scansCreate: (s: Partial<ServerScan> & { targetSlug: string }) =>
