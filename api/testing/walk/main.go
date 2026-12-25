@@ -110,8 +110,9 @@ func (w *walk) start(ctx context.Context, stop func(), bin, logs, database strin
 	mux.HandleFunc("POST /walk/second-phone", step(w.secondPhone))
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		a := &answer{rw, http.StatusOK}
+		// Without the query, which holds the codes of a sign-in. Deferred: an answer that breaks off panics.
+		defer func() { log.Printf("%s %s %d", r.Method, r.URL.Path, a.status) }()
 		mux.ServeHTTP(a, r)
-		log.Printf("%s %s %d", r.Method, r.URL.Path, a.status) // no query: it holds the codes of a sign-in
 	}), running.Wait, nil
 }
 

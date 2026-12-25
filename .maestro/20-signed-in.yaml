@@ -128,6 +128,8 @@ appId: io.dynolabs.vcard
 - setLocation: { latitude: 51.5081, longitude: 0.0290 }
 - openLink: "dynolabs-vcard:///scan/save?slug=${output.slug}&name=Ben%20Example&title=Buyer&company=Sample%20Trading&phone=555%200101&email=ben%40example.com"
 - tapOn: { text: "Open", optional: true }
+# Maestro allows the calendar at each start of the app, but now and then iOS asks all the same.
+- tapOn: { text: "Allow Full Access", optional: true }
 - extendedWaitUntil: { visible: "Save contact", timeout: 60000 }
 - tapOn: "Met at the trade fair.*"
 - inputText: "Wants 40 chairs, send the price list on Monday"
