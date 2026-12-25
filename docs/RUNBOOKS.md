@@ -107,7 +107,7 @@ CI fires on push to `main` when `api/**` changes:
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest` |
+| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest`. The last step of each job prints the image with its digest |
 
 ### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
 
@@ -119,32 +119,33 @@ CI fires on push to `main` when `api/**` changes:
     secretKeyRef: { name: vcard-hmac, key: secret }
 ```
 
-All five services go to the same SHA, `vcard-api` first: `photo-cdn` depends on one of its routes. What older app builds lose is listed under "Release order" above.
+A rollout starts with `vcard-api`: `photo-cdn` depends on one of its routes. A service whose code has not changed keeps its image. What older app builds lose is listed under "Release order" above.
 
 ### Bump backend image SHA in production (manual today)
 
 The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). The back end has its own Flux unit, `vcard`, since 2026-12-24: what is merged to `main` of the private deployment repository, in the folder of the `dynolabs` app, is applied within minutes. To roll a backend change, on a branch of that repository:
 
 ```bash
-# All 5 go to one SHA — they ship from one repo + commit — in two steps.
-SHA=<short-sha-of-the-vcard-main-commit>
-FILES=vcard-api.yaml                                                       # step 1
-# FILES="photo-cdn.yaml pass-signer.yaml linkedin-oauth.yaml web-profile.yaml"  # step 2, once step 1 is ready
-sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/([a-z-]+):[a-z0-9]+|image: ghcr.io/dynolabs-io/vcard/api/\1:${SHA}|" $FILES
+# vcard-api first. The others, those whose code has changed, once it is ready.
+# IMAGE is the last line of the service's job in api-build.yml: name, tag and digest.
+# The tag is for reading, the digest decides: a tag can be written again.
+SERVICE=vcard-api
+IMAGE=ghcr.io/dynolabs-io/vcard/api/${SERVICE}:<short-sha>@sha256:<digest>
+sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/${SERVICE}:.*|image: ${IMAGE}|" ${SERVICE}.yaml
 ```
 
-Commit the files of the step, open a pull request and merge it. Then:
+Commit the file, open a pull request and merge it. Then:
 
 ```bash
 kubectl -n flux-system get kustomization vcard        # Ready, at the merged revision
-# Step 1 is ready when this says "successfully rolled out", which also means that
-# no old vcard-api runs any more. Only then step 2.
+# vcard-api is ready when this says "successfully rolled out", which also means that
+# no old one runs any more. Only then the others.
 kubectl -n dynolabs rollout status deploy/vcard-api --timeout=300s
 ```
 
 **The order matters.** `photo-cdn` announces every upload to `vcard-api`. An older `vcard-api` does not have that route: every upload is refused (405).
 
-After step 2 wait for each of the four with the same `rollout status`: until then an old one may answer. Then run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
+Wait for each of the others with the same `rollout status`: until then an old one may answer. Then run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
 
 **Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 

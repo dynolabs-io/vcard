@@ -10,6 +10,7 @@ on:
 jobs:
   typecheck-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -24,6 +25,7 @@ jobs:
   ios-signing:
     # The signing check runs for real only in a release: prove it here first.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -34,9 +36,10 @@ jobs:
 
   api:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16  # Docker Hub limits pulls without a login
         env:
           POSTGRES_PASSWORD: test
         ports: ['5432:5432']
