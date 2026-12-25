@@ -18,8 +18,8 @@ import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
 import { SymbolView } from 'expo-symbols';
 import {
-  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, openConflicts, signInWithApple, signInWithLinkedIn,
-  sayNotCleared, signOut, subscribe, type AuthState,
+  accountDeleted, deleteAccount, getAuthSnapshot, isAppleSignInAvailable, signInWithApple, signInWithLinkedIn,
+  sayNotCleared, signOut, subscribe, syncState, type AuthState,
 } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 import { config } from '@/lib/config';
@@ -37,7 +37,7 @@ export default function AccountScreen() {
   const router = useRouter();
   const dark = useColorScheme() === 'dark';
   const [state, setState] = useState<AuthState>(getAuthSnapshot());
-  const [toChoose, setToChoose] = useState(0);
+  const [{ toChoose, synced }, setSync] = useState({ toChoose: 0, synced: false });
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -48,7 +48,7 @@ export default function AccountScreen() {
   }, []);
 
   const { signedIn } = state;
-  useFocusEffect(useCallback(() => { if (signedIn) openConflicts().then(setToChoose).catch(() => {}); }, [signedIn]));
+  useFocusEffect(useCallback(() => { if (signedIn && !busy) syncState().then(setSync).catch(() => {}); }, [signedIn, busy]));
 
   const signIn = async (how: typeof signInWithApple, failed: string) => {
     if (busy) return;
@@ -143,7 +143,7 @@ export default function AccountScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.profileName}>{state.user?.name || '(no name)'}</Text>
                 {state.user?.email && <Text style={styles.profileEmail}>{state.user.email}</Text>}
-                {toChoose === 0 && <Text style={styles.profileSync}>Synced</Text>}
+                {synced && !busy && <Text style={styles.profileSync}>Synced</Text>}
               </View>
             </View>
             {toChoose > 0 && (

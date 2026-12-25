@@ -3,7 +3,7 @@
 // we refresh the local cache.
 
 import { api, ApiError, boot } from './api';
-import { accountDeleted, getAuthSnapshot } from './auth';
+import { accountDeleted, attachCards, getAuthSnapshot } from './auth';
 import { getDeviceId } from './device';
 import { mustBeReadable } from './disk';
 import { uploadPhoto } from './photo';
@@ -28,6 +28,9 @@ export async function listCardsRemoteOrLocal(): Promise<{ cards: Card[]; source:
   } catch {
     return { cards: await listLocal(), source: 'local' }; // some may have left the phone since
   }
+  // The sign-in attaches the cards of this phone to the account. Its request may have got lost, or only the answer.
+  const owned = (c: Card) => !!c.userId && !local.some(l => l.id === c.id && !l.userId);
+  if (token && !remote.every(owned)) await attachCards().catch(() => {});
   // A card without a slug never reached the server, or the answer got lost.
   // In the second case the server has its twin: take that, else send the card.
   const refused: string[] = [];

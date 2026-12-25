@@ -542,6 +542,8 @@ async function mergePage() {
 const choose = (screen, id, winner) => nodes(screen()).find(n => n.props.conflict?.local.id === id).props.onChoose(winner);
 const byId = cards => Object.fromEntries(cards.map(c => [c.id, c.name]));
 
+const saysSynced = async () => nodes((await openTab('account'))()).some(n => n.type === 'Text' && text(n) === 'Synced');
+
 for (const how of ['Apple', 'LinkedIn']) {
   test(`sign in with ${how}, a card differs: the page to choose opens, and to leave it changes nothing`, async () => {
     const s = accountCards(CARD);
@@ -573,8 +575,34 @@ for (const how of ['Apple', 'LinkedIn']) {
     await signInButton(tab(), how).onPress();
     assert.equal(env.pushed, undefined);
     assert.deepEqual(p.cards().map(c => [c.id, c.photoUrl]), [['c1', CARD.photoUrl]]);
-    await quiet();
-    assert.ok(nodes(tab()).some(n => n.type === 'Text' && text(n) === 'Synced'));
+    assert.equal(await saysSynced(), true);
+  });
+}
+
+for (const lost of ['the request', 'the answer']) {
+  test(`${lost} that attaches the cards gets lost at the sign-in: the Cards tab makes up for it`, async () => {
+    const card = { ...CARD, userId: undefined };
+    let network = false;
+    const p = await phone({ cards: [card], server: c => {
+      if (c.url.endsWith('/v1/cards/claim')) {
+        if (network || lost === 'the answer') card.userId = 'u1';
+        if (!network) unreachable();
+        return { body: { claimed: ['c1'], userCards: [card] } };
+      }
+      if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: [card] };
+      return accountServer({ online: true })(c);
+    } });
+    const tab = await openTab('account');
+    await signInButton(tab(), 'LinkedIn').onPress();
+    assert.deepEqual([p.signedIn(), await saysSynced(), env.alerts], [true, false, []]);
+
+    network = true;
+    await p.lib('sync').listCardsRemoteOrLocal();
+    assert.deepEqual([card.userId, p.cards().map(c => [c.id, c.userId])], ['u1', [['c1', 'u1']]]);
+    env.calls = [];
+    await p.lib('sync').listCardsRemoteOrLocal();
+    assert.deepEqual(env.calls.filter(c => c.url.endsWith('/claim')), [], 'once is enough');
+    assert.equal(await saysSynced(), true);
   });
 }
 

@@ -208,11 +208,16 @@ async function enter(auth: AuthResponse): Promise<MergeConflict[]> {
   cachedUser = auth.user;
   notify();
 
-  const { userCards } = await api.claim(await getDeviceId(), []);
-  const conflicts = await takeCards(userCards || []);
+  const answer = await api.claim(await getDeviceId()).catch(() => undefined); // the Cards tab asks again
+  const conflicts = await takeCards(answer?.userCards || []);
   try { await pushLocalScans(); } catch {}
   try { await pullServerScans(); } catch {}
   return conflicts;
+}
+
+/** What the sign-in could not finish without a network: attach the cards of this phone to the account. */
+export async function attachCards(): Promise<void> {
+  await takeCards((await api.claim(await getDeviceId())).userCards || []);
 }
 
 /** Bring the cards of the account here. Until the user has chosen, both versions of a conflict are on this phone. */
@@ -240,11 +245,12 @@ export async function findConflicts(): Promise<MergeConflict[]> {
   return takeCards(await inWords(api.listCards()));
 }
 
-/** How many choices are open, as far as this phone knows. */
-export async function openConflicts(): Promise<number> {
+/** As far as this phone knows: how many choices are open, and whether all its cards are in the account. */
+export async function syncState(): Promise<{ toChoose: number; synced: boolean }> {
   const cards = await listLocal();
-  const mine = new Set(cards.filter(c => c.slug && c.userId === cachedUser?.id).map(c => c.slug));
-  return cards.filter(c => mine.has(c.slug)).length - mine.size;
+  const own = cards.filter(c => c.slug && c.userId === cachedUser?.id);
+  const mine = new Set(own.map(c => c.slug));
+  return { toChoose: cards.filter(c => mine.has(c.slug)).length - mine.size, synced: own.length === cards.length };
 }
 
 /** Do what the user has chosen, on the server first. Throws, with words for the user, if the server has not
