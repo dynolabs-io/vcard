@@ -55,7 +55,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 The server goes first, the app is released on purpose:
 
 1. Merge to `main`. `api-build.yml` publishes the five images.
-2. Roll `vcard-api` to that image and wait until it is ready, then the others whose code has changed ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
+2. Roll the services whose code has changed: `vcard-api` first, wait until it is ready, then the others ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
 3. Actions → **iOS TestFlight** → *Run workflow* on `main`.
 
 The new app cannot list its cards on the old server, which wants the device id in the address. App builds of May 2026 lose these things on the new server, until the new build is installed:
@@ -127,8 +127,8 @@ The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). The back
 
 ```bash
 # vcard-api first, the others once it is ready. Only a service whose code has changed
-# moves; in a checkout of this repository, for each service, no line = no change:
-git log --oneline <tag that runs>..<new tag> -- api/shared api/go.work api/services/<service>
+# moves; in a checkout of this repository, for each service, no output = no change:
+git diff --stat <tag that runs> <new tag> -- api/shared api/services/<service>
 
 # IMAGE is what the step "Name of the image" printed: name, tag and digest.
 # The tag is for reading, the digest decides: a tag can be written again.

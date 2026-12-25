@@ -82,7 +82,7 @@ Four corrections to remember before editing any iogrid integration:
 
 ## Build / release discipline
 
-**All builds run in GitHub Actions** — never `eas build` locally. See [`RUNBOOKS.md`](RUNBOOKS.md). The corollary: there is no `:latest` tag; reproducibility is the SHA-pinned manifest in the private deployment repository.
+**All builds run in GitHub Actions** — never `eas build` locally. See [`RUNBOOKS.md`](RUNBOOKS.md). The corollary: there is no `:latest` tag; reproducibility is the manifest that names tag and digest in the private deployment repository.
 
 Don't commit Go build binaries — `.gitignore` excludes `/api/services/*/<svcname>` for each of the 5 services (commit `85d932b` after one accidental 9.5 MB import).
 

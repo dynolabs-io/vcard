@@ -22,7 +22,7 @@
 
 ## Open blockers — before a public launch
 
-As of 2026-12-25. Closed the day before: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, since 2026-12-25 `vcard-api` runs `b829e10`, `pass-signer` `236fca3`, the other three `a5bcc37`, each of them the newest code of that service. `scripts/live_checks.py` passed all 31 checks from outside after that rollout.
+As of 2026-12-25. Closed the day before: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services. Since 2026-12-25 `vcard-api` runs `b829e10`, `pass-signer` `236fca3`, the other three `a5bcc37`, each of them the newest code of that service. `scripts/live_checks.py` passed all 31 checks from outside after that rollout.
 
 | # | What | Who |
 |---|---|---|
