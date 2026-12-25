@@ -12,7 +12,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, AppState, FlatList, Pressable, StyleSheet, Text, View,
+  Alert, AppState, FlatList, Pressable, ScrollView, StyleSheet, Text, View,
   type NativeScrollEvent, type NativeSyntheticEvent, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -100,13 +100,13 @@ export default function CardsScreen() {
       </View>
 
       {cards.length === 0 ? (
-        <View style={styles.empty}>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <Text style={styles.emptyTitle}>No cards yet</Text>
           <Text style={styles.emptyBody}>Create your first card to get a QR you can share at events.</Text>
           <Pressable onPress={() => router.push('/card/new')} style={styles.cta}>
             <Text style={styles.ctaText}>Create card</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       ) : (
         <>
           <FlatList
@@ -154,7 +154,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
   edit: { color: '#0A66C2', fontSize: 17, fontWeight: '500' },
   addBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
   emptyTitle: { fontSize: 22, fontWeight: '600' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#111' },

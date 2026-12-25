@@ -17,7 +17,7 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
-  Alert, FlatList, Pressable, StyleSheet, Text, View,
+  Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
@@ -116,8 +116,8 @@ export default function InboxScreen() {
   if (!signedIn) {
     return (
       <SafeAreaView style={styles.root} edges={['top']}>
-        <View style={styles.header}><Text style={styles.title}>Inbox</Text></View>
-        <View style={styles.empty}>
+        <View style={styles.header}><Text style={styles.title} maxFontSizeMultiplier={1.4}>Inbox</Text></View>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
           <Text style={styles.emptyTitle}>Sign in to see your inbox</Text>
@@ -132,7 +132,7 @@ export default function InboxScreen() {
           >
             <Text style={styles.ctaText}>Sign in</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -146,7 +146,7 @@ export default function InboxScreen() {
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.title}>Inbox</Text>
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Inbox</Text>
         <Pressable
           style={styles.blockedBtn}
           onPress={() => router.push('/blocked')}
@@ -159,14 +159,14 @@ export default function InboxScreen() {
         </Pressable>
       </View>
       {empty ? (
-        <View style={styles.empty}>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
           <Text style={styles.emptyTitle}>No activity yet</Text>
           <Text style={styles.emptyBody}>
             Share your card to see scan stats and callback requests here.
           </Text>
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
           data={shownLeads}
@@ -291,7 +291,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
   blockedBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
   emptyTitle: { fontSize: 22, fontWeight: '600' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },

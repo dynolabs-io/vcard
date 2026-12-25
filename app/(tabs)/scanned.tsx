@@ -4,7 +4,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
-  Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View,
+  Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
@@ -96,7 +96,7 @@ export default function ScannedScreen() {
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.title}>Scanned</Text>
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Scanned</Text>
         <Pressable
           style={styles.scanBtn}
           onPress={() => router.push('/scan')}
@@ -136,7 +136,7 @@ export default function ScannedScreen() {
       )}
 
       {scans.length === 0 ? (
-        <View style={styles.empty}>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="qrcode.viewfinder" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
           <Text style={styles.emptyTitle}>No scanned cards yet</Text>
@@ -147,7 +147,7 @@ export default function ScannedScreen() {
           <Pressable onPress={() => router.push('/scan')} style={styles.cta}>
             <Text style={styles.ctaText}>Scan a card</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
           contentContainerStyle={styles.list}
@@ -201,7 +201,7 @@ const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 20, marginVertical: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: '#F08C00' },
   bannerText: { flex: 1, color: '#fff', fontSize: 13, fontWeight: '500' },
   bannerCta: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
   emptyTitle: { fontSize: 22, fontWeight: '600' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },

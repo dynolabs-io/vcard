@@ -100,7 +100,7 @@ export default function AccountScreen() {
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.title}>Account</Text>
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Account</Text>
 
         {!state.signedIn ? (
           <View style={styles.section}>
