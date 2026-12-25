@@ -120,7 +120,7 @@ export default function InboxScreen() {
         <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.emptyTitle}>Sign in to see your inbox</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>Sign in to see your inbox</Text>
           <Text style={styles.emptyBody}>
             Once signed in you can see how often your card was opened, who
             scanned it and shared their name with you, and any callback
@@ -162,7 +162,7 @@ export default function InboxScreen() {
         <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.emptyTitle}>No activity yet</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>No activity yet</Text>
           <Text style={styles.emptyBody}>
             Share your card to see scan stats and callback requests here.
           </Text>
@@ -292,7 +292,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
   blockedBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
-  emptyTitle: { fontSize: 22, fontWeight: '600' },
+  emptyTitle: { fontSize: 22, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },

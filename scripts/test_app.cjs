@@ -1406,12 +1406,26 @@ for (const page of ['save', '[id]']) {
     screen();
     await quiet();
     const field = () => nodes(screen()).find(n => n.type === 'TextInput' && n.props.placeholder === '+ Add tag').props;
-    field().onChangeText('first');
-    field().onSubmitEditing();
+    for (const _ of [1, 2]) {
+      field().onChangeText('first');
+      field().onSubmitEditing();
+    }
     field().onChangeText(' trade fair ');
     await button(screen(), 'Save').onPress();
     const saved = (await p.lib('scans').listScans()).find(s => (page === 'save' ? s.targetSlug === 'abc' : s.id === 's2'));
     assert.deepEqual(saved.tags.slice(-2), ['first', 'trade fair']);
+    assert.equal(saved.tags.filter(t => t === 'first').length, 1);
+  });
+}
+
+for (const [tab, title, signedIn] of [
+  ['index', 'No cards yet', false], ['scanned', 'No scanned cards yet', false], ['inbox', 'Sign in to see your inbox', false], ['inbox', 'No activity yet', true],
+]) {
+  test(`"${title}": the page can be scrolled, for very large text`, async () => {
+    await phone({ signedIn, server: refuses(500) });
+    const screen = await openTab(tab);
+    const page = nodes(screen()).find(n => n.type === 'ScrollView' && n.props.contentContainerStyle?.flexGrow === 1);
+    assert.ok(text(page).includes(title));
   });
 }
 

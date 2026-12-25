@@ -139,7 +139,7 @@ export default function ScannedScreen() {
         <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="qrcode.viewfinder" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.emptyTitle}>No scanned cards yet</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>No scanned cards yet</Text>
           <Text style={styles.emptyBody}>
             Tap the scan icon to capture a Dynolabs QR. Notes, tags,
             location and event are saved automatically.
@@ -202,7 +202,7 @@ const styles = StyleSheet.create({
   bannerText: { flex: 1, color: '#fff', fontSize: 13, fontWeight: '500' },
   bannerCta: { color: '#fff', fontSize: 13, fontWeight: '700' },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
-  emptyTitle: { fontSize: 22, fontWeight: '600' },
+  emptyTitle: { fontSize: 22, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },

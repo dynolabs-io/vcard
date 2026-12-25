@@ -101,7 +101,7 @@ export default function CardsScreen() {
 
       {cards.length === 0 ? (
         <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
-          <Text style={styles.emptyTitle}>No cards yet</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>No cards yet</Text>
           <Text style={styles.emptyBody}>Create your first card to get a QR you can share at events.</Text>
           <Pressable onPress={() => router.push('/card/new')} style={styles.cta}>
             <Text style={styles.ctaText}>Create card</Text>
@@ -155,7 +155,7 @@ const styles = StyleSheet.create({
   edit: { color: '#0A66C2', fontSize: 17, fontWeight: '500' },
   addBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
-  emptyTitle: { fontSize: 22, fontWeight: '600' },
+  emptyTitle: { fontSize: 22, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#111' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },
