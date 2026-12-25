@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16  # Docker Hub limits pulls without a login
+        image: postgres:16
         env:
           POSTGRES_PASSWORD: test
         ports: ['5432:5432']

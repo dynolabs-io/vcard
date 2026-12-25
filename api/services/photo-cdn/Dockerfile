@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM public.ecr.aws/docker/library/golang:1.25-alpine AS builder
+FROM golang:1.25-alpine AS builder
 WORKDIR /src
 COPY shared/ ./shared/
 COPY services/photo-cdn/ ./services/photo-cdn/
