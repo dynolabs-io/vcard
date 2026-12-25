@@ -1,10 +1,11 @@
 // Inbox tab — who has interacted with YOUR cards.
 //
-// Three sections:
-//   • Reach       — totalScans, last7Days, last30Days, uniqueUsers
-//   • Connections — people who scanned a card and chose "Reveal me"
-//   • Leads       — people who used the "request callback" form on
-//                   your public web profile dynolabs.io/c/<slug>
+// Four sections:
+//   • Scans               — totalScans, last7Days, last30Days, uniqueUsers
+//   • Views and downloads — how often the page, the contact file and the pass were asked for
+//   • Connections         — people who scanned a card and chose "Reveal me"
+//   • Callback requests   — the leads: people who used the form "Want them to call
+//                           you back?" on your public web profile dynolabs.io/c/<slug>
 //
 // Every connection and lead has a "..." button: block, delete, report. One that may
 // be offensive is covered, with a "Show" button.
@@ -174,7 +175,7 @@ export default function InboxScreen() {
           ListHeaderComponent={
             summary ? (
               <View style={styles.reach}>
-                <Text style={styles.sectionTitle}>REACH</Text>
+                <Text style={styles.sectionTitle}>SCANS</Text>
                 <View style={styles.reachGrid}>
                   <Stat label="Total scans" value={summary.totalScans} />
                   <Stat label="Last 7 days" value={summary.last7Days} />
@@ -183,7 +184,7 @@ export default function InboxScreen() {
                 </View>
                 {reach && (
                   <>
-                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LAST 30 DAYS</Text>
+                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>VIEWS AND DOWNLOADS, LAST 30 DAYS</Text>
                     <View style={styles.reachGrid}>
                       <Stat label="Profile views" value={reach.profile} />
                       <Stat label="Contact downloads" value={reach.vcf} />
@@ -211,7 +212,7 @@ export default function InboxScreen() {
                     ))}
                   </>
                 )}
-                <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LEADS</Text>
+                <Text style={[styles.sectionTitle, { marginTop: 16 }]}>CALLBACK REQUESTS</Text>
                 {shownLeads.length === 0 && (
                   <Text style={styles.smallHint}>
                     No callback requests yet. Share the link of your card: whoever

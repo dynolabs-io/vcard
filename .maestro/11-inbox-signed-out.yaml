@@ -11,7 +11,7 @@ appId: io.dynolabs.vcard
 #   - The empty-state title "Sign in to see your inbox" is present
 #   - The "Sign in" CTA Pressable is visible
 #
-# Signed-in coverage would assert the "LAST 30 DAYS"
+# Signed-in coverage would assert the "VIEWS AND DOWNLOADS, LAST 30 DAYS"
 # sub-section with Profile/Contact/Wallet tiles, but signed-in flows
 # need an iOS Simulator with a SIWA test account (deferred wave).
 #
