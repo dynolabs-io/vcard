@@ -131,11 +131,12 @@ appId: io.dynolabs.vcard
 - extendedWaitUntil: { visible: "Save contact", timeout: 60000 }
 - tapOn: "Met at the trade fair.*"
 - inputText: "Wants 40 chairs, send the price list on Monday"
+# Puts the keyboard away: on a small iPhone the field of the tags is under it.
+- tapOn: "Ben Example"
+- waitForAnimationToEnd
 - tapOn: "+ Add tag"
 - inputText: "trade fair"
 - pressKey: Enter
-# Puts the keyboard away.
-- tapOn: "Ben Example"
 # The place comes from Apple over the network: only for the picture.
 - assertVisible: { text: ".*London.*", optional: true }
 - waitForAnimationToEnd
