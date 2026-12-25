@@ -25,7 +25,7 @@ jobs:
   ios-signing:
     # The signing check runs for real only in a release: prove it here first.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

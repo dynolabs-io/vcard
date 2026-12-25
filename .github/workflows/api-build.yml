@@ -56,4 +56,6 @@ jobs:
 
       # A tag can be written again, a digest cannot: this line goes into the manifest.
       - name: Name of the image
-        run: echo "ghcr.io/dynolabs-io/vcard/api/${{ matrix.service }}:${{ steps.sha.outputs.short }}@${{ steps.build.outputs.digest }}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "ghcr.io/dynolabs-io/vcard/api/${{ matrix.service }}:${{ steps.sha.outputs.short }}@${DIGEST:?no digest}"

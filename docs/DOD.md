@@ -25,7 +25,7 @@ Auto-close on merge is the enemy. PR bodies default to `Refs #N`. Exception: pur
 A backend change is DONE when **all** of the following hold:
 
 1. `api-build-and-push` workflow green on the merged SHA — matrix builds all 5 services, pushes `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (no `:latest`).
-2. The `<svc>.yaml` in the private deployment repository is bumped to that SHA in a SEPARATE PR (mixed concerns banned per [`PRINCIPLES.md`](PRINCIPLES.md) "Don't mix concerns").
+2. The `<svc>.yaml` in the private deployment repository is bumped to that image, tag and digest, in a SEPARATE PR (mixed concerns banned per [`PRINCIPLES.md`](PRINCIPLES.md) "Don't mix concerns").
 3. Flux reconciles cleanly: `kubectl -n flux-system get kustomization apps` is `Ready=True` AND the deploy(s) rolled (`kubectl -n dynolabs rollout status deploy/<svc>`).
 4. Endpoint smoke from inside the cluster returns the expected HTTP code (e.g. `POST /v1/enrich/linkedin` → 401 without auth, 200 with auth).
 5. The next mobile build that consumes this change reaches DoD per Flavor A.

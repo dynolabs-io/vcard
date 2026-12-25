@@ -14,7 +14,7 @@
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
 | Photo CDN | `photo-cdn` over the SeaweedFS bucket `vcard-photos` | Running again since 2026-12-24. It was down since 2026-10-22, because the image of the old store (MinIO) was withdrawn. All 14 photos of the old store were copied and compared |
 | Public web profile | `web-profile` (SSR) at `dynolabs.io/c/<slug>` | Shipped |
-| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped. `/v1/reports` and deleting a call-back request run on the server since 2026-12-25; Block, Delete and Report in the app are in the code, not yet in a build. The mark for offensive entries, which the app covers until "Show", is in the code since 2026-12-25 |
+| Inbox (scans + reveal + blocks) | `vcard-api /v1/scans*`, `/v1/leads*` | Shipped. `/v1/reports` and deleting a call-back request run on the server since 2026-12-25; Block, Delete and Report in the app are in the code, not yet in a build. The server marks offensive entries since 2026-12-25; the app that covers them until "Show" is in the code, not yet in a build |
 | Wallet web-service for push-updates | `vcard-api /v1/wallet/*` | Shipped (relies on pass-signer .p12) |
 | iOS CI | `.github/workflows/ios.yml` — `simulator` (Maestro gate, no Apple secret) on push to main; `release` (signing, TestFlight, Founders group) by hand | The same walk also runs on a Mac of ioGrid (`ios-simulator-iogrid.yml`, by hand), green on `0e8b545` (2026-12-24). `release` has not run since the split. The last build that reached TestFlight is of 2026-05-23. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order" |
 | Operator smoke probe — `make smoke-proxy` proves iogrid proxy is in the egress path | `api/services/vcard-api/cmd/smoke-proxy/main.go` + `api/Makefile` | Shipped at `a38edd6` (PR #3, 2026-05-22). See [`RUNBOOKS.md`](RUNBOOKS.md) "Verify the iogrid proxy is actually in the egress path" |
@@ -22,7 +22,7 @@
 
 ## Open blockers — before a public launch
 
-As of 2026-12-25. Closed the day before: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, Since 2026-12-25 `vcard-api` and `pass-signer` run `236fca3`, the other three `a5bcc37`, which is the same code for them. `scripts/live_checks.py` passed all 31 checks from outside after that rollout.
+As of 2026-12-25. Closed the day before: Apple answers the team's API calls again (it refused them on 2026-12-23 because of an open agreement), the photo store is replaced, the database has a nightly dump, only the ingress and the own Pods reach the services, since 2026-12-25 `vcard-api` runs `b829e10`, `pass-signer` `236fca3`, the other three `a5bcc37`, each of them the newest code of that service. `scripts/live_checks.py` passed all 31 checks from outside after that rollout.
 
 | # | What | Who |
 |---|---|---|

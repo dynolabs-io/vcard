@@ -55,7 +55,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 The server goes first, the app is released on purpose:
 
 1. Merge to `main`. `api-build.yml` publishes the five images.
-2. Roll `vcard-api` to that SHA and wait until it is ready, then the other four ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
+2. Roll `vcard-api` to that image and wait until it is ready, then the others whose code has changed ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
 3. Actions → **iOS TestFlight** → *Run workflow* on `main`.
 
 The new app cannot list its cards on the old server, which wants the device id in the address. App builds of May 2026 lose these things on the new server, until the new build is installed:
@@ -107,7 +107,7 @@ CI fires on push to `main` when `api/**` changes:
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest`. The last step of each job prints the image with its digest |
+| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest`. The step *Name of the image* of each job prints it with its digest |
 
 ### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
 
@@ -126,11 +126,14 @@ A rollout starts with `vcard-api`: `photo-cdn` depends on one of its routes. A s
 The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). The back end has its own Flux unit, `vcard`, since 2026-12-24: what is merged to `main` of the private deployment repository, in the folder of the `dynolabs` app, is applied within minutes. To roll a backend change, on a branch of that repository:
 
 ```bash
-# vcard-api first. The others, those whose code has changed, once it is ready.
-# IMAGE is the last line of the service's job in api-build.yml: name, tag and digest.
+# vcard-api first, the others once it is ready. Only a service whose code has changed
+# moves; in a checkout of this repository, for each service, no line = no change:
+git log --oneline <tag that runs>..<new tag> -- api/shared api/go.work api/services/<service>
+
+# IMAGE is what the step "Name of the image" printed: name, tag and digest.
 # The tag is for reading, the digest decides: a tag can be written again.
-SERVICE=vcard-api
-IMAGE=ghcr.io/dynolabs-io/vcard/api/${SERVICE}:<short-sha>@sha256:<digest>
+IMAGE=ghcr.io/dynolabs-io/vcard/api/vcard-api:<short-sha>@sha256:<digest>
+SERVICE=${IMAGE%%:*}; SERVICE=${SERVICE##*/}
 sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/${SERVICE}:.*|image: ${IMAGE}|" ${SERVICE}.yaml
 ```
 
@@ -149,14 +152,14 @@ Wait for each of the others with the same `rollout status`: until then an old on
 
 **Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 
-**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo, in the order below. Never delete the unit while it is active: it removes what it applied.
+**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo **only the services that this release changed**, in the order below: `rollout undo` puts a service on the version before its own last change, also when that was an older release. Never delete the unit while it is active: it removes what it applied.
 
 ```bash
 kubectl -n flux-system patch kustomization vcard --type merge -p '{"spec":{"suspend":true}}'
 kubectl -n dynolabs rollout undo deploy/<service>
 ```
 
-**Going back: never `vcard-api` alone.** Take `photo-cdn` back first and wait until it is ready, then `vcard-api`. Two things go wrong otherwise:
+**Going back past a change of `photo-cdn`: never `vcard-api` alone.** When the release changed both, take `photo-cdn` back first and wait until it is ready, then `vcard-api`. Two things go wrong otherwise:
 
 - The newer `photo-cdn` is refused every upload, as above.
 - Each upload leaves a row in `photo_deletions` that comes due an hour later. The newer `vcard-api` then looks at the card and keeps a picture that is shown. An older one does not look: together with the newer `photo-cdn` it removes the picture, for good. The older `photo-cdn` refuses such a request (400), so with that one in place nothing is lost.
