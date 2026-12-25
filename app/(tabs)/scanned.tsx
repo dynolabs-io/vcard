@@ -94,7 +94,7 @@ export default function ScannedScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
         <Text style={styles.title}>Scanned</Text>
         <Pressable

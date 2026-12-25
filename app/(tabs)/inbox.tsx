@@ -114,7 +114,7 @@ export default function InboxScreen() {
 
   if (!signedIn) {
     return (
-      <SafeAreaView style={styles.root}>
+      <SafeAreaView style={styles.root} edges={['top']}>
         <View style={styles.header}><Text style={styles.title}>Inbox</Text></View>
         <View style={styles.empty}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
@@ -143,7 +143,7 @@ export default function InboxScreen() {
   const empty = !summary || (summary.totalScans === 0 && opened === 0 && shownLeads.length === 0 && shownConnections.length === 0);
 
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
         <Text style={styles.title}>Inbox</Text>
         <Pressable

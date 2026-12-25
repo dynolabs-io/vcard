@@ -69,8 +69,9 @@ export default function CardsScreen() {
   const setMode = (cardId: string) => (m: 'offline' | 'online') =>
     setQrModeByCard(prev => ({ ...prev, [cardId]: m }));
 
+  // Only the top: the page ends at the tab bar, and the bar itself keeps the lower edge of the iPhone free.
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
         {/* Larger, the title pushes Edit and + off the screen. */}
         <Text style={styles.title} maxFontSizeMultiplier={1.4}>Your cards</Text>

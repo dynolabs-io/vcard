@@ -236,7 +236,7 @@ const answer = async label => { await env.alerts.at(-1).buttons.find(b => b.text
 
 /** The card on the Cards tab of a large iPhone. */
 const cardView = (card, onSend) => mount(() => require(path.join(ROOT, 'components/CardView.tsx'))
-  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 440, pageHeight: 712, onSend }))();
+  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 440, pageHeight: 746, onSend }))();
 
 /** Opens the edit screen of a card the way the router does. */
 async function edit(id) {
@@ -1063,31 +1063,42 @@ function cardOn(width, height, { logo = false, who = 108, mode = 53.4 } = {}) {
   const parts = surface.props.children.filter(Boolean), pad = page.props.contentContainerStyle, s = styleOf(surface);
   return {
     page, qr: all.find(n => n.type === 'QRCode').props.size, photo: styleOf(all.find(n => n.props.source?.uri === CARD.photoUrl)).height,
+    up: -6 - styleOf(parts[1]).marginTop,
     needs: pad.paddingTop + s.paddingTop + parts.reduce((sum, n) => sum + high(n), s.gap * (parts.length - 1)) + s.paddingBottom + pad.paddingBottom,
   };
 }
 
 // The space for a card between the header and the tabs. The row of dots under two or more cards takes 30.
-for (const [phoneName, width, height, most, least] of [
-  ['SE', 375, 533, 221, 187],
-  ['13 mini', 375, 580, 240, 234],
-  ['16', 393, 611, 240, 240],
-  ['16e', 390, 615, 240, 240],
-  ['16 Pro', 402, 630, 240, 240],
-  ['16 Plus', 430, 691, 240, 240],
-  ['16 Pro Max', 440, 712, 240, 240],
+// Then: the QR code, the photo and how far the photo moved up, for one card and for several with a logo.
+for (const [phoneName, width, height, one, several] of [
+  ['SE', 375, 533, [221, 64, 44], [187, 64, 44]],
+  ['13 mini', 375, 614, [240, 112, 30], [240, 92, 44]],
+  ['16', 393, 645, [240, 112, 0], [240, 112, 33]],
+  ['16e', 390, 649, [240, 112, 0], [240, 112, 29]],
+  ['16 Pro', 402, 664, [240, 112, 0], [240, 112, 14]],
+  ['16 Plus', 430, 725, [240, 112, 0], [240, 112, 0]],
+  ['16 Pro Max', 440, 746, [240, 112, 0], [240, 112, 0]],
 ]) {
-  test(`iPhone ${phoneName}: the whole card is on the page, with a QR code of ${most} down to ${least}`, () => {
-    const qr = [];
+  test(`iPhone ${phoneName}: the whole card is on the page, with a QR code of ${one[0]} down to ${several[0]}`, () => {
+    const sizes = [];
     for (const dots of [0, 30]) {
       for (const logo of [false, true]) {
         const card = cardOn(width, height - dots, { logo });
         assert.ok(card.needs <= height - dots, `${card.needs} on ${height - dots}, logo: ${logo}`);
-        if (width >= 430) assert.deepEqual([card.photo, card.needs], [112, logo ? 647.4 : 643.4]);
-        qr.push(card.qr);
+        sizes.push([card.qr, card.photo, card.up]);
       }
     }
-    assert.deepEqual([qr[0], qr[3]], [most, least]);
+    assert.deepEqual([sizes[0], sizes[3]], [one, several]);
+  });
+}
+
+for (const tab of ['index', 'scanned', 'inbox', 'account']) {
+  test(`tab ${tab}: no empty strip above the tab bar, signed in or not`, async () => {
+    for (const signedIn of [false, true]) {
+      await phone({ signedIn, server: unreachable });
+      const page = (await openTab(tab))();
+      assert.deepEqual([page.type, page.props.edges], ['SafeAreaView', ['top']]);
+    }
   });
 }
 
