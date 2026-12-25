@@ -355,7 +355,8 @@ async function askForDeletion(): Promise<void> {
   await attachCards(false).catch(async e => {
     if (e instanceof ApiError && e.status === 401) return; // the deletion hears the same, and knows what it means
     await holdBack().catch(() => {});
-    throw new NotAttachedError(String(e));
+    // An earlier try may have worked, and what cannot be read has its own text.
+    throw deletionOpen || e instanceof UnreadableError ? e : new NotAttachedError(String(e));
   });
   // Stored before the request: the app may be closed before the answer.
   await SecureStore.setItemAsync(DELETION_KEY, '1').catch(() => {});

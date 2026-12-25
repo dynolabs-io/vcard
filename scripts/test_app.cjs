@@ -675,7 +675,7 @@ test('the account is deleted while a card is not in it yet: the card is attached
   assert.deepEqual(s.p.cards(), []);
 });
 
-/** Taps "Delete account" and confirms. Afterwards the button can be used again. */
+/** Taps "Delete account" and confirms. */
 async function deleteOnTab() {
   const tab = await openTab('account');
   button(tab(), 'Delete account').onPress();
@@ -712,11 +712,31 @@ for (const [what, taps, title, left] of [
 }
 
 test('two versions of a card are on the phone: the server is not asked to attach one, and the account can be deleted', async () => {
-  const p = await phone({ signedIn: true, cards: [CARD, HERE], server: c => (c.method === 'DELETE' ? { status: 204 } : { status: 500 }) });
+  const p = await phone({ signedIn: true, cards: [CARD, HERE], server: c => (c.method === 'DELETE' ? { status: 204 } : c.method === 'GET' ? { body: [CARD] } : { status: 500 }) });
   await p.lib('sync').listCardsRemoteOrLocal();
   await quiet();
   await p.lib('auth').deleteAccount();
   assert.deepEqual([p.calls('POST'), p.calls('DELETE').length, p.cards()], [[], 1, []]);
+});
+
+test('the account may be deleted already, and a card cannot be attached: the user does not read that it is not deleted', async () => {
+  let network = true;
+  const p = await phone({ signedIn: true, cards: [CARD, { ...CARD, id: 'c3', slug: 'eve', userId: undefined }], server: c => {
+    if (!network || c.method === 'DELETE') { network = false; unreachable(); }
+    return { body: { claimed: [], userCards: [] } };
+  } });
+  await deleteOnTab();
+  await deleteOnTab();
+  assert.deepEqual([p.calls('DELETE').length, env.alerts.at(-1).title], [1, 'Deletion not confirmed']);
+});
+
+test('the cards cannot be read while one is attached before the deletion: the user reads what helps', async () => {
+  const s = await notAttached(() => { env.unreadable = ['cards.v1']; });
+  s.claim();
+  await deleteOnTab();
+  const { title, text: words } = env.alerts.at(-1);
+  assert.deepEqual([s.p.calls('DELETE'), title], [[], 'Account not deleted']);
+  assert.match(words, /could not read.*open it again/);
 });
 
 for (const [what, cards] of [
