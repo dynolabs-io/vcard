@@ -242,7 +242,7 @@ export default function ScanSaveScreen() {
 
           {(placeName || eventName) ? (
             <View style={styles.section}>
-              <Text style={styles.label}>AUTO-CAPTURED</Text>
+              <Text style={styles.label}>WHEN AND WHERE</Text>
               {placeName ? (
                 <View style={styles.captureRow}>
                   <SymbolView name="mappin.circle.fill" tintColor="#0A66C2"

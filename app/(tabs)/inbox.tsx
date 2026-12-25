@@ -183,11 +183,11 @@ export default function InboxScreen() {
                 </View>
                 {reach && (
                   <>
-                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>BY INTENT (last 30 days)</Text>
+                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LAST 30 DAYS</Text>
                     <View style={styles.reachGrid}>
                       <Stat label="Profile views" value={reach.profile} />
-                      <Stat label="Contact saves" value={reach.vcf} />
-                      <Stat label="Wallet adopts" value={reach.pkpass} />
+                      <Stat label="Contact downloads" value={reach.vcf} />
+                      <Stat label="Wallet downloads" value={reach.pkpass} />
                     </View>
                   </>
                 )}
@@ -256,7 +256,8 @@ export default function InboxScreen() {
   );
 }
 
-/** How often the cards on this phone were opened, saved and added to Wallet. A
+/** How often the page, the contact file and the Wallet pass of the cards on this phone
+ *  were asked for. Nobody knows who kept them: "saved" or "added" would not be true. A
  *  card the server gives no numbers for (another owner, no connection) is left out. */
 async function reachOfAllCards(): Promise<ReachStats['totals']> {
   const slugs = (await listCards()).flatMap(c => c.slug ?? []);

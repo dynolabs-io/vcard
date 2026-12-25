@@ -144,8 +144,8 @@ export type InboxSummary = {
 // ReachStats is the per-card analytics aggregation from vcard-api's
 // /v1/inbox/reach endpoint (TBD-V08). Three intent levels stay separate:
 //   profile = page view (low intent)
-//   vcf     = recipient saved your contact (medium intent)
-//   pkpass  = recipient added the pass to Apple Wallet (highest intent)
+//   vcf     = contact file asked for, by the online QR code or "Save to Contacts" (medium intent)
+//   pkpass  = Wallet pass asked for, also by the owner and by Wallet to update it (highest intent)
 export type ReachStats = {
   slug: string;
   totals: { profile: number; vcf: number; pkpass: number };
