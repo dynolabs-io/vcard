@@ -1,10 +1,11 @@
 // Inbox tab — who has interacted with YOUR cards.
 //
-// Three sections:
-//   • Reach       — totalScans, last7Days, last30Days, uniqueUsers
-//   • Connections — people who scanned a card and chose "Reveal me"
-//   • Leads       — people who used the "request callback" form on
-//                   your public web profile dynolabs.io/c/<slug>
+// Four sections:
+//   • Scans               — totalScans, last7Days, last30Days, uniqueUsers
+//   • Views and downloads — how often the page, the contact file and the pass were asked for
+//   • Connections         — people who scanned a card and chose "Reveal me"
+//   • Callback requests   — the leads: people who used the form "Want them to call
+//                           you back?" on your public web profile dynolabs.io/c/<slug>
 //
 // Every connection and lead has a "..." button: block, delete, report. One that may
 // be offensive is covered, with a "Show" button.
@@ -16,7 +17,7 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
-  Alert, FlatList, Pressable, StyleSheet, Text, View,
+  Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
@@ -114,12 +115,12 @@ export default function InboxScreen() {
 
   if (!signedIn) {
     return (
-      <SafeAreaView style={styles.root}>
-        <View style={styles.header}><Text style={styles.title}>Inbox</Text></View>
-        <View style={styles.empty}>
+      <SafeAreaView style={styles.root} edges={['top']}>
+        <View style={styles.header}><Text style={styles.title} maxFontSizeMultiplier={1.4}>Inbox</Text></View>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.emptyTitle}>Sign in to see your inbox</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>Sign in to see your inbox</Text>
           <Text style={styles.emptyBody}>
             Once signed in you can see how often your card was opened, who
             scanned it and shared their name with you, and any callback
@@ -131,7 +132,7 @@ export default function InboxScreen() {
           >
             <Text style={styles.ctaText}>Sign in</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -143,9 +144,9 @@ export default function InboxScreen() {
   const empty = !summary || (summary.totalScans === 0 && opened === 0 && shownLeads.length === 0 && shownConnections.length === 0);
 
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.title}>Inbox</Text>
+        <Text style={styles.title} maxFontSizeMultiplier={1.4}>Inbox</Text>
         <Pressable
           style={styles.blockedBtn}
           onPress={() => router.push('/blocked')}
@@ -158,14 +159,14 @@ export default function InboxScreen() {
         </Pressable>
       </View>
       {empty ? (
-        <View style={styles.empty}>
+        <ScrollView contentContainerStyle={styles.empty} alwaysBounceVertical={false}>
           <SymbolView name="tray.fill" tintColor="rgba(60,60,67,0.3)"
             resizeMode="scaleAspectFit" style={{ width: 64, height: 64 }} />
-          <Text style={styles.emptyTitle}>No activity yet</Text>
+          <Text style={styles.emptyTitle} maxFontSizeMultiplier={2}>No activity yet</Text>
           <Text style={styles.emptyBody}>
             Share your card to see scan stats and callback requests here.
           </Text>
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
           data={shownLeads}
@@ -174,7 +175,7 @@ export default function InboxScreen() {
           ListHeaderComponent={
             summary ? (
               <View style={styles.reach}>
-                <Text style={styles.sectionTitle}>REACH</Text>
+                <Text style={styles.sectionTitle}>SCANS WITH THIS APP</Text>
                 <View style={styles.reachGrid}>
                   <Stat label="Total scans" value={summary.totalScans} />
                   <Stat label="Last 7 days" value={summary.last7Days} />
@@ -183,11 +184,11 @@ export default function InboxScreen() {
                 </View>
                 {reach && (
                   <>
-                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>BY INTENT (last 30 days)</Text>
+                    <Text style={[styles.sectionTitle, { marginTop: 16 }]}>VIEWS AND DOWNLOADS, LAST 30 DAYS</Text>
                     <View style={styles.reachGrid}>
                       <Stat label="Profile views" value={reach.profile} />
-                      <Stat label="Contact saves" value={reach.vcf} />
-                      <Stat label="Wallet adopts" value={reach.pkpass} />
+                      <Stat label="Contact downloads" value={reach.vcf} />
+                      <Stat label="Wallet downloads" value={reach.pkpass} />
                     </View>
                   </>
                 )}
@@ -211,11 +212,11 @@ export default function InboxScreen() {
                     ))}
                   </>
                 )}
-                <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LEADS</Text>
+                <Text style={[styles.sectionTitle, { marginTop: 16 }]}>CALLBACK REQUESTS</Text>
                 {shownLeads.length === 0 && (
                   <Text style={styles.smallHint}>
-                    No callback requests yet. Share your dynolabs.io/c/{'<slug>'}
-                    link — visitors can use the {'"request callback"'} form there.
+                    No callback requests yet. Share the link of your card: whoever
+                    opens it can ask you to call them back.
                   </Text>
                 )}
               </View>
@@ -256,7 +257,8 @@ export default function InboxScreen() {
   );
 }
 
-/** How often the cards on this phone were opened, saved and added to Wallet. A
+/** How often the page, the contact file and the Wallet pass of the cards on this phone
+ *  were asked for. Nobody knows who kept them: "saved" or "added" would not be true. A
  *  card the server gives no numbers for (another owner, no connection) is left out. */
 async function reachOfAllCards(): Promise<ReachStats['totals']> {
   const slugs = (await listCards()).flatMap(c => c.slug ?? []);
@@ -289,8 +291,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   title: { fontSize: 34, fontWeight: '700', letterSpacing: -0.5 },
   blockedBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(127,127,127,0.12)', alignItems: 'center', justifyContent: 'center' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
-  emptyTitle: { fontSize: 22, fontWeight: '600' },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 40, gap: 12 },
+  emptyTitle: { fontSize: 22, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 15, textAlign: 'center', opacity: 0.7, lineHeight: 22 },
   cta: { marginTop: 16, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: '#0A66C2' },
   ctaText: { color: '#fff', fontSize: 16, fontWeight: '600' },

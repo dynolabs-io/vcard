@@ -57,10 +57,11 @@ const forget = written => {
 };
 const place = permission('place', 'mayLocate'), calendar = permission('calendar', 'mayRead');
 /** An event in the calendar of the phone, `from` and `to` in minutes from now. */
-const event = (title, from, to) => {
+const event = (title, from, to, calendarId = 'own') => {
   const [startDate, endDate] = [from, to].map(m => new Date(Date.now() + m * 60_000).toISOString());
-  return { title, startDate, endDate };
+  return { title, startDate, endDate, calendarId, allDay: false };
 };
+const wholeDay = (title, calendarId) => ({ ...event(title, -600, 800, calendarId), allDay: true });
 const stubs = {
   react: {
     useState: init => hook(() => (typeof init === 'function' ? init() : init)),
@@ -106,11 +107,15 @@ const stubs = {
     getCurrentPositionAsync: async () => ({ coords: { latitude: 1, longitude: 2 } }), reverseGeocodeAsync: async () => [{ city: 'London' }],
   },
   'expo-calendar': {
-    EntityTypes: {}, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
-    getCalendarsAsync: async () => [{ id: 'cal' }],
-    // As iOS: all that touch the time asked for.
-    getEventsAsync: async (_, from, to) => (env.events ?? [event('Fair', -60, 60)])
-      .filter(e => new Date(e.startDate) < to && new Date(e.endDate) > from),
+    EntityTypes: {}, CalendarType: { SUBSCRIBED: 'subscribed', BIRTHDAYS: 'birthdays' }, getCalendarPermissionsAsync: calendar.get, requestCalendarPermissionsAsync: calendar.request,
+    getCalendarsAsync: async () => [
+      { id: 'own', type: 'caldav', allowsModifications: true }, { id: 'holidays', type: 'subscribed', allowsModifications: false },
+      { id: 'holidays of the account', type: 'caldav', allowsModifications: false }, { id: 'birthdays', type: 'birthdays', allowsModifications: false },
+    ],
+    // As iOS: all of these calendars that touch the time asked for, the earliest start first.
+    getEventsAsync: async (ids, from, to) => (env.events ?? [event('Fair', -60, 60)])
+      .filter(e => ids.includes(e.calendarId) && new Date(e.startDate) < to && new Date(e.endDate) > from)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate)),
   },
   'expo-contacts': {
     Fields: {}, ContactTypes: { Person: 'person' },
@@ -229,9 +234,9 @@ const appleButton = tree => nodes(tree).find(n => n.type === 'AppleButton')?.pro
 const signInButton = (tree, how) => (how === 'Apple' ? appleButton(tree) : button(tree, `Continue with ${how}`));
 const answer = async label => { await env.alerts.at(-1).buttons.find(b => b.text === label).onPress(); };
 
-/** The card on the Cards tab. */
+/** The card on the Cards tab of a large iPhone. */
 const cardView = (card, onSend) => mount(() => require(path.join(ROOT, 'components/CardView.tsx'))
-  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 390, onSend }))();
+  .CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: 440, pageHeight: 746, onSend }))();
 
 /** Opens the edit screen of a card the way the router does. */
 async function edit(id) {
@@ -542,6 +547,8 @@ async function mergePage() {
 const choose = (screen, id, winner) => nodes(screen()).find(n => n.props.conflict?.local.id === id).props.onChoose(winner);
 const byId = cards => Object.fromEntries(cards.map(c => [c.id, c.name]));
 
+const saysSynced = async () => nodes((await openTab('account'))()).some(n => n.type === 'Text' && text(n) === 'Synced');
+
 for (const how of ['Apple', 'LinkedIn']) {
   test(`sign in with ${how}, a card differs: the page to choose opens, and to leave it changes nothing`, async () => {
     const s = accountCards(CARD);
@@ -573,10 +580,186 @@ for (const how of ['Apple', 'LinkedIn']) {
     await signInButton(tab(), how).onPress();
     assert.equal(env.pushed, undefined);
     assert.deepEqual(p.cards().map(c => [c.id, c.photoUrl]), [['c1', CARD.photoUrl]]);
-    await quiet();
-    assert.ok(nodes(tab()).some(n => n.type === 'Text' && text(n) === 'Synced'));
+    assert.equal(await saysSynced(), true);
   });
 }
+
+for (const lost of ['the request', 'the answer']) {
+  test(`${lost} that attaches the cards gets lost at the sign-in: the Cards tab makes up for it`, async () => {
+    const card = { ...CARD, userId: undefined };
+    let network = false;
+    const p = await phone({ cards: [card], server: c => {
+      if (c.url.endsWith('/v1/cards/claim')) {
+        if (network || lost === 'the answer') card.userId = 'u1';
+        if (!network) unreachable();
+        return { body: { claimed: ['c1'], userCards: [card] } };
+      }
+      if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: [card] };
+      return accountServer({ online: true })(c);
+    } });
+    const tab = await openTab('account');
+    await signInButton(tab(), 'LinkedIn').onPress();
+    assert.deepEqual([p.signedIn(), await saysSynced(), env.alerts], [true, false, []]);
+
+    network = true;
+    await p.lib('sync').listCardsRemoteOrLocal();
+    await quiet();
+    assert.deepEqual([card.userId, p.cards().map(c => [c.id, c.userId])], ['u1', [['c1', 'u1']]]);
+    env.calls = [];
+    await p.lib('sync').listCardsRemoteOrLocal();
+    await quiet();
+    assert.deepEqual(env.calls.filter(c => c.url.endsWith('/claim')), [], 'once is enough');
+    assert.equal(await saysSynced(), true);
+  });
+}
+
+/** A signed-in phone with a card that is not in the account yet. claim() lets the server answer. */
+async function notAttached(claim, ...more) {
+  const there = { ...CARD, userId: undefined };
+  const s = { asked: 0 };
+  const answered = new Promise(resolve => { s.claim = resolve; });
+  s.p = await phone({ signedIn: true, cards: [{ ...there }, ...more], server: async c => {
+    if (c.url.endsWith('/v1/cards/claim')) {
+      s.asked++;
+      const body = { claimed: ['c1'], userCards: [{ ...there, userId: 'u1' }] }; // as the card was when it was asked
+      await answered;
+      return claim?.() ?? { body };
+    }
+    if (c.url.endsWith('/v1/cards') && c.method === 'GET') return { body: [there] };
+    if (c.method === 'PATCH') return { body: Object.assign(there, c.body) };
+    return { status: 204 };
+  } });
+  return s;
+}
+
+test('the Cards tab does not wait until the cards are attached', async () => {
+  const s = await notAttached();
+  assert.deepEqual((await s.p.lib('sync').listCardsRemoteOrLocal()).cards.map(c => c.id), ['c1']);
+  await quiet();
+  assert.equal(s.asked, 1);
+});
+
+test('the server refuses to attach the cards: the Cards tab shows them all the same', async () => {
+  const s = await notAttached(() => ({ status: 500 }));
+  s.claim();
+  assert.deepEqual((await s.p.lib('sync').listCardsRemoteOrLocal()).cards.map(c => c.id), ['c1']);
+  await quiet();
+  assert.deepEqual([s.asked, env.alerts, await saysSynced()], [1, [], false]);
+});
+
+test('a card is changed before the server has attached it: the change stays', async () => {
+  const s = await notAttached();
+  await s.p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await rename(await edit('c1'), 'Ada', 'Eve');
+  s.claim();
+  await quiet();
+  assert.deepEqual(s.p.cards().map(c => [c.name, c.userId]), [['Eve', 'u1']]);
+});
+
+test('a card is deleted before the server has attached it: it does not come back', async () => {
+  const s = await notAttached();
+  await s.p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await s.p.lib('sync').deleteCardSynced(s.p.cards()[0]);
+  s.claim();
+  await quiet();
+  assert.deepEqual(s.p.cards(), []);
+});
+
+test('the account is deleted while a card is not in it yet: the card is attached first, and goes with it', async () => {
+  const s = await notAttached();
+  s.claim();
+  await s.p.lib('auth').deleteAccount();
+  assert.deepEqual(env.calls.map(c => `${c.method} ${new URL(c.url).pathname}`), ['POST /v1/cards/claim', 'DELETE /v1/users/me']);
+  assert.deepEqual(s.p.cards(), []);
+});
+
+/** Taps "Delete account" and confirms. */
+async function deleteOnTab() {
+  const tab = await openTab('account');
+  button(tab(), 'Delete account').onPress();
+  await answer('Delete account');
+  await quiet();
+}
+
+for (const [why, claim] of [['no network', unreachable], ['the server fails', refuses(500)]]) {
+  test(`the account is deleted while a card is not in it yet, ${why}: nothing is deleted or published, and the user is told`, async () => {
+    const s = await notAttached(claim, UNSENT(1));
+    s.claim();
+    await deleteOnTab();
+    assert.deepEqual([s.p.calls('DELETE'), s.p.cards().length, s.p.signedIn()], [[], 2, true]);
+    assert.equal(env.alerts.at(-1).title, 'Account not deleted');
+    await openTab('index');
+    assert.deepEqual(s.p.calls('POST').filter(c => !c.url.endsWith('/claim')), [], 'the user asked for the deletion');
+  });
+}
+
+for (const [what, taps, title, left] of [
+  ['the session has ended', 1, 'You have been signed out', ['Ada', 'Eve']],
+  ['a second time, the first answer got lost', 2, 'Account deleted', ['Eve']],
+]) {
+  test(`the account is deleted while a card is not in it, ${what}: it comes to an end, and the user is told`, { timeout: 5000 }, async () => {
+    let refused = taps === 1;
+    const p = await phone({ signedIn: true, cards: [CARD, { ...CARD, id: 'c3', slug: 'eve', name: 'Eve', userId: undefined }], server: c => {
+      if (refused) return { status: 401 };
+      if (c.method === 'DELETE') { refused = true; unreachable(); }
+      return { body: { claimed: [], userCards: [] } }; // the card is not this phone's
+    } });
+    for (let i = 0; i < taps; i++) await deleteOnTab();
+    assert.deepEqual([env.alerts.at(-1).title, p.signedIn(), p.cards().map(c => c.name)], [title, false, left]);
+  });
+}
+
+test('two versions of a card are on the phone: the server is not asked to attach one, and the account can be deleted', async () => {
+  const p = await phone({ signedIn: true, cards: [CARD, HERE], server: c => (c.method === 'DELETE' ? { status: 204 } : c.method === 'GET' ? { body: [CARD] } : { status: 500 }) });
+  await p.lib('sync').listCardsRemoteOrLocal();
+  await quiet();
+  await p.lib('auth').deleteAccount();
+  assert.deepEqual([p.calls('POST'), p.calls('DELETE').length, p.cards()], [[], 1, []]);
+});
+
+test('the account may be deleted already, and a card cannot be attached: the user does not read that it is not deleted', async () => {
+  let network = true;
+  const p = await phone({ signedIn: true, cards: [CARD, { ...CARD, id: 'c3', slug: 'eve', userId: undefined }], server: c => {
+    if (!network || c.method === 'DELETE') { network = false; unreachable(); }
+    return { body: { claimed: [], userCards: [] } };
+  } });
+  await deleteOnTab();
+  await deleteOnTab();
+  assert.deepEqual([p.calls('DELETE').length, env.alerts.at(-1).title], [1, 'Deletion not confirmed']);
+});
+
+test('the cards cannot be read while one is attached before the deletion: the user reads what helps', async () => {
+  const s = await notAttached(() => { env.unreadable = ['cards.v1']; });
+  s.claim();
+  await deleteOnTab();
+  const { title, text: words } = env.alerts.at(-1);
+  assert.deepEqual([s.p.calls('DELETE'), title], [[], 'Account not deleted']);
+  assert.match(words, /could not read.*open it again/);
+});
+
+for (const [what, cards] of [
+  ['a card that never reached the server', [{ ...CARD, userId: 'u1' }, { ...CARD, id: 'c2', slug: undefined, userId: undefined }]],
+  ['a card of another account', [{ ...CARD, userId: 'u1' }, { ...CARD, id: 'c2', slug: 'other', userId: 'u2' }]],
+]) {
+  test(`${what} is on the phone: the Account tab does not say "Synced"`, async () => {
+    const p = await phone({ signedIn: true, cards });
+    assert.equal(await saysSynced(), false);
+    env.storage.set('cards.v1', JSON.stringify([cards[0]]));
+    assert.equal(await saysSynced(), true, 'without it');
+    assert.equal(p.cards().length, 1);
+  });
+}
+
+test('the session is refused while the sign-in attaches the cards: the user is told', async () => {
+  const s = accountCards(CARD);
+  s.way = c => (c.url.endsWith('/v1/cards/claim') ? { status: 401 } : undefined);
+  const p = await phone({ cards: [HERE], server: s.server });
+  const tab = await openTab('account');
+  await signInButton(tab(), 'LinkedIn').onPress();
+  assert.deepEqual([p.signedIn(), env.alerts.length], [false, 1]);
+});
 
 test('the page to choose shows what is different, and only that', async () => {
   await phone({ signedIn: true, cards: [{ ...HERE, title: 'Engineer', photoUrl: 'file:///new.jpg' }], server: accountCards(CARD).server });
@@ -1011,6 +1194,82 @@ for (const [how, wake] of [
   });
 }
 
+// ── The card and the size of the iPhone ──────────────────────────────
+
+const styleOf = n => Object.assign({}, ...[n.props.style].flat(9).filter(Boolean));
+/** The card on a page of this size, after iOS has said how high its two parts with text are. The heights
+ *  are those of a picture of an iPhone 16 Pro at the normal text size. `needs`: how high the whole page is. */
+function cardOn(width, height, { logo = false, who = 108, mode = 53.4 } = {}) {
+  const { CardView } = require(path.join(ROOT, 'components/CardView.tsx'));
+  const card = { ...CARD, title: 'Architect', brandLogoUrl: logo ? CARD.brandLogoUrl : undefined };
+  const screen = mount(() => CardView({ card, qrMode: 'online', onQrModeChange() {}, pageWidth: width, pageHeight: height, onSend() {} }));
+  nodes(screen()).filter(n => n.props.onLayout).forEach((n, i) => n.props.onLayout({ nativeEvent: { layout: { height: [who, mode][i] } } }));
+  const page = screen(), all = nodes(page), surface = page.props.children;
+  const texts = all.filter(n => n.props.onLayout);
+  const high = n => {
+    const s = styleOf(n), own = n === texts[0] ? who : n === texts[1] ? mode : s.height;
+    return (s.marginTop ?? 0) + (s.marginBottom ?? 0) + (own ?? Math.max(s.minHeight ?? 0, ...nodes(n.props.children).map(high)));
+  };
+  const parts = surface.props.children.filter(Boolean), pad = page.props.contentContainerStyle, s = styleOf(surface);
+  return {
+    page, qr: all.find(n => n.type === 'QRCode').props.size, photo: styleOf(all.find(n => n.props.source?.uri === CARD.photoUrl)).height,
+    up: -6 - styleOf(parts[1]).marginTop,
+    needs: pad.paddingTop + s.paddingTop + parts.reduce((sum, n) => sum + high(n), s.gap * (parts.length - 1)) + s.paddingBottom + pad.paddingBottom,
+  };
+}
+
+// The space for a card between the header and the tabs. The row of dots under two or more cards takes 30.
+// Then: the QR code, the photo and how far the photo moved up, for one card and for several with a logo.
+for (const [phoneName, width, height, one, several] of [
+  ['SE', 375, 533, [221, 64, 44], [187, 64, 44]],
+  ['13 mini', 375, 614, [240, 112, 30], [240, 92, 44]],
+  ['16', 393, 645, [240, 112, 0], [240, 112, 33]],
+  ['16e', 390, 649, [240, 112, 0], [240, 112, 29]],
+  ['16 Pro', 402, 664, [240, 112, 0], [240, 112, 14]],
+  ['16 Plus', 430, 725, [240, 112, 0], [240, 112, 0]],
+  ['16 Pro Max', 440, 746, [240, 112, 0], [240, 112, 0]],
+]) {
+  test(`iPhone ${phoneName}: the whole card is on the page, with a QR code of ${one[0]} down to ${several[0]}`, () => {
+    const sizes = [];
+    for (const dots of [0, 30]) {
+      for (const logo of [false, true]) {
+        const card = cardOn(width, height - dots, { logo });
+        assert.ok(card.needs <= height - dots, `${card.needs} on ${height - dots}, logo: ${logo}`);
+        sizes.push([card.qr, card.photo, card.up]);
+      }
+    }
+    assert.deepEqual([sizes[0], sizes[3]], [one, several]);
+  });
+}
+
+for (const tab of ['index', 'scanned', 'inbox', 'account']) {
+  test(`tab ${tab}: no empty strip above the tab bar, signed in or not`, async () => {
+    for (const signedIn of [false, true]) {
+      await phone({ signedIn, server: unreachable });
+      const page = (await openTab(tab))();
+      assert.deepEqual([page.type, page.props.edges], ['SafeAreaView', ['top']]);
+    }
+  });
+}
+
+test('very large text: the card scrolls up and down, and its QR code stays large enough to scan', () => {
+  const { page, needs, qr } = cardOn(375, 533, { who: 218, mode: 220 });
+  assert.ok(needs > 533);
+  assert.equal(page.type, 'ScrollView');
+  assert.equal(page.props.horizontal, undefined);
+  assert.equal(styleOf(page).height, 533);
+  assert.equal(qr, 180);
+});
+
+test('Cards tab: a card gets the space that is there, also when it changes', async () => {
+  await phone({ cards: [CARD], server: unreachable });
+  const screen = await openTab('index');
+  for (const height of [533, 503]) {
+    list(screen).onLayout({ nativeEvent: { layout: { height } } });
+    assert.equal(list(screen).renderItem({ item: CARD }).props.pageHeight, height);
+  }
+});
+
 test('"syncing" can be tapped to send the card now, "not sent" waits for an edit', async () => {
   await phone();
   let taps = 0;
@@ -1136,6 +1395,57 @@ for (const [what, from, to, sent] of [['is on', -60, 60, 'Fair'], ['ended 20 min
     await quiet();
     await button(screen(), 'Save').onPress();
     assert.equal(p.calls('POST').find(c => c.url.endsWith('/v1/scans')).body.eventName, sent);
+  });
+}
+
+for (const [what, events, met] of [
+  ['a holiday', [wholeDay('Christmas Day', 'holidays')], undefined],
+  ['a holiday from the calendar account', [wholeDay('Christmas Day', 'holidays of the account')], undefined],
+  ['a birthday', [wholeDay('Birthday of Bob', 'birthdays')], undefined],
+  ['a birthday with a time', [event('Birthday of Bob', -60, 60, 'birthdays')], undefined],
+  ['a holiday and a trade fair of the user', [wholeDay('Christmas Day', 'holidays'), wholeDay('Trade fair', 'own')], 'Trade fair'],
+  ['a trade fair and a talk', [wholeDay('Trade fair', 'own'), event('Talk', -10, 20)], 'Talk'],
+  ['a talk from a subscribed programme', [event('Talk', -10, 20, 'holidays')], 'Talk'],
+]) {
+  test(`scan on a day with ${what}: the event is ${met}`, async () => {
+    await phone();
+    Object.assign(env, { mayRead: true, events });
+    const screen = mount(require(path.join(ROOT, 'app/scan/save.tsx')).default);
+    screen();
+    await quiet();
+    const texts = nodes(screen()).filter(n => n.type === 'Text').map(text);
+    assert.deepEqual(events.map(e => e.title).filter(t => texts.includes(t)), met ? [met] : []);
+  });
+}
+
+for (const page of ['save', '[id]']) {
+  test(`scan/${page}: a tag that is typed and not confirmed is saved too`, async () => {
+    const p = await phone({ ...STORED, server: scanServer().server });
+    env.params = page === 'save' ? { slug: 'abc', name: 'Ada' } : { id: 's2' };
+    const screen = mount(require(path.join(ROOT, `app/scan/${page}.tsx`)).default);
+    screen();
+    await quiet();
+    const field = () => nodes(screen()).find(n => n.type === 'TextInput' && n.props.placeholder === '+ Add tag').props;
+    for (const _ of [1, 2]) {
+      field().onChangeText('first');
+      field().onSubmitEditing();
+    }
+    field().onChangeText(' trade fair ');
+    await button(screen(), 'Save').onPress();
+    const saved = (await p.lib('scans').listScans()).find(s => (page === 'save' ? s.targetSlug === 'abc' : s.id === 's2'));
+    assert.deepEqual(saved.tags.slice(-2), ['first', 'trade fair']);
+    assert.equal(saved.tags.filter(t => t === 'first').length, 1);
+  });
+}
+
+for (const [tab, title, signedIn] of [
+  ['index', 'No cards yet', false], ['scanned', 'No scanned cards yet', false], ['inbox', 'Sign in to see your inbox', false], ['inbox', 'No activity yet', true],
+]) {
+  test(`"${title}": the page can be scrolled, for very large text`, async () => {
+    await phone({ signedIn, server: refuses(500) });
+    const screen = await openTab(tab);
+    const page = nodes(screen()).find(n => n.type === 'ScrollView' && n.props.contentContainerStyle?.flexGrow === 1);
+    assert.ok(text(page).includes(title));
   });
 }
 
@@ -3250,15 +3560,18 @@ test('delete account: also removes the scanned contacts, and the dialog says so'
   assert.equal(p.signedIn(), false);
 });
 
+/** Deletes the account, and has no card to attach to it before. */
+const deletes = c => (c.url.endsWith('/v1/cards/claim') ? { body: { claimed: [], userCards: [] } } : { status: 204 });
+
 test('delete account while two versions of a card are here: both go, a card that is only of this phone stays', async () => {
-  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: refuses(204) });
+  const p = await phone({ signedIn: true, cards: [HERE, CARD, { ...HERE, id: 'c5', slug: 'own' }], server: deletes });
   await p.lib('auth').deleteAccount();
   assert.deepEqual(p.cards().map(c => c.id), ['c5']);
 });
 
 test('delete account while a choice of another account is open on this phone: its version stays', async () => {
   const theirs = { ...HERE, id: 'c8', slug: 'theirs' };
-  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: refuses(204) });
+  const p = await phone({ signedIn: true, cards: [CARD, theirs, { ...theirs, id: 'c7', userId: 'u2' }], server: deletes });
   await p.lib('auth').deleteAccount();
   assert.deepEqual(p.cards().map(c => c.id), ['c8']);
 });
@@ -3678,6 +3991,7 @@ for (const how of ['answered with 401', 'lost on its way', 'not sent, the sessio
     const p = await phone({ signedIn: true, cards: [CARD, UNSENT(1)], server: c => {
       if (c.method === 'DELETE' && how.startsWith('lost')) unreachable();
       if (c.headers.Authorization && !how.startsWith('lost')) return { status: 401 };
+      if (c.url.endsWith('/v1/cards/claim')) return { body: { claimed: [], userCards: [] } };
       if (c.method === 'POST') published.push(c.body.name);
       return { body: c.method === 'POST' ? { ...c.body, id: 'c9', slug: 'pub' } : [] };
     } });
