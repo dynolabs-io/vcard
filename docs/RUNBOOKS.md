@@ -55,7 +55,7 @@ The Go workspace pin is `api/go.work` (lists the 5 service modules + `shared`). 
 The server goes first, the app is released on purpose:
 
 1. Merge to `main`. `api-build.yml` publishes the five images.
-2. Roll `vcard-api` to that SHA and wait until it is ready, then the other four ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
+2. Roll the services whose code has changed: `vcard-api` first, wait until it is ready, then the others ("Bump backend image SHA" below). `scripts/live_checks.py` must pass.
 3. Actions → **iOS TestFlight** → *Run workflow* on `main`.
 
 The new app cannot list its cards on the old server, which wants the device id in the address. App builds of May 2026 lose these things on the new server, until the new build is installed:
@@ -107,7 +107,7 @@ CI fires on push to `main` when `api/**` changes:
 
 | Workflow | What it does |
 |---|---|
-| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` with `gha` cache → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest` |
+| `.github/workflows/api-build.yml` | Matrix builds all 5 services in parallel → `docker buildx` → push `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>`, no `:latest`. The step *Name of the image* of each job prints it with its digest |
 
 ### LinkedIn sign-in needs `vcard-hmac` in `linkedin-oauth`
 
@@ -119,43 +119,47 @@ CI fires on push to `main` when `api/**` changes:
     secretKeyRef: { name: vcard-hmac, key: secret }
 ```
 
-All five services go to the same SHA, `vcard-api` first: `photo-cdn` depends on one of its routes. What older app builds lose is listed under "Release order" above.
+A rollout starts with `vcard-api`: `photo-cdn` depends on one of its routes. A service whose code has not changed keeps its image. What older app builds lose is listed under "Release order" above.
 
 ### Bump backend image SHA in production (manual today)
 
 The auto-bump workflow is not wired yet (see [`STATUS.md`](STATUS.md)). The back end has its own Flux unit, `vcard`, since 2026-12-24: what is merged to `main` of the private deployment repository, in the folder of the `dynolabs` app, is applied within minutes. To roll a backend change, on a branch of that repository:
 
 ```bash
-# All 5 go to one SHA — they ship from one repo + commit — in two steps.
-SHA=<short-sha-of-the-vcard-main-commit>
-FILES=vcard-api.yaml                                                       # step 1
-# FILES="photo-cdn.yaml pass-signer.yaml linkedin-oauth.yaml web-profile.yaml"  # step 2, once step 1 is ready
-sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/([a-z-]+):[a-z0-9]+|image: ghcr.io/dynolabs-io/vcard/api/\1:${SHA}|" $FILES
+# vcard-api first, the others once it is ready. Only a service whose code has changed
+# moves; in a checkout of this repository, for each service, no output = no change:
+git diff --stat <tag that runs> <new tag> -- api/shared api/services/<service>
+
+# IMAGE is what the step "Name of the image" printed: name, tag and digest.
+# The tag is for reading, the digest decides: a tag can be written again.
+IMAGE=ghcr.io/dynolabs-io/vcard/api/vcard-api:<short-sha>@sha256:<digest>
+SERVICE=${IMAGE%%:*}; SERVICE=${SERVICE##*/}
+sed -i -E "s|image: ghcr.io/dynolabs-io/vcard/api/${SERVICE}:.*|image: ${IMAGE}|" ${SERVICE}.yaml
 ```
 
-Commit the files of the step, open a pull request and merge it. Then:
+Commit the file, open a pull request and merge it. Then:
 
 ```bash
 kubectl -n flux-system get kustomization vcard        # Ready, at the merged revision
-# Step 1 is ready when this says "successfully rolled out", which also means that
-# no old vcard-api runs any more. Only then step 2.
+# vcard-api is ready when this says "successfully rolled out", which also means that
+# no old one runs any more. Only then the others.
 kubectl -n dynolabs rollout status deploy/vcard-api --timeout=300s
 ```
 
 **The order matters.** `photo-cdn` announces every upload to `vcard-api`. An older `vcard-api` does not have that route: every upload is refused (405).
 
-After step 2 wait for each of the four with the same `rollout status`: until then an old one may answer. Then run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
+Wait for each of the others with the same `rollout status`: until then an old one may answer. Then run `python3 -I scripts/live_checks.py` from this repository. It makes one test card on the live system, tries what a stranger must not be able to do, and deletes the card again.
 
 **Before a rollout that changes the database**, make a dump: "Database: dump and restore" below.
 
-**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo, in the order below. Never delete the unit while it is active: it removes what it applied.
+**To go back:** suspend the unit first, or Flux puts the new version back within ten minutes. Then undo **only the services that this release changed**, in the order below: `rollout undo` puts a service on the version before its own last change, also when that was an older release. Never delete the unit while it is active: it removes what it applied.
 
 ```bash
 kubectl -n flux-system patch kustomization vcard --type merge -p '{"spec":{"suspend":true}}'
 kubectl -n dynolabs rollout undo deploy/<service>
 ```
 
-**Going back: never `vcard-api` alone.** Take `photo-cdn` back first and wait until it is ready, then `vcard-api`. Two things go wrong otherwise:
+**Going back past a change of `photo-cdn`: never `vcard-api` alone.** When the release changed both, take `photo-cdn` back first and wait until it is ready, then `vcard-api`. Two things go wrong otherwise:
 
 - The newer `photo-cdn` is refused every upload, as above.
 - Each upload leaves a row in `photo_deletions` that comes due an hour later. The newer `vcard-api` then looks at the card and keeps a picture that is shown. An older one does not look: together with the newer `photo-cdn` it removes the picture, for good. The older `photo-cdn` refuses such a request (400), so with that one in place nothing is lost.

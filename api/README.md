@@ -23,7 +23,7 @@ GitHub Actions (`.github/workflows/api-build.yml`):
 2. Pushes SHA-tagged images to `ghcr.io/dynolabs-io/vcard/api/<service>:<sha>`; there is no `:latest`
 
 ## Deployment
-By Flux, from manifests that pin the image SHA. The SHA is raised by hand.
+By Flux, from manifests that pin the image by tag and digest. Both are raised by hand.
 
 ## Settings from files
 On a platform that mounts secrets as files, these variables replace the older ones that hold a secret. Without them every service goes by the older variables. An error names the file, never what it holds.

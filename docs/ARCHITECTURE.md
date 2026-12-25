@@ -82,7 +82,7 @@ Notes and tags of a scanned contact can be changed on several phones, also witho
 
 ## Deploy
 
-CI publishes images to `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (no `:latest`) via `.github/workflows/api-build.yml` (paths-filtered to `api/**`). Flux reconciles from the private deployment repository, one manifest per service. Image SHA bumps in those manifests are **manual today** — see [`RUNBOOKS.md`](RUNBOOKS.md) `### Bump backend image SHA` and the auto-bump workflow gap in [`STATUS.md`](STATUS.md).
+CI publishes images to `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (no `:latest`) via `.github/workflows/api-build.yml` (paths-filtered to `api/**`). Flux reconciles from the private deployment repository, one manifest per service. Image bumps in those manifests (tag and digest) are **manual today** — see [`RUNBOOKS.md`](RUNBOOKS.md) `### Bump backend image SHA` and the auto-bump workflow gap in [`STATUS.md`](STATUS.md).
 
 iOS builds: `.github/workflows/ios.yml` has two jobs. `simulator` runs the Maestro gate on every push to `main` that touches the app. `release` is started by hand after the server is live: it signs with the team's shared certificate, uploads to TestFlight and assigns the Founders group. See [`RUNBOOKS.md`](RUNBOOKS.md) "Release order".
 

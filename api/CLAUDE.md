@@ -28,7 +28,7 @@ Go microservices backend serving the Dynolabs vCard mobile app (`io.dynolabs.vca
 - PostgreSQL source-of-truth + NATS for replication (CAP-AP, eventual consistency)
 - Stub-mode flags allow deployment before external creds (Apple Pass cert, LinkedIn OAuth, Google Wallet issuer) are provisioned
 - Container registry: `ghcr.io/dynolabs-io/vcard/api/<service>:<sha>` (was `.../api/<svc>` pre-merge)
-- Deploy: Flux, from manifests that pin the image SHA
+- Deploy: Flux, from manifests that pin the image by tag and digest
 
 ## Development workflow
 
@@ -46,7 +46,7 @@ make test   # the database tests skip without TEST_DATABASE_URL
 
 ## CI/CD
 
-Push to `dynolabs-io/vcard:main` touching `api/**` → `.github/workflows/api-build.yml` runs a matrix build of all 5 services → SHA-tagged images land at `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (there is no `:latest`) → manual bump of the SHA in the deployment manifests → Flux reconciles. (There is no automatic bump — see `dynolabs-io/vcard#2` for follow-ups.)
+Push to `dynolabs-io/vcard:main` touching `api/**` → `.github/workflows/api-build.yml` runs a matrix build of all 5 services → SHA-tagged images land at `ghcr.io/dynolabs-io/vcard/api/<svc>:<short-sha>` (there is no `:latest`) → manual bump of tag and digest in the deployment manifests → Flux reconciles. (There is no automatic bump — see `dynolabs-io/vcard#2` for follow-ups.)
 
 ## Tracking
 
