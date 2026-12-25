@@ -214,8 +214,8 @@ export default function InboxScreen() {
                 <Text style={[styles.sectionTitle, { marginTop: 16 }]}>LEADS</Text>
                 {shownLeads.length === 0 && (
                   <Text style={styles.smallHint}>
-                    No callback requests yet. Share your dynolabs.io/c/{'<slug>'}
-                    link — visitors can use the {'"request callback"'} form there.
+                    No callback requests yet. Share the link of your card: whoever
+                    opens it can ask you to call them back.
                   </Text>
                 )}
               </View>
