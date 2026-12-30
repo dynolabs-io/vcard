@@ -25,6 +25,7 @@ Polyglot monorepo — the Expo / React Native mobile app at the root, the Go bac
 - [0001](docs/adr/0001-subtree-merge-api.md) — Subtree-merge `dynolabs-io/api` into `dynolabs-io/vcard/api/`
 - [0002](docs/adr/0002-drop-apollo-iogrid-only.md) — Drop Apollo, route LinkedIn enrichment exclusively via iogrid
 - [0003](docs/adr/0003-linkedin-vanity-via-url-prompt.md) — Capture LinkedIn vanity via user-pasted URL, not OIDC claim
+- [0005](docs/adr/0005-no-linkedin-look-up-in-the-app.md) — The app no longer looks up title and company on LinkedIn (supersedes 0003)
 - [ADR index](docs/adr/README.md)
 
 ### 🟢 Live state ([ledger/](docs/ledger/))

@@ -50,15 +50,17 @@ When a card has a face photo AND a brand logo, the Apple Wallet pass strip MUST 
 
 ## Enrichment — iogrid is the only provider; Apollo banned
 
+Since 2026-12-30 the app no longer uses this ([ADR 0005](adr/0005-no-linkedin-look-up-in-the-app.md)); the route is there for older builds.
+
 Commit `9eaf9a2` (2026-05-21) deleted the Apollo path entirely. Free tier returned empty payloads; paid tier is expensive. **Don't reintroduce Apollo without a new ADR.**
 
 Replacement: `POST /v1/enrich/linkedin {"vanity":"<slug>"}` tunnels a GET through iogrid's residential SOCKS5+TLS proxy to `https://www.linkedin.com/in/<slug>` and parses `og:title` + `og:image` from the public profile SSR markup. See `api/services/vcard-api/enrich/linkedin.go` + [`adr/0002-drop-apollo-iogrid-only.md`](adr/0002-drop-apollo-iogrid-only.md).
 
-## LinkedIn vanity capture — URL prompt, NOT OIDC claim
+## LinkedIn vanity capture — typed by the user, NOT an OIDC claim
 
 Commits `a92b3de` + `9eaf9a2`. LinkedIn's `openid profile email` scope **empirically does not return** the vanity slug — `vanityName` and `profile` URL claims are gated behind `r_basicprofile` (restricted). Verified 2026-05-21 12:38 in `linkedin-oauth` pod logs: `rawKeys = [sub, email_verified, name, locale, given_name, family_name, email, picture]`.
 
-**Therefore**: do not try to derive vanity from OIDC. Prompt the user once for their LinkedIn URL after OAuth, extract the slug client-side via `extractLinkedInVanity` in `lib/linkedin.ts`. See [`adr/0003-linkedin-vanity-via-url-prompt.md`](adr/0003-linkedin-vanity-via-url-prompt.md).
+**Therefore**: do not try to derive vanity from OIDC. The user types the link into the field "LinkedIn link"; `extractLinkedInVanity` in `lib/linkedin.ts` takes the slug from it. See [`adr/0005-no-linkedin-look-up-in-the-app.md`](adr/0005-no-linkedin-look-up-in-the-app.md).
 
 ## iogrid proxy wire format
 
