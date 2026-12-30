@@ -29,11 +29,6 @@ export type LinkedInProfile = {
   picture?: string;
   given_name?: string;
   family_name?: string;
-  // The linkedin.com/in/<slug> handle. Best-effort — present when
-  // LinkedIn returns either a `vanityName` claim or a parseable
-  // `profile` URL in /v2/userinfo. Powers vcard-api's LinkedIn-via-iogrid
-  // enrichment fallback for the user's own email.
-  vanity?: string;
   // Signed by linkedin-oauth; the only thing vcard-api accepts for sign-in.
   assertion?: string;
 };

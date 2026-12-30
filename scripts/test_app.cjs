@@ -75,7 +75,7 @@ const stubs = {
   'react-native': named({
     Alert: {
       alert: (title, text, buttons) => { env.alerts.push({ title, text, buttons }); },
-      prompt: (title, text, buttons) => { buttons.at(-1).onPress(env.typed); },
+      prompt: title => { env.alerts.push([title]); },
     },
     AppState: { addEventListener: (_, fn) => { env.app.add(fn); return { remove: () => env.app.delete(fn) }; } },
     Keyboard: { dismiss() {} },
@@ -906,21 +906,21 @@ test('two versions of a card and a new photo on one: it does not go up before th
 
 // ── LinkedIn on the form ─────────────────────────────────────────────
 
-test('import from LinkedIn: the link is in the form, no e-mail domain goes to a logo service', async () => {
-  const p = await phone({ cards: [{ ...CARD, brandLogoUrl: undefined }], server: c => (c.url.includes('/authorize') ? { body: { url: 'https://linkedin.test' } }
-    : c.url.includes('/result') ? { body: { sub: '1', name: 'Ada', email: 'ada@engines.example', picture: 'https://media.example/ada.jpg' } }
-      : c.url.endsWith('/v1/enrich/linkedin') ? { body: { company: 'Engines', companyDomain: 'engines.example', linkedinUrl: 'https://www.linkedin.com/in/ada' } }
+test('import from LinkedIn: name, e-mail address and photo; it asks nothing, looks nothing up and leaves the rest', async () => {
+  const link = { kind: 'linkedin', url: 'https://www.linkedin.com/in/ada' };
+  const p = await phone({ cards: [{ ...CARD, name: 'A', title: 'Countess', brandLogoUrl: undefined, socials: [link] }],
+    server: c => (c.url.includes('/authorize') ? { body: { url: 'https://linkedin.test' } }
+      : c.url.includes('/result') ? { body: { sub: '1', name: 'Ada', email: 'ada@engines.example', picture: 'https://media.example/ada.jpg' } }
         : patched(c)) });
-  env.typed = 'https://www.linkedin.com/in/ada';
   const form = await edit('c1');
   await button(form(), 'Import from LinkedIn').onPress();
+  assert.deepEqual(env.alerts, []);
   await button(form(), 'Save changes').onPress();
   const { body } = p.calls('PATCH')[0];
-  assert.equal(body.company, 'Engines');
-  assert.equal(body.photoUrl, 'https://media.example/ada.jpg');
-  assert.deepEqual(body.socials, [{ kind: 'linkedin', url: 'https://www.linkedin.com/in/ada' }]);
+  assert.deepEqual([body.name, body.emails, body.photoUrl], ['Ada', ['ada@engines.example'], 'https://media.example/ada.jpg']);
+  assert.deepEqual([body.title, body.company, body.socials], ['Countess', undefined, [link]]);
+  assert.deepEqual(p.calls('POST'), []);
   assert.doesNotMatch(JSON.stringify(p.cards()) + JSON.stringify(body), /clearbit/);
-  assert.ok(input(form, 'https://www.linkedin.com/in/ada'), 'the link is not in the form');
 });
 
 for (const [typed, saved] of [['', undefined], ['  ', undefined], ['linkedin.com/in/eve/', 'https://www.linkedin.com/in/eve'], ['eve', 'https://www.linkedin.com/in/eve'],

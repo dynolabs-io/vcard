@@ -14,7 +14,6 @@ import { CUSTOM_COLORS, TEMPLATES, templateStyle } from '@/lib/templates';
 import type { Card, CardTemplate, Social } from '@/lib/types';
 import { CropScreen } from '@/components/CropScreen';
 import { connectLinkedIn, extractLinkedInVanity } from '@/lib/linkedin';
-import { api } from '@/lib/api';
 import { SymbolView } from 'expo-symbols';
 
 const PHONE_ACCESSORY = 'phone-keyboard-accessory';
@@ -204,10 +203,7 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
                 return;
               }
               const p = r.profile;
-              // First pass: fill what LinkedIn directly gives us (name,
-              // email, photo). LinkedIn's OIDC scope doesn't return
-              // title/company — those come from server-side Apollo
-              // enrichment in the next step.
+              // LinkedIn gives name, email and photo, never title or company.
               setDraft(d => ({
                 ...d,
                 name: p.name || d.name || '',
@@ -225,57 +221,6 @@ export function CardForm({ initial, onSubmit, submitLabel, onDelete, deleting }:
                   if (cur.includes(p.email!)) return prev;
                   return [p.email!, ...cur].join(', ');
                 });
-              }
-              // Second pass: LinkedIn-vanity enrichment via iogrid's
-              // residential proxy. LinkedIn's OIDC `openid profile email`
-              // scope EMPIRICALLY does NOT return the vanity slug (the
-              // `vanityName` and `profile` claims are gated behind
-              // r_basicprofile, which is restricted). So we prompt the
-              // user once for their LinkedIn URL — extract the slug
-              // client-side, hit /v1/enrich/linkedin, fill title +
-              // company + canonical linkedin URL.
-              //
-              // Silent failures: best-effort. Empty fields land softly
-              // (iogrid mesh may have no provider online — surface as
-              // "nothing changed" rather than blocking the import).
-              const vanity = await new Promise<string | null>((resolve) => {
-                if (Platform.OS !== 'ios') {
-                  // Android lacks Alert.prompt — user can paste the
-                  // LinkedIn URL into its field manually.
-                  resolve(null);
-                  return;
-                }
-                Alert.prompt(
-                  'Fill in title and company?',
-                  'Paste your LinkedIn URL — we’ll pull your title and company from your public profile.',
-                  [
-                    { text: 'Skip', style: 'cancel', onPress: () => resolve(null) },
-                    {
-                      text: 'Fetch',
-                      onPress: (text?: string) => resolve(extractLinkedInVanity(text || '')),
-                    },
-                  ],
-                  'plain-text',
-                  '',
-                  'url',
-                );
-              });
-              if (vanity) {
-                try {
-                  const e = await api.enrichLinkedin(vanity);
-                  setDraft(d => {
-                    const next = { ...d };
-                    if (e.title && !d.title) next.title = e.title;
-                    if (e.company && !d.company) next.company = e.company;
-                    if (e.photoUrl && !d.photoUrl) {
-                      next.photoUrl = e.photoUrl;
-                    }
-                    next.socials = withLinkedIn(d.socials, e.linkedinUrl || linkedInUrl(vanity));
-                    return next;
-                  });
-                } catch {
-                  // Enrichment failed — keep what we already have.
-                }
               }
             }}
             style={styles.linkedInBtn}

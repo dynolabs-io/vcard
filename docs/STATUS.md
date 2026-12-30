@@ -9,7 +9,7 @@
 | Mobile app — cards CRUD + QR render + QR scan + offline storage | TestFlight, build of 2026-05-23 | Shipped. Everything since 2026-12-23 is in the code and not yet in a build: among it the app's own icon and start picture, always light, true permission texts, the page that joins the cards of two phones |
 | Apple Sign-In | `vcard-api /v1/auth/apple` | **Never worked before the change of 2026-12-23**: the server accepted only ES256, Apple signs with RS256. The repaired server runs since 2026-12-24, not yet walked on a device |
 | LinkedIn OAuth sign-in | `linkedin-oauth` + `vcard-api /v1/auth/linkedin` | Server-side code exchange; `vcard-api` accepts only an assertion signed by `linkedin-oauth`, never a `sub` from the app. Not yet walked since the change of 2026-12-23 |
-| LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Shipped at `9eaf9a2`; worked end-to-end on 2026-05-24. It depends on a live iogrid provider |
+| LinkedIn vanity enrichment | `vcard-api /v1/enrich/linkedin` via iogrid SOCKS5+TLS | Switched off at iogrid since 2026-12-26. The app no longer asks for it ([ADR 0005](adr/0005-no-linkedin-look-up-in-the-app.md)); the route stays for older builds |
 | Apple `.pkpass` signing | `pass-signer /pass/apple` | Shipped, certificate provisioned (see operator actions) |
 | Google Wallet JWT | `pass-signer /pass/google` | Code shipped; issuer unprovisioned (see operator actions) |
 | Photo CDN | `photo-cdn` over the SeaweedFS bucket `vcard-photos` | Running again since 2026-12-24. It was down since 2026-10-22, because the image of the old store (MinIO) was withdrawn. All 14 photos of the old store were copied and compared |

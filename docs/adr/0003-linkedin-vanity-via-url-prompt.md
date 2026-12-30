@@ -1,6 +1,6 @@
 # ADR 0003 — Capture LinkedIn vanity via user-pasted URL, not OIDC claim
 
-**Status**: Accepted
+**Status**: Superseded by [0005](0005-no-linkedin-look-up-in-the-app.md)
 **Date**: 2026-05-21
 
 ## Context
